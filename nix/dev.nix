@@ -3,10 +3,7 @@
   pkgs,
   mkShell,
   fenix,
-  tmtbook,
-  tomet,
-  tomet-lsp,
-  twrit,
+  tools,
   ...
 }:
 let
@@ -37,10 +34,7 @@ mkShell {
   hardeningDisable = [ "fortify" ];
   buildInputs = with pkgs; [
     #= Develop
-    tomet
-    tomet-lsp
-    tmtbook
-    twrit
+    tools
     deno
     #== Slint
     slint-lsp

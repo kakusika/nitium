@@ -1,15 +1,13 @@
-@config(
-  export: {
-    type: commonmark,
-    path: "README.md"
-  }
+::id(doc-readme)
+::export(
+  type: commonmark
+  path: "README.md"
 )
-@meta{
-  id: doc-readme,
+::meta(
   lang: en
-}
+)
 
-${macro.generated_by(self.path)}
+$macro.generated_by(self::path)
 
 =[ Nitium ]
 
@@ -41,19 +39,19 @@ Nitium is a modern, responsive desktop web browser that embeds Mozilla's Servo b
 ===[ Run Application ]
 
 ```bash
-cargo run -p nitium-desktop
+`` cargo run -p nitium-desktop
 ```
 
 ===[ Android APK ]
 
 ```bash
-just apk-arm  # Real devices (aarch64)
-just apk-x86  # Emulator (x86_64)
+`` just apk-arm  # Real devices (aarch64)
+`` just apk-x86  # Emulator (x86_64)
 ```
 
 ===[ Fast Check & Tests (No Servo Build) ]
 
 ```bash
-just check-fast
-just test-fast
+`` just check-fast
+`` just test-fast
 ```

@@ -1,8 +1,10 @@
-@meta{
-  id: doc-dev-idea,
+::id(doc-dev-idea)
+::meta(
   lang: en
-}
+)
+
 - Resist Path-of-Least-Resistance
+
 =[ Nitium Architecture & Engine Strategy ]
 
 ==[ Multi-Platform Roadmap ]
@@ -37,14 +39,17 @@ Nitium's platform roadmap follows a phased expansion:
 To reconcile user experience, performance, binary footprint, and cross-platform feasibility:
 
 ===[ 1. Desktop Tier (Linux, Windows, macOS) ]
+
 -| Engine: Servo 0.7+ (MozJS, WebRender, Surfman / WGPU)
 -| UI: Slint (Wayland/X11, Windows, macOS)
 -| Goal: Pure hacker-friendly, unconstrained standalone browser experience free from OS webview idiosyncrasies.
 
 ===[ 2. Mobile Tier (Android, iOS) ]
+
 -| Engine: OS-Native WebViews (`Android System WebView` via Android Activity / JNI, `WKWebView` on iOS)
 -| UI: Slint (FemtoVG / Skia mobile backends)
 -| Goal: Native OS integration, instant startup, sub-20MB application size, compliance with App Store policies, and full access to platform-managed security patches.
 
 ===[ 3. Decoupled Abstraction in `nitium-shell` ]
+
 The `WebEngine` trait in @dir(crates/nitium-shell) provides the architectural boundary separating UI state from the underlying web engine. Desktop targets instantiate `ServoBrowser`, while mobile targets instantiate a platform-native `AndroidWebView` or `IosWebView` adapter implementing the same event and lifecycle contracts.

@@ -6,13 +6,18 @@
 
 #= Project-specific
 
-# Android (apps/android/android/): `build/` below already covers Gradle's own
-# output dirs.
+# Android: `build/` below already covers Gradle's own output dirs.
+.gradle/
+local.properties
 apps/android/android/.gradle/
 apps/android/android/local.properties
 apps/android/android/app/src/main/jniLibs/
-
-
+app/android/.gradle/
+app/android/local.properties
+app/android/app/src/main/jniLibs/
+*.keystore
+*.apk
+*.aab
 
 # -----------------------------------------------------------------------
 # Shared ignore rules
@@ -29,22 +34,7 @@ target/
 #= Develop
 .direnv/
 .claude/
-.cargo/config.toml
-.idea/
-.zed/
-.vscode/
-*.swp
-*~
 
-#= Environment
-.env
-.env.*
-!.env.example
-
-#= OS
+#= System
 .DS_Store
-Desktop.ini
 Thumbs.db
-
-# Agent workspaces
-.agents/workspaces/
