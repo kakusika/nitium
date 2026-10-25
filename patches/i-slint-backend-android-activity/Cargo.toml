@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 name = "i-slint-backend-android-activity"
-version = "1.18.1"
+version = "1.19.1"
 authors = ["Slint Developers <info@slint.dev>"]
 build = "build.rs"
 autolib = false
@@ -21,9 +21,20 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "OpenGL rendering backend for Slint"
+description = "Android backend for Slint"
 homepage = "https://slint.dev"
 readme = "README.md"
+keywords = [
+    "android",
+    "mobile",
+    "gui",
+    "ui",
+    "native-activity",
+]
+categories = [
+    "gui",
+    "os::android-apis",
+]
 license = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
 repository = "https://github.com/slint-ui/slint"
 
@@ -58,7 +69,10 @@ native-activity = [
     "android-activity-05?/native-activity",
 ]
 renderer-skia = ["dep:i-slint-renderer-skia"]
-renderer-femtovg = ["dep:i-slint-renderer-femtovg", "i-slint-renderer-femtovg/opengl"]
+renderer-femtovg = [
+    "dep:i-slint-renderer-femtovg",
+    "i-slint-renderer-femtovg/opengl",
+]
 unstable-wgpu-29 = ["i-slint-renderer-skia?/unstable-wgpu-29"]
 unstable-wgpu-30 = ["i-slint-renderer-skia?/unstable-wgpu-30"]
 
@@ -75,16 +89,16 @@ optional = true
 package = "android-activity"
 
 [target.'cfg(target_os = "android")'.dependencies.android-activity-06]
-version = "0.6"
+version = "0.6.1"
 optional = true
 package = "android-activity"
 
 [target.'cfg(target_os = "android")'.dependencies.i-slint-common]
-version = "=1.18.1"
+version = "=1.19.1"
 default-features = false
 
 [target.'cfg(target_os = "android")'.dependencies.i-slint-core]
-version = "=1.18.1"
+version = "=1.19.1"
 features = [
     "std",
     "image-decoders",
@@ -92,15 +106,15 @@ features = [
 ]
 default-features = false
 
-[target.'cfg(target_os = "android")'.dependencies.i-slint-renderer-skia]
-version = "=1.18.1"
-default-features = false
-optional = true
-
 [target.'cfg(target_os = "android")'.dependencies.i-slint-renderer-femtovg]
-version = "=1.18.1"
-default-features = false
+version = "=1.19.1"
 optional = true
+default-features = false
+
+[target.'cfg(target_os = "android")'.dependencies.i-slint-renderer-skia]
+version = "=1.19.1"
+optional = true
+default-features = false
 
 [target.'cfg(target_os = "android")'.dependencies.jni]
 version = "0.22"

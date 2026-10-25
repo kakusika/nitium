@@ -15,7 +15,7 @@ default-members = ["apps/desktop"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license-file = "LICENSE"
 publish = false
 
@@ -48,15 +48,15 @@ ash = "0.38"
 gl_generator = "0.14"
 
 #= Slint
-slint = { version = "1.18", default-features = false, features = [
+slint = { version = "1.19", default-features = false, features = [
   "backend-winit-wayland",
   "compat-1-2",
   "image-default-formats",
   "renderer-skia",
   "unstable-wgpu-30",
 ] }
-slint-build = "1.18"
-i-slint-backend-android-activity = { version = "=1.18.1", default-features = false }
+slint-build = "1.19"
+i-slint-backend-android-activity = { version = "=1.19.1", default-features = false }
 
 #= Crates.io
 anyhow = "1.0"
@@ -90,9 +90,12 @@ winit = "0.30"
 opt-level = 3
 
 [patch.crates-io]
-# Slint 1.18's `i-slint-compiler` specifies `icu_properties = "2.2.0"`, which
-# conflicts with Servo 0.7's `mozjs_sys` (`icu_capi = "=2.1.2"` -> `icu_* ~2.1.1`).
-# Relaxing `icu_properties` to `"2.1"` allows Cargo to unify `icu_*` on 2.1.x
-# across Slint and Servo cleanly.
-i-slint-compiler = { path = "patches/i-slint-compiler" }
+# Upstream `i-slint-backend-android-activity` unconditionally depends on `i-slint-renderer-skia`.
+# This patch makes `renderer-skia` optional and adds `renderer-femtovg` with `egl.rs`.
 i-slint-backend-android-activity = { path = "patches/i-slint-backend-android-activity" }
+# Slint 1.19's `i-slint-core` uses `parley 0.12.0` (`parley_engine` / `parley_data`),
+# which specify `icu_* = "2.3.0"`, conflicting with Servo 0.7's `mozjs_sys`
+# (`icu_capi = "=2.1.2"` -> `icu_* ~2.1.1`). Relaxing `icu_*` to `"2.1"` allows Cargo
+# to unify `icu_*` on 2.1.x across Slint and Servo cleanly.
+parley_engine = { path = "patches/parley_engine" }
+parley_data = { path = "patches/parley_data" }

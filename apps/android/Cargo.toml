@@ -21,7 +21,7 @@ jni = { workspace = true }
 slint = { workspace = true, features = [
   "backend-android-activity-06",
   "compat-1-2",
-  "unstable-fontique-011",
+  "unstable-fontique-012",
 ] }
 i-slint-backend-android-activity = { workspace = true }
 
