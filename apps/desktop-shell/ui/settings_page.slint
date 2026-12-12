@@ -1,0 +1,574 @@
+import {
+    ActionButton,
+    ButtonEmphasis,
+    ColorSwatchRow,
+    Section,
+    Separator,
+    TabItem,
+    TextField,
+    ToggleGroup,
+    ToggleSwitch,
+    VerticalTabBar,
+} from "@origiri/widgets.slint";
+import { TablerIcons } from "@origiri-icons/icons.slint";
+import {
+    Tokens,
+    Ground,
+    BrowserLogic,
+} from "@nitium_shell";
+
+/// A label above a field in a settings section.
+component FieldLabel inherits Text {
+    color: Tokens.on(Ground.surface).text-secondary;
+    font-size: Tokens.font-size-small;
+}
+
+/// A ToggleGroup kept synchronized with a read-only external property even after
+/// user interaction writes to `selected-id`.
+component SyncedToggleGroup inherits ToggleGroup {
+    in property <string> synced-id;
+    selected-id: root.synced-id;
+    changed synced-id => { root.selected-id = self.synced-id; }
+}
+
+/// Header row for a settings category: title on the left, optional trailing actions.
+component CategoryHeader inherits HorizontalLayout {
+    in property <string> title;
+
+    spacing: Tokens.spacing-small;
+    min-height: Tokens.control-height;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Tokens.text-primary;
+        font-size: Tokens.font-size-large;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
+}
+
+/// Shape controls (corner radius and border width) grouped into a card.
+component ShapeSection inherits Section {
+    title: "Shape";
+
+    FieldLabel {
+        text: "Corner radius";
+    }
+
+    SyncedToggleGroup {
+        items: [
+            { id: "disabled", label: "None (0px)" },
+            { id: "small", label: "Small (4px)" },
+            { id: "medium", label: "Medium (8px)" },
+            { id: "large", label: "Large (12px)" },
+            { id: "circle", label: "Full" },
+        ];
+        synced-id: BrowserLogic.settings-corner-radius;
+        selected(id) => { BrowserLogic.set-corner-radius(id); }
+    }
+
+    FieldLabel {
+        text: "Border width";
+    }
+
+    SyncedToggleGroup {
+        items: [
+            { id: "disabled", label: "None (0px)" },
+            { id: "thin", label: "Thin (0.5px)" },
+            { id: "default", label: "Default (1px)" },
+            { id: "thick", label: "Thick (2px)" },
+        ];
+        synced-id: BrowserLogic.settings-border-width;
+        selected(id) => { BrowserLogic.set-border-width(id); }
+    }
+}
+
+/// UI density and animation speed controls grouped into a card.
+component DensityMotionSection inherits Section {
+    title: "Density & Motion";
+
+    FieldLabel {
+        text: "UI scale";
+    }
+
+    SyncedToggleGroup {
+        items: [
+            { id: "0.8", label: "0.8x" },
+            { id: "1.0", label: "1.0x" },
+            { id: "1.2", label: "1.2x" },
+            { id: "1.5", label: "1.5x" },
+        ];
+        synced-id: BrowserLogic.settings-ui-scale;
+        selected(id) => { BrowserLogic.set-ui-scale(id); }
+    }
+
+    FieldLabel {
+        text: "Animation speed";
+    }
+
+    SyncedToggleGroup {
+        items: [
+            { id: "none", label: "None (0ms)" },
+            { id: "fast", label: "Fast" },
+            { id: "normal", label: "Normal" },
+            { id: "slow", label: "Slow" },
+        ];
+        synced-id: BrowserLogic.settings-animation-speed;
+        selected(id) => { BrowserLogic.set-animation-speed(id); }
+    }
+}
+
+/// Structured action row for privacy data clearing: title + description on the left,
+/// action button vertically centered on the right.
+component PrivacyRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    in property <string> action-text;
+    in property <ButtonEmphasis> emphasis: ButtonEmphasis.normal;
+    callback clicked();
+
+    spacing: Tokens.spacing-medium;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            color: Tokens.text-primary;
+            font-size: Tokens.font-size-normal;
+            font-weight: 500;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.description;
+            color: Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small;
+            wrap: word-wrap;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+
+        ActionButton {
+            text: root.action-text;
+            emphasis: root.emphasis;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// Built-in browser settings page (`nitium://settings`) with a category sidebar
+/// and a scrollable, responsive settings pane.
+export component SettingsPage inherits Rectangle {
+    background: Tokens.background;
+
+    // 0 = Appearance, 1 = General, 2 = Privacy, 3 = Developer.
+    property <int> active-category: 0;
+    changed active-category => {
+        content-pane.content-y = 0px;
+    }
+
+    // The custom accents offered, as stored (hex) and as shown.
+    property <[string]> accent-hexes: ["#4772b3", "#ed8e26", "#d43838", "#10b981", "#8b5cf6"];
+    property <[color]> accent-colors: [#4772b3, #ed8e26, #d43838, #10b981, #8b5cf6];
+
+    pure function accent-color(hex: string) -> color {
+        if hex == root.accent-hexes[0] { return root.accent-colors[0]; }
+        if hex == root.accent-hexes[1] { return root.accent-colors[1]; }
+        if hex == root.accent-hexes[2] { return root.accent-colors[2]; }
+        if hex == root.accent-hexes[3] { return root.accent-colors[3]; }
+        if hex == root.accent-hexes[4] { return root.accent-colors[4]; }
+        return transparent;
+    }
+
+    pure function accent-mode(accent: string) -> string {
+        if accent == "system" { return "system"; }
+        if accent == "default" || accent == "" { return "default"; }
+        return "";
+    }
+
+    pure function scheme-description(scheme: string) -> string {
+        if scheme == "origiri" {
+            return "Origiri: Onigiri-inspired palette — crisp salt-rice Light, deep toasted-nori Dark, or bicolour Rice Card, paired with plum crimson (#d43838) accents.";
+        }
+        if scheme == "fluent" {
+            return "Fluent: Neutral surface tokens aligned with Windows 11 Fluent Design / WinUI 3.";
+        }
+        if scheme == "blender" {
+            return "Blender: Neutral dark gray (#303030) with Blender blue (#4772b3) accents for distraction-free precision.";
+        }
+        return "";
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+
+        // Left category sidebar.
+        VerticalLayout {
+            width: 200px;
+            padding: Tokens.spacing-large;
+            spacing: Tokens.spacing-medium;
+
+            Text {
+                text: "Settings";
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-large;
+                font-weight: 700;
+            }
+
+            VerticalTabBar {
+                ground: Ground.background;
+                current-index <=> root.active-category;
+                tabs: [
+                    { id: "appearance", title: "Appearance", icon: TablerIcons.palette, has-icon: true, badge: "" },
+                    { id: "general", title: "General", icon: TablerIcons.adjustments, has-icon: true, badge: "" },
+                    { id: "privacy", title: "Privacy", icon: TablerIcons.shield-lock, has-icon: true, badge: "" },
+                    { id: "developer", title: "Developer", icon: TablerIcons.code, has-icon: true, badge: "" },
+                ];
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
+
+            if BrowserLogic.settings-status != "": Text {
+                text: BrowserLogic.settings-status;
+                color: Tokens.on(Ground.background).text-secondary;
+                font-size: Tokens.font-size-small;
+                wrap: word-wrap;
+            }
+        }
+
+        // Structural divider between sidebar and content pane.
+        Rectangle {
+            width: max(1px, Tokens.border-width);
+            background: Tokens.on(Ground.background).divider;
+        }
+
+        // Right scrollable content pane (wrapped so Flickable width never
+        // feeds back into the outer layout's max-width calculation).
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+
+            content-pane := Flickable {
+                width: 100%;
+                height: 100%;
+
+                HorizontalLayout {
+                    width: content-pane.width;
+                    alignment: center;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        max-width: 860px;
+                        padding: Tokens.spacing-large;
+                        spacing: Tokens.spacing-large;
+
+                        // -- Category 0: Appearance --
+                        if root.active-category == 0: CategoryHeader {
+                            title: "Appearance";
+
+                            VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: "Reset appearance";
+                                    clicked => { BrowserLogic.reset-appearance(); }
+                                }
+                            }
+                        }
+
+                        if root.active-category == 0: Section {
+                            title: "Theme & Colors";
+
+                            FieldLabel {
+                                text: "Color scheme";
+                            }
+
+                            SyncedToggleGroup {
+                                items: BrowserLogic.settings-system-scheme-available
+                                    ? [
+                                        { id: "system", label: "System" },
+                                        { id: "origiri", label: "Origiri" },
+                                        { id: "fluent", label: "Fluent" },
+                                        { id: "blender", label: "Blender" },
+                                        { id: "tokyonight", label: "TokyoNight" },
+                                        { id: "catppuccin", label: "Catppuccin" },
+                                        { id: "flexoki", label: "Flexoki" },
+                                    ]
+                                    : [
+                                        { id: "origiri", label: "Origiri" },
+                                        { id: "fluent", label: "Fluent" },
+                                        { id: "blender", label: "Blender" },
+                                        { id: "tokyonight", label: "TokyoNight" },
+                                        { id: "catppuccin", label: "Catppuccin" },
+                                        { id: "flexoki", label: "Flexoki" },
+                                    ];
+                                synced-id: BrowserLogic.settings-theme-scheme;
+                                selected(id) => { BrowserLogic.set-theme-scheme(id); }
+                            }
+
+                            if root.scheme-description(BrowserLogic.settings-theme-scheme) != "": Rectangle {
+                                background: Tokens.surface-raised;
+                                border-radius: Tokens.corner-radius;
+
+                                VerticalLayout {
+                                    padding: Tokens.spacing-medium;
+
+                                    Text {
+                                        text: root.scheme-description(BrowserLogic.settings-theme-scheme);
+                                        color: Tokens.on(Ground.raised).text-secondary;
+                                        font-size: Tokens.font-size-small;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            if BrowserLogic.settings-theme-scheme != "system": FieldLabel {
+                                text: "Variant";
+                            }
+
+                            if BrowserLogic.settings-theme-scheme != "system": SyncedToggleGroup {
+                                items: BrowserLogic.settings-theme-scheme == "origiri"
+                                    ? [
+                                        { id: "dark", label: "Dark" },
+                                        { id: "origiri-rice-card", label: "Rice Card" },
+                                        { id: "light", label: "Light" },
+                                    ]
+                                    : [
+                                        { id: "dark", label: "Dark" },
+                                        { id: "light", label: "Light" },
+                                    ];
+                                synced-id: BrowserLogic.settings-theme-variant;
+                                selected(id) => { BrowserLogic.set-theme-variant(id); }
+                            }
+
+                            FieldLabel {
+                                text: "Accent color";
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.spacing-medium;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    SyncedToggleGroup {
+                                        items: [
+                                            { id: "system", label: "System" },
+                                            { id: "default", label: "Theme default" },
+                                        ];
+                                        synced-id: root.accent-mode(BrowserLogic.settings-accent-color);
+                                        selected(id) => { BrowserLogic.set-accent-color(id); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ColorSwatchRow {
+                                        ground: Ground.surface;
+                                        swatches: root.accent-colors;
+                                        selected-color: root.accent-color(BrowserLogic.settings-accent-color);
+                                        picked(index) => { BrowserLogic.set-accent-color(root.accent-hexes[index]); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.active-category == 0 && content-pane.width >= 760px: HorizontalLayout {
+                            spacing: Tokens.spacing-large;
+
+                            ShapeSection {
+                                horizontal-stretch: 1;
+                            }
+
+                            DensityMotionSection {
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        if root.active-category == 0 && content-pane.width < 760px: ShapeSection {}
+                        if root.active-category == 0 && content-pane.width < 760px: DensityMotionSection {}
+
+                        if root.active-category == 0: Section {
+                            title: "Live Preview";
+
+                            HorizontalLayout {
+                                spacing: Tokens.spacing-medium;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: "Primary";
+                                        emphasis: ButtonEmphasis.primary;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: "Secondary";
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: "Destructive";
+                                        emphasis: ButtonEmphasis.destructive;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 120px;
+                                        height: Tokens.control-height;
+                                        border-radius: Tokens.corner-radius;
+                                        background: Tokens.surface-raised;
+                                        border-width: Tokens.border-width;
+                                        border-color: Tokens.on(Ground.raised).border;
+
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: "Surface-Raised";
+                                            color: Tokens.text-primary;
+                                            font-size: Tokens.font-size-small;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -- Category 1: General --
+                        if root.active-category == 1: CategoryHeader {
+                            title: "General";
+                        }
+
+                        if root.active-category == 1: Section {
+                            title: "Search engine";
+
+                            SyncedToggleGroup {
+                                items: [
+                                    { id: "0", label: "Google" },
+                                    { id: "1", label: "DuckDuckGo" },
+                                    { id: "2", label: "Bing" },
+                                    { id: "3", label: "Brave" },
+                                    { id: "4", label: "Yahoo" },
+                                    { id: "5", label: "Ecosia" },
+                                    { id: "6", label: "Custom" },
+                                ];
+                                synced-id: "\{BrowserLogic.settings-search-preset}";
+                                selected(id) => { BrowserLogic.select-search-preset(id.to-float()); }
+                            }
+
+                            FieldLabel {
+                                text: "Query URL (%s is replaced with the search term)";
+                            }
+
+                            TextField {
+                                text <=> BrowserLogic.settings-search-url;
+                                placeholder-text: "https://example.com/search?q=%s";
+                                edited(url) => { BrowserLogic.set-search-url(url); }
+                                accepted => { BrowserLogic.set-search-url(self.text); }
+                            }
+                        }
+
+                        if root.active-category == 1: Section {
+                            title: "Startup";
+
+                            FieldLabel {
+                                text: "Home page";
+                            }
+
+                            TextField {
+                                text <=> BrowserLogic.settings-home-url;
+                                placeholder-text: "https://servo.org";
+                                edited(url) => { BrowserLogic.set-home-url(url); }
+                                accepted => { BrowserLogic.set-home-url(self.text); }
+                            }
+
+                            ToggleSwitch {
+                                text: "Restore the tabs of the previous session";
+                                checked <=> BrowserLogic.settings-restore-session;
+                                toggled(checked) => { BrowserLogic.set-restore-session(checked); }
+                            }
+                        }
+
+                        // -- Category 2: Privacy --
+                        if root.active-category == 2: CategoryHeader {
+                            title: "Privacy";
+                        }
+
+                        if root.active-category == 2: Section {
+                            title: "Browsing data";
+
+                            PrivacyRow {
+                                title: "Browsing history";
+                                description: "Remove visited pages from your history list.";
+                                action-text: "Clear history";
+                                clicked => { BrowserLogic.clear-history(); }
+                            }
+
+                            Separator {
+                                ground: Ground.surface;
+                            }
+
+                            PrivacyRow {
+                                title: "Bookmarks";
+                                description: "Remove all saved bookmarks.";
+                                action-text: "Clear bookmarks";
+                                clicked => { BrowserLogic.clear-bookmarks(); }
+                            }
+
+                            Separator {
+                                ground: Ground.surface;
+                            }
+
+                            PrivacyRow {
+                                title: "Cookies and cache";
+                                description: "Clear site storage, cookies, and cached files.";
+                                action-text: "Clear data";
+                                emphasis: ButtonEmphasis.destructive;
+                                clicked => { BrowserLogic.clear-browsing-data(); }
+                            }
+                        }
+
+                        // -- Category 3: Developer --
+                        if root.active-category == 3: CategoryHeader {
+                            title: "Developer";
+                        }
+
+                        if root.active-category == 3: Section {
+                            title: "Remote debugging";
+
+                            ToggleSwitch {
+                                text: "Let Firefox DevTools connect";
+                                checked <=> BrowserLogic.settings-remote-debugging;
+                                toggled(checked) => { BrowserLogic.set-remote-debugging(checked); }
+                            }
+
+                            FieldLabel {
+                                text: "Applied the next time Nitium starts. Every connection still asks first.";
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
