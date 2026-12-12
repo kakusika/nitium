@@ -1,11 +1,13 @@
 //! Desktop Slint UI shell for Nitium.
 
+use std::path::PathBuf;
+
 use slint::ComponentHandle;
 
 pub use nitium_shell::{
     BrowserApp, BrowserEvent, ControlId, DeviceRect, DialogKind, DialogOwner, EngineConfig,
-    EngineFactory, ImeAction, MenuEntry, PageDialog, PageMenu, PageSelect, SelectChoice, TabId,
-    WebEngine,
+    EngineFactory, FileRequest, ImeAction, MenuEntry, PageDialog, PageMenu, PageSelect,
+    SelectChoice, TabId, WebEngine,
 };
 
 slint::include_modules!();
@@ -30,7 +32,11 @@ pub fn run(
                 }
             }
         },
-    );
+    )
+    .on_pick_files({
+        let weak = weak.clone();
+        move |request, done| pick_files(weak.clone(), request, done)
+    });
     let browser = BrowserApp::install(
         host,
         app.global::<nitium_shell::BrowserLogic>(),
@@ -62,6 +68,12 @@ pub fn run(
             }
         });
         let w = weak.clone();
+        logic.on_show_color_picker(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_show_color_picker();
+            }
+        });
+        let w = weak.clone();
         logic.on_focus_find(move || {
             if let Some(app) = w.upgrade() {
                 app.invoke_focus_find();
@@ -79,4 +91,37 @@ pub fn run(
     app.run()?;
     browser.save_all();
     Ok(())
+}
+
+/// Asks for files (or folders) with the desktop's own dialog, modal to the window, and
+/// hands the chosen paths to `done` (none if the user cancelled).
+fn pick_files(
+    window: slint::Weak<AppWindow>,
+    request: FileRequest,
+    done: Box<dyn FnOnce(Vec<PathBuf>)>,
+) {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if let Some(app) = window.upgrade() {
+        dialog = dialog.set_parent(&app.window().window_handle());
+    }
+    if !request.extensions.is_empty() && !request.directories {
+        dialog = dialog.add_filter("Accepted files", &request.extensions);
+    }
+    let chosen = async move {
+        let handles = match (request.directories, request.multiple) {
+            (true, true) => dialog.pick_folders().await,
+            (true, false) => dialog.pick_folder().await.map(|handle| vec![handle]),
+            (false, true) => dialog.pick_files().await,
+            (false, false) => dialog.pick_file().await.map(|handle| vec![handle]),
+        };
+        let paths = handles
+            .unwrap_or_default()
+            .iter()
+            .map(|handle| handle.path().to_path_buf())
+            .collect();
+        done(paths);
+    };
+    if let Err(err) = slint::spawn_local(chosen) {
+        eprintln!("nitium: cannot open the file dialog: {err}");
+    }
 }

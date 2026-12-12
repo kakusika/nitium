@@ -11,9 +11,9 @@ use servo::{
 
 use crate::adapter::SlintServoAdapter;
 use crate::controls::{
-    device_rect, page_dialog_from_authentication, page_dialog_from_devtools_connection,
-    page_dialog_from_permission, page_dialog_from_simple, page_menu_from_servo,
-    page_select_from_servo,
+    device_rect, page_color_picker_from_servo, page_dialog_from_authentication,
+    page_dialog_from_devtools_connection, page_dialog_from_permission, page_dialog_from_simple,
+    page_file_picker_from_servo, page_menu_from_servo, page_select_from_servo,
 };
 use crate::event::{BrowserEvent, DialogOwner};
 
@@ -201,9 +201,27 @@ impl WebViewDelegate for TabDelegate {
                     select: page_select_from_servo(id, select),
                 });
             }
-            // Color and file pickers are not supported yet; dropping them tells the
-            // page they were dismissed.
-            _ => {}
+            EmbedderControl::FilePicker(picker) => {
+                let id = self.adapter.register_control(servo_id);
+                self.adapter.emit(BrowserEvent::FilePicker {
+                    tab,
+                    picker: page_file_picker_from_servo(id, picker),
+                });
+            }
+            EmbedderControl::ColorPicker(picker) => {
+                let id = self.adapter.register_control(servo_id);
+                self.adapter.emit(BrowserEvent::ColorPicker {
+                    tab,
+                    picker: page_color_picker_from_servo(id, picker),
+                });
+            }
+            EmbedderControl::Tooltip(tooltip) => {
+                self.adapter.set_tooltip_control(Some(servo_id));
+                self.adapter.emit(BrowserEvent::Tooltip {
+                    tab,
+                    text: Some(tooltip.text),
+                });
+            }
         }
     }
 
@@ -214,6 +232,11 @@ impl WebViewDelegate for TabDelegate {
         if self.adapter.ime_control() == Some(control_id) {
             self.adapter.set_ime_control(None);
             self.adapter.emit(BrowserEvent::InputMethod { tab, field: None });
+            return;
+        }
+        if self.adapter.tooltip_control() == Some(control_id) {
+            self.adapter.set_tooltip_control(None);
+            self.adapter.emit(BrowserEvent::Tooltip { tab, text: None });
             return;
         }
         if let Some(id) = self.adapter.take_control(control_id) {

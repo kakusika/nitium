@@ -125,6 +125,8 @@ mkShell {
         pkgs.vulkan-loader
         pkgs.stdenv.cc.cc.lib
         pkgs.glib
+        # rfd's file dialogs dlopen libdbus to talk to the XDG Desktop Portal.
+        pkgs.dbus
       ]
       ++ gstreamerLibraries
     )

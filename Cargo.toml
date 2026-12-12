@@ -66,6 +66,7 @@ slint = { version = "1.19", default-features = false, features = [
   "backend-winit-wayland",
   "compat-1-2",
   "image-default-formats",
+  "raw-window-handle-06",
   "renderer-skia",
   "unstable-wgpu-30",
 ] }
@@ -85,6 +86,8 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 jni = "0.21"
 log = "0.4"
+# Native file dialogs (XDG Desktop Portal on Linux, zenity as a fallback).
+rfd = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"

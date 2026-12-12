@@ -1091,6 +1091,11 @@ export component AppWindow inherits Window {
         find-bar.focus-and-select();
     }
 
+    /// No color picker on Android yet: the page keeps its color.
+    public function show-color-picker() {
+        BrowserLogic.color-picker-cancel();
+    }
+
     FocusScope {
         width: 100%;
         height: 100%;

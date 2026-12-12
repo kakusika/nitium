@@ -2,12 +2,14 @@
 //! the Slint UI, the [`WebEngine`] and the persistent stores of `nitium-core`.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use nitium_core::bookmarks::Bookmarks;
 use nitium_core::controls::{
-    ControlId, DeviceRect, DialogKind, PageDialog, PageMenu, PageSelect, TabId,
+    ControlId, DeviceRect, DialogKind, FileRequest, PageColorPicker, PageDialog, PageFilePicker,
+    PageMenu, PageSelect, Rgb, TabId,
 };
 use nitium_core::find::{self, FindCommand};
 use nitium_core::history::History;
@@ -59,6 +61,9 @@ pub struct BrowserHost {
     pub scale_factor: Rc<dyn Fn() -> f32>,
     pub request_redraw: Rc<dyn Fn()>,
     pub theme_applied: Rc<dyn Fn(&origiri_theme::ResolvedTheme)>,
+    /// Asks the user for files (or folders) on the host's own terms, then hands the chosen
+    /// paths to the callback (none: the user cancelled).
+    pub pick_files: Rc<dyn Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>)>,
 }
 
 impl BrowserHost {
@@ -71,7 +76,19 @@ impl BrowserHost {
             scale_factor: Rc::new(scale_factor),
             request_redraw: Rc::new(request_redraw),
             theme_applied: Rc::new(|_| {}),
+            // A host without a file dialog leaves the page's selection as it was.
+            pick_files: Rc::new(|_, done| done(Vec::new())),
         }
+    }
+
+    /// Asks the user for files with `pick`, which hands the chosen paths (none: cancelled)
+    /// to its callback, now or later.
+    pub fn on_pick_files(
+        mut self,
+        pick: impl Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>) + 'static,
+    ) -> Self {
+        self.pick_files = Rc::new(pick);
+        self
     }
 
     /// Also hands every applied theme to `apply`.
@@ -134,6 +151,24 @@ pub struct BrowserApp {
     /// Where the pointer last was over the page, in physical pixels (a right click opens
     /// its context menu there).
     last_pointer: Cell<(f32, f32)>,
+    /// File requests waiting for the host's file dialog.
+    file_pickers: RefCell<Vec<(TabId, PageFilePicker)>>,
+    /// The color request on screen.
+    color_picker: RefCell<Option<(TabId, PageColorPicker)>>,
+    /// The last color change came from the hex field (so the field is not rewritten).
+    color_hex_typed: Cell<bool>,
+}
+
+fn slint_color(rgb: Rgb) -> slint::Color {
+    slint::Color::from_rgb_u8(rgb.red, rgb.green, rgb.blue)
+}
+
+fn rgb_of(color: slint::Color) -> Rgb {
+    Rgb {
+        red: color.red(),
+        green: color.green(),
+        blue: color.blue(),
+    }
 }
 
 fn format_timestamp(unix_secs: u64) -> String {
@@ -235,6 +270,9 @@ impl BrowserApp {
             popup: RefCell::new(None),
             menu_rows: Rc::new(VecModel::default()),
             last_pointer: Cell::new((0.0, 0.0)),
+            file_pickers: RefCell::new(Vec::new()),
+            color_picker: RefCell::new(None),
+            color_hex_typed: Cell::new(false),
         });
 
         {
@@ -304,6 +342,24 @@ impl BrowserApp {
         {
             let this = this.clone();
             browser.on_menu_dismiss(move || this.menu_dismiss());
+        }
+        {
+            let this = this.clone();
+            browser.on_color_picker_accept(move |color| this.answer_color_picker(Some(color)));
+        }
+        {
+            let this = this.clone();
+            browser.on_color_picker_cancel(move || this.answer_color_picker(None));
+        }
+        {
+            let this = this.clone();
+            browser.on_color_picker_color_changed(move |color| {
+                this.color_picker_color_changed(color)
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_color_picker_hex_edited(move |text| this.color_picker_hex_edited(&text));
         }
         {
             let this = this.clone();
@@ -618,6 +674,13 @@ impl BrowserApp {
             BrowserEvent::Dialog { owner, dialog } => self.queue_dialog(owner, dialog),
             BrowserEvent::ContextMenu { tab, menu } => self.open_menu(tab, menu),
             BrowserEvent::SelectPopup { tab, select } => self.open_select(tab, select),
+            BrowserEvent::FilePicker { tab, picker } => self.open_file_picker(tab, picker),
+            BrowserEvent::ColorPicker { tab, picker } => self.open_color_picker(tab, picker),
+            BrowserEvent::Tooltip { tab, text } => {
+                if self.is_active(tab) {
+                    self.show_tooltip(text);
+                }
+            }
             BrowserEvent::ControlHidden { id, .. } => self.control_hidden(id),
             BrowserEvent::Loading { tab, loading } => {
                 self.update_row(tab, |entry| entry.loading = loading);
@@ -720,6 +783,7 @@ impl BrowserApp {
         // Per-page state of the tab being left must not leak into the next one.
         self.close_find();
         self.dismiss_popup();
+        self.show_tooltip(None);
         self.set_ime_field(None);
         if let Some(w) = self.webview() {
             w.set_cursor("default".into());
@@ -756,6 +820,15 @@ impl BrowserApp {
 
         // Questions from a closed page can no longer be answered; dropping them dismisses them.
         self.dialogs.borrow_mut().retain(|(owner, _)| *owner != DialogOwner::Tab(tab));
+        self.file_pickers.borrow_mut().retain(|(owner, _)| *owner != tab);
+        let asked_by_tab = self
+            .color_picker
+            .borrow()
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == tab);
+        if asked_by_tab {
+            self.answer_color_picker(None);
+        }
         if is_loaded {
             self.with_engine(|engine| engine.close_tab(tab));
         }
@@ -1225,6 +1298,16 @@ impl BrowserApp {
 
     /// The engine withdrew a control: forget it if it is still on screen.
     fn control_hidden(&self, id: ControlId) {
+        // The host's file dialog may still be open; its answer will find nothing to answer.
+        self.file_pickers.borrow_mut().retain(|(_, picker)| picker.control_id() != id);
+        let color_withdrawn = self
+            .color_picker
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, picker)| picker.control_id() == id);
+        if color_withdrawn {
+            self.answer_color_picker(None);
+        }
         let removed = {
             let mut dialogs = self.dialogs.borrow_mut();
             let before = dialogs.len();
@@ -1241,6 +1324,113 @@ impl BrowserApp {
             .is_some_and(|popup| popup.control_id() == id);
         if popup_withdrawn {
             self.dismiss_popup();
+        }
+    }
+
+    // -- File and colour pickers, tooltips -------------------------------------------------
+
+    fn open_file_picker(&self, tab: TabId, picker: PageFilePicker) {
+        let id = picker.control_id();
+        let request = picker.request().clone();
+        self.file_pickers.borrow_mut().push((tab, picker));
+        let weak = self.weak_self.clone();
+        (self.host.pick_files)(
+            request,
+            Box::new(move |paths| {
+                if let Some(this) = weak.upgrade() {
+                    this.answer_file_picker(id, paths);
+                }
+            }),
+        );
+    }
+
+    /// The host's file dialog closed. The page may have withdrawn the request meanwhile.
+    fn answer_file_picker(&self, id: ControlId, paths: Vec<PathBuf>) {
+        let picker = {
+            let mut pickers = self.file_pickers.borrow_mut();
+            let position = pickers.iter().position(|(_, picker)| picker.control_id() == id);
+            position.map(|position| pickers.remove(position).1)
+        };
+        if let Some(picker) = picker {
+            picker.choose(paths);
+        }
+    }
+
+    fn open_color_picker(&self, tab: TabId, picker: PageColorPicker) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let start = picker.current().unwrap_or(Rgb {
+            red: 0,
+            green: 0,
+            blue: 0,
+        });
+        // A newer request replaces an older one, which keeps its color.
+        let older = self.color_picker.borrow_mut().replace((tab, picker));
+        drop(older);
+        self.color_hex_typed.set(false);
+        browser.set_color_picker_color(slint_color(start));
+        browser.set_color_picker_hex(start.to_hex().into());
+        browser.set_color_picker_visible(true);
+        // Opened once the current event is done, like the page dialog.
+        let weak_browser = self.browser.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(browser) = weak_browser.upgrade() {
+                browser.invoke_show_color_picker();
+            }
+        });
+    }
+
+    /// OK (`Some`) or Cancel (`None`) in the color picker, or the request went away.
+    fn answer_color_picker(&self, color: Option<slint::Color>) {
+        let picker = self.color_picker.borrow_mut().take();
+        if let Some(browser) = self.browser() {
+            browser.set_color_picker_visible(false);
+        }
+        let Some((_, picker)) = picker else {
+            return;
+        };
+        match color {
+            Some(color) => picker.choose(rgb_of(color)),
+            None => picker.dismiss(),
+        }
+    }
+
+    fn color_picker_color_changed(&self, color: slint::Color) {
+        // A color typed into the hex field is not written back over the typing.
+        if self.color_hex_typed.replace(false) {
+            return;
+        }
+        if let Some(browser) = self.browser() {
+            browser.set_color_picker_hex(rgb_of(color).to_hex().into());
+        }
+    }
+
+    fn color_picker_hex_edited(&self, text: &str) {
+        let (Some(rgb), Some(browser)) = (Rgb::from_hex(text), self.browser()) else {
+            return;
+        };
+        let color = slint_color(rgb);
+        if browser.get_color_picker_color() != color {
+            self.color_hex_typed.set(true);
+            browser.set_color_picker_color(color);
+        }
+    }
+
+    /// Shows `text` at the pointer, or hides the tooltip.
+    fn show_tooltip(&self, text: Option<String>) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        match text {
+            Some(text) => {
+                let (x, y) = self.last_pointer.get();
+                let scale = self.scale_factor();
+                browser.set_tooltip_x(x / scale);
+                browser.set_tooltip_y(y / scale);
+                browser.set_tooltip_text(text.into());
+            }
+            None => browser.set_tooltip_text(SharedString::new()),
         }
     }
 

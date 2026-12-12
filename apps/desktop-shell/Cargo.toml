@@ -15,8 +15,9 @@ origiri = { workspace = true }
 origiri-theme = { workspace = true }
 
 #= Crates.io
-slint = { workspace = true }
 log = { workspace = true }
+rfd = { workspace = true }
+slint = { workspace = true }
 
 [build-dependencies]
 origiri-build = { workspace = true }

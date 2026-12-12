@@ -58,6 +58,8 @@ pub struct SlintServoAdapter {
     tabs: RefCell<Tabs>,
     /// The text field the page currently wants the input method for, if any.
     ime_control: RefCell<Option<EmbedderControlId>>,
+    /// The tooltip on screen, if any.
+    tooltip_control: RefCell<Option<EmbedderControlId>>,
     /// Maps Servo's `EmbedderControlId` to our engine-agnostic `ControlId`.
     controls: RefCell<Vec<(EmbedderControlId, ControlId)>>,
     next_control_id: Cell<u64>,
@@ -91,6 +93,7 @@ impl SlintServoAdapter {
             }),
             tabs: RefCell::new(Tabs::default()),
             ime_control: RefCell::new(None),
+            tooltip_control: RefCell::new(None),
             controls: RefCell::new(Vec::new()),
             next_control_id: Cell::new(1),
             on_event: Box::new(on_event),
@@ -160,6 +163,14 @@ impl SlintServoAdapter {
 
     pub fn ime_control(&self) -> Option<EmbedderControlId> {
         *self.ime_control.borrow()
+    }
+
+    pub fn set_tooltip_control(&self, control: Option<EmbedderControlId>) {
+        *self.tooltip_control.borrow_mut() = control;
+    }
+
+    pub fn tooltip_control(&self) -> Option<EmbedderControlId> {
+        *self.tooltip_control.borrow()
     }
 
     pub fn register_control(&self, servo_id: EmbedderControlId) -> ControlId {

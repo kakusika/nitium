@@ -76,6 +76,12 @@ pub fn run(
             }
         });
         let w = weak.clone();
+        logic.on_show_color_picker(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_show_color_picker();
+            }
+        });
+        let w = weak.clone();
         logic.on_focus_find(move || {
             if let Some(app) = w.upgrade() {
                 app.invoke_focus_find();

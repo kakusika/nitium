@@ -18,6 +18,7 @@
   gst_all_1,
   libnice,
   makeWrapper,
+  dbus,
 }:
 let
   src = ../..;
@@ -73,7 +74,8 @@ craneLib.buildPackage (
 
     postInstall = ''
       wrapProgram $out/bin/nitium \
-        --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" gstreamerPlugins}
+        --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" gstreamerPlugins} \
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ dbus ]}
     '';
 
     meta = {

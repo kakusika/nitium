@@ -1,14 +1,17 @@
 //! Servo-backed responder implementations for `nitium_core::controls`.
 
+use std::path::PathBuf;
+
 use servo::{
-    AllowOrDenyRequest, AuthenticationRequest, ContextMenu, ContextMenuAction, ContextMenuItem,
-    DeviceIntRect, PermissionFeature, PermissionRequest, SelectElement,
-    SelectElementOptionOrOptgroup, SimpleDialog,
+    AllowOrDenyRequest, AuthenticationRequest, ColorPicker, ContextMenu, ContextMenuAction,
+    ContextMenuItem, DeviceIntRect, FilePicker, PermissionFeature, PermissionRequest, RgbColor,
+    SelectElement, SelectElementOptionOrOptgroup, SimpleDialog,
 };
 
 pub use nitium_core::controls::{
-    ControlId, DeviceRect, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog,
-    PageMenu, PageSelect, SelectChoice, SelectResponder,
+    ColorPickerResponder, ControlId, DeviceRect, DialogKind, DialogResponder, FilePickerResponder,
+    FileRequest, MenuEntry, MenuResponder, PageColorPicker, PageDialog, PageFilePicker, PageMenu,
+    PageSelect, Rgb, SelectChoice, SelectResponder,
 };
 
 pub(crate) fn device_rect(area: DeviceIntRect) -> DeviceRect {
@@ -259,5 +262,67 @@ pub(crate) fn page_select_from_servo(id: ControlId, select: SelectElement) -> Pa
         select.allow_select_multiple(),
         id,
         Box::new(ServoSelectResponder(select)),
+    )
+}
+
+// -- File and colour pickers ----------------------------------------------------------
+
+struct ServoFilePickerResponder(FilePicker);
+
+impl FilePickerResponder for ServoFilePickerResponder {
+    fn choose(self: Box<Self>, paths: Vec<PathBuf>) {
+        let mut picker = self.0;
+        picker.select(&paths);
+        picker.submit();
+    }
+
+    fn dismiss(self: Box<Self>) {
+        self.0.dismiss();
+    }
+}
+
+pub(crate) fn page_file_picker_from_servo(id: ControlId, picker: FilePicker) -> PageFilePicker {
+    let request = FileRequest {
+        extensions: picker
+            .filter_patterns()
+            .iter()
+            .map(|pattern| pattern.0.clone())
+            .collect(),
+        multiple: picker.allow_select_multiple(),
+        directories: picker.select_directory(),
+    };
+    PageFilePicker::new(request, id, Box::new(ServoFilePickerResponder(picker)))
+}
+
+struct ServoColorPickerResponder(ColorPicker);
+
+impl ColorPickerResponder for ServoColorPickerResponder {
+    fn choose(self: Box<Self>, color: Rgb) {
+        let mut picker = self.0;
+        picker.select(Some(RgbColor {
+            red: color.red,
+            green: color.green,
+            blue: color.blue,
+        }));
+        picker.submit();
+    }
+
+    fn dismiss(self: Box<Self>) {
+        // Dropping the picker answers with the color it started with.
+        drop(self);
+    }
+}
+
+pub(crate) fn page_color_picker_from_servo(id: ControlId, picker: ColorPicker) -> PageColorPicker {
+    let current = picker.current_color().map(|color| Rgb {
+        red: color.red,
+        green: color.green,
+        blue: color.blue,
+    });
+    PageColorPicker::new(
+        device_rect(picker.position()),
+        current,
+        id,
+        Box::new(ServoColorPickerResponder(picker)),
     )
 }

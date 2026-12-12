@@ -10,8 +10,8 @@ pub mod theme;
 use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 
 pub use nitium_core::controls::{
-    ControlId, DeviceRect, DialogKind, MenuEntry, PageDialog, PageMenu, PageSelect, SelectChoice,
-    TabId,
+    ControlId, DeviceRect, DialogKind, FileRequest, MenuEntry, PageColorPicker, PageDialog,
+    PageFilePicker, PageMenu, PageSelect, Rgb, SelectChoice, TabId,
 };
 pub use nitium_core::ime::ImeAction;
 
@@ -54,6 +54,19 @@ pub enum BrowserEvent {
     ContextMenu { tab: TabId, menu: PageMenu },
     /// A `<select>` was opened. Submit the choice, or drop it to leave the selection alone.
     SelectPopup { tab: TabId, select: PageSelect },
+    /// A page's `<input type=file>` was activated. Answer it, or drop it to dismiss.
+    FilePicker {
+        tab: TabId,
+        picker: PageFilePicker,
+    },
+    /// A page's `<input type=color>` was activated. Answer it, or drop it to leave the color
+    /// unchanged.
+    ColorPicker {
+        tab: TabId,
+        picker: PageColorPicker,
+    },
+    /// Text to show at the pointer (an element's `title`), or `None` to hide it.
+    Tooltip { tab: TabId, text: Option<String> },
     /// The engine withdrew a control it asked for earlier; discard it if still shown.
     ControlHidden { tab: TabId, id: ControlId },
     /// The page wants a different mouse cursor. `cursor` is a CSS cursor name that maps

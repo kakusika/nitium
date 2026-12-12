@@ -37,6 +37,24 @@ export global BrowserLogic {
     callback dialog-accept();
     callback dialog-cancel();
 
+    // A page's `<input type=color>`, shown as a dialog over the window.
+    in property <bool> color-picker-visible;
+    in-out property <color> color-picker-color;
+    /// The hex field's text; refreshed when the color changes in any other way.
+    in-out property <string> color-picker-hex;
+    /// Opens the color picker for the request now in `color-picker-*`.
+    callback show-color-picker();
+    callback color-picker-accept(color);
+    callback color-picker-cancel();
+    callback color-picker-color-changed(color);
+    callback color-picker-hex-edited(string);
+
+    // An element's tooltip (its `title`), at the pointer relative to the page area.
+    // Empty when there is none.
+    in property <string> tooltip-text;
+    in property <length> tooltip-x;
+    in property <length> tooltip-y;
+
     // The popup menu, positioned relative to the page area.
     in property <bool> menu-visible;
     in property <[MenuRow]> menu-rows;
