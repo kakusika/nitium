@@ -1,0 +1,50 @@
+import { ActionButton, ButtonEmphasis, SearchField } from "@origiri/widgets.slint";
+import { TablerIcons } from "@origiri-icons/icons.slint";
+import { BrowserLogic } from "@nitium_shell";
+import { BrowserPage, PageHeader, LinkRow, EmptyNote } from "common.slint";
+
+/// Built-in browsing history page (`nitium://history`) with search and clear-all action.
+export component HistoryPage inherits BrowserPage {
+    PageHeader {
+        title: "History";
+
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: "Clear all";
+                emphasis: ButtonEmphasis.destructive;
+                clicked => { BrowserLogic.clear-all-history(); }
+            }
+        }
+    }
+
+    SearchField {
+        text <=> BrowserLogic.history-filter;
+        placeholder-text: "Search history";
+        edited(query) => { BrowserLogic.filter-history(query); }
+    }
+
+    list := Flickable {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            width: list.width;
+            alignment: start;
+            spacing: 2px;
+
+            for item in BrowserLogic.history-list: LinkRow {
+                icon: TablerIcons.clock;
+                title: item.title;
+                url: item.url;
+                detail: item.date-label;
+                open => { BrowserLogic.open-history-item(item.url); }
+                open-in-new-tab => { BrowserLogic.open-history-new-tab(item.url); }
+                remove => { BrowserLogic.remove-history-item(item.url); }
+            }
+
+            if BrowserLogic.history-list.length == 0: EmptyNote {
+                text: "No history found.";
+            }
+        }
+    }
+}

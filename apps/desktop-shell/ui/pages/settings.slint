@@ -4,7 +4,6 @@ import {
     ColorSwatchRow,
     Section,
     Separator,
-    TabItem,
     TextField,
     ToggleGroup,
     ToggleSwitch,
@@ -35,8 +34,9 @@ component SyncedToggleGroup inherits ToggleGroup {
 component CategoryHeader inherits HorizontalLayout {
     in property <string> title;
 
+    vertical-stretch: 0;
+    height: max(Tokens.control-height, self.preferred-height);
     spacing: Tokens.spacing-small;
-    min-height: Tokens.control-height;
 
     Text {
         horizontal-stretch: 1;
@@ -54,6 +54,7 @@ component CategoryHeader inherits HorizontalLayout {
 /// Shape controls (corner radius and border width) grouped into a card.
 component ShapeSection inherits Section {
     title: "Shape";
+    collapsible: true;
 
     FieldLabel {
         text: "Corner radius";
@@ -90,6 +91,7 @@ component ShapeSection inherits Section {
 /// UI density and animation speed controls grouped into a card.
 component DensityMotionSection inherits Section {
     title: "Density & Motion";
+    collapsible: true;
 
     FieldLabel {
         text: "UI scale";
@@ -131,6 +133,7 @@ component PrivacyRow inherits HorizontalLayout {
     in property <ButtonEmphasis> emphasis: ButtonEmphasis.normal;
     callback clicked();
 
+    vertical-stretch: 0;
     spacing: Tokens.spacing-medium;
 
     VerticalLayout {
@@ -166,9 +169,11 @@ component PrivacyRow inherits HorizontalLayout {
 }
 
 /// Built-in browser settings page (`nitium://settings`) with a category sidebar
-/// and a scrollable, responsive settings pane.
+/// and a scrollable, responsive settings pane. Uses `Tokens.window-background`, which
+/// is transparent when a system backdrop (Windows 11 Mica) is active — letting Mica
+/// show through behind the page while `Webview` is hidden — and solid elsewhere.
 export component SettingsPage inherits Rectangle {
-    background: Tokens.background;
+    background: Tokens.window-background;
 
     // 0 = Appearance, 1 = General, 2 = Privacy, 3 = Developer.
     property <int> active-category: 0;
@@ -219,6 +224,7 @@ export component SettingsPage inherits Rectangle {
             spacing: Tokens.spacing-medium;
 
             Text {
+                vertical-stretch: 0;
                 text: "Settings";
                 color: Tokens.text-primary;
                 font-size: Tokens.font-size-large;
@@ -263,16 +269,14 @@ export component SettingsPage inherits Rectangle {
             content-pane := Flickable {
                 width: 100%;
                 height: 100%;
+                content-height: settings-content.preferred-height;
 
-                HorizontalLayout {
+                settings-content := VerticalLayout {
                     width: content-pane.width;
-                    alignment: center;
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        max-width: 860px;
-                        padding: Tokens.spacing-large;
-                        spacing: Tokens.spacing-large;
+                    height: self.preferred-height;
+                    padding: Tokens.spacing-large;
+                    spacing: Tokens.spacing-large;
+                    alignment: start;
 
                         // -- Category 0: Appearance --
                         if root.active-category == 0: CategoryHeader {
@@ -289,6 +293,7 @@ export component SettingsPage inherits Rectangle {
 
                         if root.active-category == 0: Section {
                             title: "Theme & Colors";
+                            collapsible: true;
 
                             FieldLabel {
                                 text: "Color scheme";
@@ -401,6 +406,7 @@ export component SettingsPage inherits Rectangle {
 
                         if root.active-category == 0: Section {
                             title: "Live Preview";
+                            collapsible: true;
 
                             HorizontalLayout {
                                 spacing: Tokens.spacing-medium;
@@ -460,6 +466,7 @@ export component SettingsPage inherits Rectangle {
 
                         if root.active-category == 1: Section {
                             title: "Search engine";
+                            collapsible: true;
 
                             SyncedToggleGroup {
                                 items: [
@@ -489,6 +496,7 @@ export component SettingsPage inherits Rectangle {
 
                         if root.active-category == 1: Section {
                             title: "Startup";
+                            collapsible: true;
 
                             FieldLabel {
                                 text: "Home page";
@@ -515,6 +523,7 @@ export component SettingsPage inherits Rectangle {
 
                         if root.active-category == 2: Section {
                             title: "Browsing data";
+                            collapsible: true;
 
                             PrivacyRow {
                                 title: "Browsing history";
@@ -554,6 +563,7 @@ export component SettingsPage inherits Rectangle {
 
                         if root.active-category == 3: Section {
                             title: "Remote debugging";
+                            collapsible: true;
 
                             ToggleSwitch {
                                 text: "Let Firefox DevTools connect";
@@ -566,7 +576,6 @@ export component SettingsPage inherits Rectangle {
                                 wrap: word-wrap;
                             }
                         }
-                    }
                 }
             }
         }

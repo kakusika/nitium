@@ -1,0 +1,128 @@
+import { IconButton, PressableWash } from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Ground, Tokens } from "@nitium_shell";
+
+/// A built-in browser page (bookmarks, history, settings) rendered in-tab on
+/// the window's ground. Uses `Tokens.window-background`, which is transparent when
+/// a system backdrop (Windows 11 Mica) is active — letting Mica show through
+/// behind built-in pages while `Webview` is hidden — and solid elsewhere.
+export component BrowserPage inherits Rectangle {
+    background: Tokens.window-background;
+
+    VerticalLayout {
+        padding: Tokens.spacing-large;
+        spacing: Tokens.spacing-large;
+        @children
+    }
+}
+
+/// The header of a browser page: its title and the page's own actions (the children).
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+
+    vertical-stretch: 0;
+    height: max(Tokens.control-height, self.preferred-height);
+    spacing: Tokens.spacing-small;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Tokens.text-primary;
+        font-size: Tokens.font-size-large;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
+}
+
+/// A saved page in a list (a bookmark, a history entry): its icon, title and
+/// address, and what else is known about it (`detail`). A click opens it.
+export component LinkRow inherits PressableWash {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> url;
+    in property <string> detail;
+    callback open();
+    callback open-in-new-tab();
+    callback remove();
+
+    // `Ground.background` ensures hover/press washes use translucent `on_background`
+    // tokens so they blend cleanly over a Windows 11 Mica backdrop.
+    ground: Ground.background;
+    height: 48px;
+    border-radius: Tokens.corner-radius;
+    accessible-label: root.title != "" ? root.title : root.url;
+    clicked => { root.open(); }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-medium;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                source: root.icon;
+                colorize: Tokens.on(Ground.background).text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title != "" ? root.title : root.url;
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.url;
+                color: Tokens.on(Ground.background).text-secondary;
+                font-size: Tokens.font-size-small;
+                overflow: elide;
+            }
+        }
+
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Tokens.on(Ground.background).text-secondary;
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: TablerIcons.external-link;
+                accessible-label: "Open in new tab";
+                clicked => { root.open-in-new-tab(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: TablerIcons.trash;
+                accessible-label: "Remove";
+                clicked => { root.remove(); }
+            }
+        }
+    }
+}
+
+/// What a list page shows when it has nothing to list.
+export component EmptyNote inherits Text {
+    height: 160px;
+    color: Tokens.on(Ground.background).text-disabled;
+    font-size: Tokens.font-size-normal;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}

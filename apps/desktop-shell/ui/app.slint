@@ -5,7 +5,6 @@ import {
     ColorWheel,
     IconButton,
     ModalDialog,
-    PressableWash,
     ProgressBar,
     Raised,
     SearchField,
@@ -21,14 +20,14 @@ import {
     Ground,
     TabInfo,
     SuggestionInfo,
-    BookmarkItem,
-    HistoryItem,
     MenuRow,
     BrowserLogic,
     Webview,
     WebviewLogic,
 } from "@nitium_shell";
-import { SettingsPage } from "settings_page.slint";
+import { BookmarksPage } from "pages/bookmarks.slint";
+import { HistoryPage } from "pages/history.slint";
+import { SettingsPage } from "pages/settings.slint";
 
 // -- Tab strip ------------------------------------------------------------------
 
@@ -469,205 +468,6 @@ component MenuLayer inherits Rectangle {
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-// -- Browser pages --------------------------------------------------------------
-
-/// A built-in browser page (settings, bookmarks, history) rendered in-tab on
-/// the window's ground.
-component BrowserPage inherits Rectangle {
-    background: Tokens.background;
-
-    VerticalLayout {
-        padding: Tokens.spacing-large;
-        spacing: Tokens.spacing-large;
-        @children
-    }
-}
-
-/// The header of a browser page: its title and the page's own actions (the children).
-component PageHeader inherits HorizontalLayout {
-    in property <string> title;
-
-    spacing: Tokens.spacing-small;
-
-    Text {
-        horizontal-stretch: 1;
-        text: root.title;
-        color: Tokens.text-primary;
-        font-size: Tokens.font-size-large;
-        font-weight: 700;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    @children
-}
-
-/// A saved page in a list (a bookmark, a history entry): its icon, title and
-/// address, and what else is known about it (`detail`). A click opens it.
-component LinkRow inherits PressableWash {
-    in property <image> icon;
-    in property <string> title;
-    in property <string> url;
-    in property <string> detail;
-    callback open();
-    callback open-in-new-tab();
-    callback remove();
-
-    ground: Ground.background;
-    height: 48px;
-    border-radius: Tokens.corner-radius;
-    accessible-label: root.title != "" ? root.title : root.url;
-    clicked => { root.open(); }
-
-    HorizontalLayout {
-        padding-left: Tokens.spacing-medium;
-        padding-right: Tokens.spacing-small;
-        spacing: Tokens.spacing-medium;
-
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                width: 16px;
-                height: 16px;
-                source: root.icon;
-                colorize: Tokens.on(Ground.background).text-secondary;
-            }
-        }
-
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-
-            Text {
-                text: root.title != "" ? root.title : root.url;
-                color: Tokens.text-primary;
-                font-size: Tokens.font-size-normal;
-                overflow: elide;
-            }
-
-            Text {
-                text: root.url;
-                color: Tokens.on(Ground.background).text-secondary;
-                font-size: Tokens.font-size-small;
-                overflow: elide;
-            }
-        }
-
-        if root.detail != "": Text {
-            text: root.detail;
-            color: Tokens.on(Ground.background).text-secondary;
-            font-size: Tokens.font-size-small;
-            vertical-alignment: center;
-        }
-
-        VerticalLayout {
-            alignment: center;
-            IconButton {
-                icon: TablerIcons.external-link;
-                accessible-label: "Open in new tab";
-                clicked => { root.open-in-new-tab(); }
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            IconButton {
-                icon: TablerIcons.trash;
-                accessible-label: "Remove";
-                clicked => { root.remove(); }
-            }
-        }
-    }
-}
-
-/// What a list page shows when it has nothing to list.
-component EmptyNote inherits Text {
-    height: 160px;
-    color: Tokens.on(Ground.background).text-disabled;
-    font-size: Tokens.font-size-normal;
-    horizontal-alignment: center;
-    vertical-alignment: center;
-}
-
-component BookmarksPage inherits BrowserPage {
-    PageHeader {
-        title: "Bookmarks";
-    }
-
-    SearchField {
-        text <=> BrowserLogic.bookmarks-filter;
-        placeholder-text: "Search bookmarks";
-        edited(query) => { BrowserLogic.filter-bookmarks(query); }
-    }
-
-    list := Flickable {
-        vertical-stretch: 1;
-
-        VerticalLayout {
-            width: list.width;
-            spacing: 2px;
-
-            for item in BrowserLogic.bookmarks-list: LinkRow {
-                icon: TablerIcons.star;
-                title: item.title;
-                url: item.url;
-                open => { BrowserLogic.open-bookmark(item.url); }
-                open-in-new-tab => { BrowserLogic.open-bookmark-new-tab(item.url); }
-                remove => { BrowserLogic.remove-bookmark(item.url); }
-            }
-
-            if BrowserLogic.bookmarks-list.length == 0: EmptyNote {
-                text: "No bookmarks yet.";
-            }
-        }
-    }
-}
-
-component HistoryPage inherits BrowserPage {
-    PageHeader {
-        title: "History";
-
-        VerticalLayout {
-            alignment: center;
-            ActionButton {
-                text: "Clear all";
-                emphasis: ButtonEmphasis.destructive;
-                clicked => { BrowserLogic.clear-all-history(); }
-            }
-        }
-    }
-
-    SearchField {
-        text <=> BrowserLogic.history-filter;
-        placeholder-text: "Search history";
-        edited(query) => { BrowserLogic.filter-history(query); }
-    }
-
-    list := Flickable {
-        vertical-stretch: 1;
-
-        VerticalLayout {
-            width: list.width;
-            spacing: 2px;
-
-            for item in BrowserLogic.history-list: LinkRow {
-                icon: TablerIcons.clock;
-                title: item.title;
-                url: item.url;
-                detail: item.date-label;
-                open => { BrowserLogic.open-history-item(item.url); }
-                open-in-new-tab => { BrowserLogic.open-history-new-tab(item.url); }
-                remove => { BrowserLogic.remove-history-item(item.url); }
-            }
-
-            if BrowserLogic.history-list.length == 0: EmptyNote {
-                text: "No history found.";
             }
         }
     }

@@ -1,0 +1,40 @@
+import { SearchField } from "@origiri/widgets.slint";
+import { TablerIcons } from "@origiri-icons/icons.slint";
+import { BrowserLogic } from "@nitium_shell";
+import { BrowserPage, PageHeader, LinkRow, EmptyNote } from "common.slint";
+
+/// Built-in bookmarks page (`nitium://bookmarks`) with live search and link actions.
+export component BookmarksPage inherits BrowserPage {
+    PageHeader {
+        title: "Bookmarks";
+    }
+
+    SearchField {
+        text <=> BrowserLogic.bookmarks-filter;
+        placeholder-text: "Search bookmarks";
+        edited(query) => { BrowserLogic.filter-bookmarks(query); }
+    }
+
+    list := Flickable {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            width: list.width;
+            alignment: start;
+            spacing: 2px;
+
+            for item in BrowserLogic.bookmarks-list: LinkRow {
+                icon: TablerIcons.star;
+                title: item.title;
+                url: item.url;
+                open => { BrowserLogic.open-bookmark(item.url); }
+                open-in-new-tab => { BrowserLogic.open-bookmark-new-tab(item.url); }
+                remove => { BrowserLogic.remove-bookmark(item.url); }
+            }
+
+            if BrowserLogic.bookmarks-list.length == 0: EmptyNote {
+                text: "No bookmarks yet.";
+            }
+        }
+    }
+}
