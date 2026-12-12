@@ -36,7 +36,7 @@ impl Profile {
     }
 
     pub fn bookmarks_path(&self) -> PathBuf {
-        self.dir.join("bookmarks.json")
+        self.dir.join("bookmark.ctmt")
     }
 
     pub fn history_path(&self) -> PathBuf {
@@ -61,7 +61,7 @@ mod tests {
     fn paths_live_under_the_profile_dir() {
         let profile = Profile::from_dir("/data/nitium");
         assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.json"));
-        assert_eq!(profile.bookmarks_path(), Path::new("/data/nitium/bookmarks.json"));
+        assert_eq!(profile.bookmarks_path(), Path::new("/data/nitium/bookmark.ctmt"));
         assert_eq!(profile.history_path(), Path::new("/data/nitium/history.json"));
         assert_eq!(profile.session_path(), Path::new("/data/nitium/session.json"));
         assert_eq!(profile.engine_dir(), Path::new("/data/nitium/engine"));

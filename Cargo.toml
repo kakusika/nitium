@@ -38,6 +38,9 @@ origiri-theme = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-viewport = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-windows = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 
+#= Tomet
+cotomet = { git = "https://github.com/tomet-lang/tomet.git", default-features = false }
+
 #= Servo & Webview
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,
 # which `nitium-webview` installs. `media-gstreamer` is enabled by `nitium-webview`'s

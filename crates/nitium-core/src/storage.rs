@@ -24,28 +24,42 @@ pub fn load_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
     match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(err) => {
-            let aside = corrupt_path(path);
+            let aside = move_aside_corrupt(path);
             eprintln!(
                 "nitium-core: {} is corrupt ({err}); moving it to {}",
                 path.display(),
                 aside.display()
             );
-            let _ = fs::rename(path, aside);
             T::default()
         }
     }
 }
 
+/// Writes `text` atomically (temp file + rename) so a crash mid-write cannot leave a
+/// truncated file behind.
+pub(crate) fn save_text(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = sibling_with_suffix(path, ".tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
+}
+
 /// Writes `value` as pretty JSON, atomically (temp file + rename) so a crash mid-write
 /// cannot leave a truncated file behind.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
-    let tmp = sibling_with_suffix(path, ".tmp");
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, path)
+    save_text(path, &json)
+}
+
+/// Moves a corrupt file aside to `<name>.corrupt` so it is never silently overwritten.
+pub(crate) fn move_aside_corrupt(path: &Path) -> PathBuf {
+    let aside = corrupt_path(path);
+    let _ = fs::rename(path, &aside);
+    aside
 }
 
 fn corrupt_path(path: &Path) -> PathBuf {

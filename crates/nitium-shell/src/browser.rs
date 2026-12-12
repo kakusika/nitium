@@ -2075,23 +2075,18 @@ impl BrowserApp {
             return;
         };
         let b = self.bookmarks.borrow();
-        let items: Vec<BookmarkItem> = if query.trim().is_empty() {
-            b.items()
-                .iter()
-                .map(|entry| BookmarkItem {
-                    url: entry.url.as_str().into(),
-                    title: entry.title.as_str().into(),
-                })
-                .collect()
+        let entries = if query.trim().is_empty() {
+            b.items_by_added()
         } else {
             b.search(query, 100)
-                .into_iter()
-                .map(|entry| BookmarkItem {
-                    url: entry.url.as_str().into(),
-                    title: entry.title.as_str().into(),
-                })
-                .collect()
         };
+        let items: Vec<BookmarkItem> = entries
+            .into_iter()
+            .map(|entry| BookmarkItem {
+                url: entry.url.as_str().into(),
+                title: entry.title.as_str().into(),
+            })
+            .collect();
         browser.set_bookmarks_list(ModelRc::new(VecModel::from(items)));
     }
 
