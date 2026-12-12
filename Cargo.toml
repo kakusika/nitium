@@ -36,6 +36,7 @@ origiri-mobile = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-panes = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-theme = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-viewport = { git = "https://github.com/kakusika/origiri-frameworks.git" }
+origiri-windows = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 
 #= Servo & Webview
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,
@@ -69,6 +70,7 @@ slint = { version = "1.19", default-features = false, features = [
   "raw-window-handle-06",
   "renderer-skia",
   "unstable-wgpu-30",
+  "unstable-winit-030",
 ] }
 slint-build = "1.19"
 i-slint-backend-android-activity = { version = "=1.19.1", default-features = false }

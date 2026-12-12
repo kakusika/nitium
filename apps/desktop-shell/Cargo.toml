@@ -12,7 +12,8 @@ nitium-core = { workspace = true }
 nitium-settings = { workspace = true }
 nitium-shell = { workspace = true, features = ["os-theme"] }
 origiri = { workspace = true }
-origiri-theme = { workspace = true }
+origiri-theme = { workspace = true, features = ["os"] }
+origiri-windows = { workspace = true, features = ["backdrop"] }
 
 #= Crates.io
 log = { workspace = true }

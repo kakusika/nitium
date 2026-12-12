@@ -151,7 +151,11 @@ fn detect_os_theme() -> OsSnapshot {
     }
 }
 
-fn resolve_theme_with_os(settings: &Settings, os: OsSnapshot) -> (ResolvedTheme, bool) {
+fn resolve_theme_with_os(
+    settings: &Settings,
+    os: OsSnapshot,
+    backdrop: bool,
+) -> (ResolvedTheme, bool) {
     let variant_id = resolve_variant_id(&settings.theme_scheme, &settings.theme_variant, os.is_dark);
 
     let preset_override = if settings.theme_scheme == "system" {
@@ -178,6 +182,7 @@ fn resolve_theme_with_os(settings: &Settings, os: OsSnapshot) -> (ResolvedTheme,
         animation_speed,
         animations_enabled,
         ui_scale: ui_scale_from_str(&settings.ui_scale),
+        backdrop,
         ..Default::default()
     };
 
@@ -191,9 +196,10 @@ fn resolve_theme_with_os(settings: &Settings, os: OsSnapshot) -> (ResolvedTheme,
 }
 
 /// The theme the user settings pick, and whether it is dark (for synchronizing the page
-/// engine).
-pub fn resolve_theme(settings: &Settings) -> (ResolvedTheme, bool) {
-    resolve_theme_with_os(settings, detect_os_theme())
+/// engine). When `backdrop` is `true`, `window_background` becomes transparent so a
+/// system backdrop (e.g. Windows Mica) can show through.
+pub fn resolve_theme(settings: &Settings, backdrop: bool) -> (ResolvedTheme, bool) {
+    resolve_theme_with_os(settings, detect_os_theme(), backdrop)
 }
 
 /// Pushes a resolved theme into the window's `Tokens` global.
@@ -290,6 +296,7 @@ mod tests {
                 accent: Some(os_accent),
                 full_palette: Some(custom_palette),
             },
+            false,
         );
         assert!(is_dark);
         assert_eq!(resolved.shape.corner_radius_px, 4.0);
@@ -314,6 +321,7 @@ mod tests {
                 accent: Some(os_accent),
                 full_palette: Some(custom_palette),
             },
+            false,
         );
         assert!(!is_dark);
         assert_eq!(resolved.colors.accent, Rgba::opaque(os_accent));
@@ -342,11 +350,31 @@ mod tests {
                 accent: Some(os_accent),
                 full_palette: None,
             },
+            false,
         );
         assert!(!is_dark);
         assert_eq!(resolved.colors.accent, Rgba::opaque(RgbColor::new(0x3b, 0x82, 0xf6)));
         assert_eq!(resolved.shape.border_width_px, 0.0);
         assert!(resolved.animation.enabled);
         assert_eq!(resolved.animation.very_long_ms, 250);
+    }
+
+    #[test]
+    fn resolve_theme_backdrop_controls_window_background_alpha() {
+        let os = OsSnapshot {
+            is_dark: true,
+            accent: None,
+            full_palette: None,
+        };
+        let (with_backdrop, _) = resolve_theme_with_os(&Settings::default(), os, true);
+        assert_eq!(with_backdrop.colors.window_background.a, 0);
+
+        let os = OsSnapshot {
+            is_dark: true,
+            accent: None,
+            full_palette: None,
+        };
+        let (without_backdrop, _) = resolve_theme_with_os(&Settings::default(), os, false);
+        assert_eq!(without_backdrop.colors.window_background.a, 255);
     }
 }

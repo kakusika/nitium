@@ -1,8 +1,14 @@
 //! Desktop Slint UI shell for Nitium.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use origiri_windows::backdrop::{self, Backdrop};
 use slint::ComponentHandle;
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::window::WindowAttributes;
 
 pub use nitium_shell::{
     BrowserApp, BrowserEvent, ControlId, DeviceRect, DialogKind, DialogOwner, EngineConfig,
@@ -12,11 +18,66 @@ pub use nitium_shell::{
 
 slint::include_modules!();
 
+/// Set once a window was created transparent for the system backdrop ([`window_attributes`]).
+static TRANSPARENT_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Active browser controller while the desktop event loop runs, used by the OS theme watcher.
+    static ACTIVE_BROWSER: RefCell<Option<Weak<BrowserApp>>> = const { RefCell::new(None) };
+}
+
+/// Reports whether the main window shows a transparent system backdrop (Mica).
+fn backdrop_active() -> bool {
+    TRANSPARENT_WINDOWS.load(Ordering::Relaxed) && backdrop::is_supported()
+}
+
+/// Configures newly created winit windows for transparency when a system backdrop is supported.
+fn window_attributes(attributes: WindowAttributes) -> WindowAttributes {
+    if backdrop::is_supported() {
+        TRANSPARENT_WINDOWS.store(true, Ordering::Relaxed);
+        attributes.with_transparent(true)
+    } else {
+        attributes
+    }
+}
+
+/// Applies Windows 11 Mica behind `window`, tinted for `is_dark`, once its native window exists.
+fn apply_backdrop(window: &slint::Weak<AppWindow>, is_dark: bool) {
+    if !backdrop_active() {
+        return;
+    }
+    let weak = window.clone();
+    let spawned = slint::spawn_local(async move {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        match window.window().winit_window().await {
+            Ok(native) => {
+                if let Err(err) = backdrop::apply(&*native, Backdrop::Mica, is_dark) {
+                    eprintln!("nitium: system backdrop: {err}");
+                }
+            }
+            Err(err) => eprintln!("nitium: system backdrop: no native window: {err}"),
+        }
+    });
+    if let Err(err) = spawned {
+        eprintln!("nitium: system backdrop: {err}");
+    }
+}
+
 /// Runs the Nitium desktop application with the provided [`EngineFactory`].
 pub fn run(
     cli_args: Vec<String>,
     engine_factory: EngineFactory,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Err(err) = slint::BackendSelector::new()
+        .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::Automatic(Default::default()))
+        .with_winit_window_attributes_hook(window_attributes)
+        .select()
+    {
+        eprintln!("nitium: cannot configure wgpu/winit backend: {err}");
+    }
+
     let app = AppWindow::new()?;
     let weak = app.as_weak();
     let host = nitium_shell::BrowserHost::new(
@@ -33,6 +94,11 @@ pub fn run(
             }
         },
     )
+    .with_backdrop(backdrop_active)
+    .on_theme_applied({
+        let weak = weak.clone();
+        move |_theme, is_dark| apply_backdrop(&weak, is_dark)
+    })
     .on_pick_files({
         let weak = weak.clone();
         move |request, done| pick_files(weak.clone(), request, done)
@@ -45,6 +111,26 @@ pub fn run(
         cli_args,
         engine_factory,
     );
+
+    ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&browser)));
+    let theme_watch = match origiri_theme::os::watch({
+        let weak = app.as_weak();
+        move |_os| {
+            let _ = weak.upgrade_in_event_loop(|_app| {
+                let browser =
+                    ACTIVE_BROWSER.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade));
+                if let Some(browser) = browser {
+                    browser.refresh_theme();
+                }
+            });
+        }
+    }) {
+        Ok(watch) => Some(watch),
+        Err(err) => {
+            eprintln!("nitium: not following the system theme: {err}");
+            None
+        }
+    };
 
     {
         let weak = app.as_weak();
@@ -88,7 +174,10 @@ pub fn run(
         });
     }
 
-    app.run()?;
+    let run_result = app.run();
+    ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = None);
+    drop(theme_watch);
+    run_result?;
     browser.save_all();
     Ok(())
 }

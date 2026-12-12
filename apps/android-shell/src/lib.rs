@@ -34,7 +34,7 @@ pub fn run(
     // The origiri-mobile widgets have their own palette: give them the browser's theme.
     .on_theme_applied({
         let weak = weak.clone();
-        move |theme| {
+        move |theme, _is_dark| {
             if let Some(a) = weak.upgrade() {
                 origiri_mobile::push_mobile_color_tokens!(
                     a.global::<ThemeColors>(),

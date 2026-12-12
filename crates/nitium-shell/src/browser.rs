@@ -54,13 +54,15 @@ impl Popup {
     }
 }
 
-/// Abstraction over the host window: scaling, redraw requests, and what the host does
-/// with a newly applied theme beyond the `Tokens` global (e.g. its own widget palette).
+/// Abstraction over the host window: scaling, redraw requests, system backdrop state,
+/// and what the host does with a newly applied theme beyond the `Tokens` global (e.g. its
+/// own widget palette or window backdrop mode).
 #[derive(Clone)]
 pub struct BrowserHost {
     pub scale_factor: Rc<dyn Fn() -> f32>,
     pub request_redraw: Rc<dyn Fn()>,
-    pub theme_applied: Rc<dyn Fn(&origiri_theme::ResolvedTheme)>,
+    pub backdrop: Rc<dyn Fn() -> bool>,
+    pub theme_applied: Rc<dyn Fn(&origiri_theme::ResolvedTheme, bool)>,
     /// Asks the user for files (or folders) on the host's own terms, then hands the chosen
     /// paths to the callback (none: the user cancelled).
     pub pick_files: Rc<dyn Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>)>,
@@ -75,10 +77,17 @@ impl BrowserHost {
         Self {
             scale_factor: Rc::new(scale_factor),
             request_redraw: Rc::new(request_redraw),
-            theme_applied: Rc::new(|_| {}),
+            backdrop: Rc::new(|| false),
+            theme_applied: Rc::new(|_, _| {}),
             // A host without a file dialog leaves the page's selection as it was.
             pick_files: Rc::new(|_, done| done(Vec::new())),
         }
+    }
+
+    /// Reports whether the host window currently uses a transparent system backdrop.
+    pub fn with_backdrop(mut self, active: impl Fn() -> bool + 'static) -> Self {
+        self.backdrop = Rc::new(active);
+        self
     }
 
     /// Asks the user for files with `pick`, which hands the chosen paths (none: cancelled)
@@ -91,10 +100,10 @@ impl BrowserHost {
         self
     }
 
-    /// Also hands every applied theme to `apply`.
+    /// Also hands every applied theme and its `is_dark` flag to `apply`.
     pub fn on_theme_applied(
         mut self,
-        apply: impl Fn(&origiri_theme::ResolvedTheme) + 'static,
+        apply: impl Fn(&origiri_theme::ResolvedTheme, bool) + 'static,
     ) -> Self {
         self.theme_applied = Rc::new(apply);
         self
@@ -103,9 +112,9 @@ impl BrowserHost {
     /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
     /// dark.
     fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
-        let (theme, is_dark) = crate::theme::resolve_theme(settings);
+        let (theme, is_dark) = crate::theme::resolve_theme(settings, (self.backdrop)());
         crate::theme::push_to_tokens(tokens, &theme);
-        (self.theme_applied)(&theme);
+        (self.theme_applied)(&theme, is_dark);
         is_dark
     }
 
@@ -1870,13 +1879,18 @@ impl BrowserApp {
         }
     }
 
+    /// Re-resolves and applies the current theme (e.g. when an OS theme watcher fires).
+    pub fn refresh_theme(&self) {
+        self.apply_current_theme();
+    }
+
     fn apply_current_theme(&self) {
         let is_dark = {
             let settings = self.settings.borrow();
             if let Some(tokens) = self.tokens() {
                 self.host.apply_theme(&tokens, &settings)
             } else {
-                crate::theme::resolve_theme(&settings).1
+                crate::theme::resolve_theme(&settings, (self.host.backdrop)()).1
             }
         };
         self.dark_mode.set(is_dark);
