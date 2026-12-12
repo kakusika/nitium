@@ -14,10 +14,10 @@ use nitium_core::controls::{
 use nitium_core::find::{self, FindCommand};
 use nitium_core::history::History;
 use nitium_core::ime::{ImeAction, ImeState};
-use nitium_core::input::{self, BLANK_URL};
+use nitium_core::input::{self, BLANK_URL, InternalPage};
 use nitium_core::profile::Profile;
 use nitium_core::session::{Session, SessionTab};
-use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt, ThemeMode};
+use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt};
 use nitium_core::shortcuts::{self, Modifiers, Shortcut};
 use nitium_core::tabs::{CloseOutcome, TabEntry, TabList};
 use nitium_core::unix_now;
@@ -103,7 +103,7 @@ impl BrowserHost {
     /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
     /// dark.
     fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
-        let (theme, is_dark) = crate::theme::resolve_theme(settings, true);
+        let (theme, is_dark) = crate::theme::resolve_theme(settings);
         crate::theme::push_to_tokens(tokens, &theme);
         (self.theme_applied)(&theme);
         is_dark
@@ -287,6 +287,8 @@ impl BrowserApp {
 
         browser.set_tabs(ModelRc::from(this.tabs.clone()));
         browser.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
+        browser.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        this.sync_settings_ui();
         {
             let this = this.clone();
             browser.on_new_tab(move || this.new_tab());
@@ -313,15 +315,15 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            browser.on_back(move || this.with_engine(|engine| engine.go_back()));
+            browser.on_back(move || this.with_web_engine(|engine| engine.go_back()));
         }
         {
             let this = this.clone();
-            browser.on_forward(move || this.with_engine(|engine| engine.go_forward()));
+            browser.on_forward(move || this.with_web_engine(|engine| engine.go_forward()));
         }
         {
             let this = this.clone();
-            browser.on_reload(move || this.with_engine(|engine| engine.reload()));
+            browser.on_reload(move || this.with_web_engine(|engine| engine.reload()));
         }
         {
             let this = this.clone();
@@ -383,21 +385,63 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            browser.on_open_settings(move || this.open_settings());
+            browser.on_open_settings(move || this.open_internal_page(InternalPage::Settings));
         }
         {
             let this = this.clone();
-            browser.on_close_settings(move || this.close_settings());
+            browser.on_set_home_url(move |url| this.set_home_url(url.as_str()));
         }
         {
             let this = this.clone();
-            browser.on_save_settings(move || this.save_settings());
+            browser.on_set_search_url(move |url| this.set_search_url(url.as_str()));
         }
         {
             let this = this.clone();
             browser.on_select_search_preset(move |index| {
-                this.select_search_preset(index as usize);
+                if index >= 0 {
+                    this.select_search_preset(index as usize);
+                }
             });
+        }
+        {
+            let this = this.clone();
+            browser.on_set_restore_session(move |restore| this.set_restore_session(restore));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_remote_debugging(move |enabled| this.set_remote_debugging(enabled));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_theme_scheme(move |scheme| this.set_theme_scheme(scheme.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_theme_variant(move |variant| this.set_theme_variant(variant.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_accent_color(move |color| this.set_accent_color(color.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_corner_radius(move |radius| this.set_corner_radius(radius.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_border_width(move |width| this.set_border_width(width.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_ui_scale(move |scale| this.set_ui_scale(scale.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_animation_speed(move |speed| this.set_animation_speed(speed.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_reset_appearance(move || this.reset_appearance());
         }
         {
             let this = this.clone();
@@ -413,11 +457,7 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            browser.on_open_bookmarks(move || this.open_bookmarks());
-        }
-        {
-            let this = this.clone();
-            browser.on_close_bookmarks(move || this.close_bookmarks());
+            browser.on_open_bookmarks(move || this.open_internal_page(InternalPage::Bookmarks));
         }
         {
             let this = this.clone();
@@ -437,11 +477,7 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            browser.on_open_history(move || this.open_history());
-        }
-        {
-            let this = this.clone();
-            browser.on_close_history(move || this.close_history());
+            browser.on_open_history(move || this.open_internal_page(InternalPage::History));
         }
         {
             let this = this.clone();
@@ -466,10 +502,14 @@ impl BrowserApp {
 
         {
             let this = this.clone();
-            webview.on_theme(move |scheme| {
-                let dark = scheme == slint::language::ColorScheme::Dark;
-                this.dark_mode.set(dark);
-                this.with_engine(|engine| engine.set_theme(dark));
+            webview.on_theme(move |_scheme| {
+                let needs_os_refresh = {
+                    let s = this.settings.borrow();
+                    s.theme_scheme == "system" || s.accent_color == "system"
+                };
+                if needs_os_refresh {
+                    this.apply_current_theme();
+                }
             });
         }
         {
@@ -568,17 +608,23 @@ impl BrowserApp {
             let mut active_tab_id = None;
             for (index, tab) in self.start_tabs.iter().enumerate() {
                 if index == active_idx {
-                    let live_id = self
-                        .engine
-                        .borrow()
-                        .as_ref()
-                        .map(|e| e.open_tab(&tab.url, false));
-                    if let Some(id) = live_id {
-                        self.push_tab_row(id, &tab.url);
-                        if !tab.title.is_empty() {
-                            self.update_row(id, |entry| entry.title = tab.title.clone());
+                    if let Some(page) = InternalPage::from_url(&tab.url) {
+                        let lazy_id = self.next_lazy_id();
+                        self.push_lazy_tab_row(lazy_id, page.url(), page.title());
+                        active_tab_id = Some(lazy_id);
+                    } else {
+                        let live_id = self
+                            .engine
+                            .borrow()
+                            .as_ref()
+                            .map(|e| e.open_tab(&tab.url, false));
+                        if let Some(id) = live_id {
+                            self.push_tab_row(id, &tab.url);
+                            if !tab.title.is_empty() {
+                                self.update_row(id, |entry| entry.title = tab.title.clone());
+                            }
+                            active_tab_id = Some(id);
                         }
-                        active_tab_id = Some(id);
                     }
                 } else {
                     let lazy_id = self.next_lazy_id();
@@ -706,12 +752,43 @@ impl BrowserApp {
 
     /// Opens `url` (already resolved to an absolute URL) in a new tab.
     fn open_tab(&self, url: &str, activate: bool) {
+        if let Some(page) = InternalPage::from_url(url) {
+            if activate {
+                self.open_internal_page(page);
+            } else {
+                let id = self.next_lazy_id();
+                self.push_lazy_tab_row(id, page.url(), page.title());
+            }
+            return;
+        }
         let Some(tab) = self.engine.borrow().as_ref().map(|e| e.open_tab(url, false)) else {
             return;
         };
         let is_only_tab = self.push_tab_row(tab, url) == 1;
         if activate || is_only_tab {
             self.select_tab(tab);
+        }
+    }
+
+    /// Switches to an existing tab for `page`, or opens a new internal tab for it.
+    fn open_internal_page(&self, page: InternalPage) {
+        if let Some(existing_id) = self.tab_list.borrow().find_internal_page(page) {
+            self.select_tab(existing_id);
+            return;
+        }
+        self.reset_internal_page_ephemeral_ui(page);
+        let id = self.next_lazy_id();
+        self.push_lazy_tab_row(id, page.url(), page.title());
+        self.select_tab(id);
+    }
+
+    fn reset_internal_page_ephemeral_ui(&self, page: InternalPage) {
+        if let Some(browser) = self.browser() {
+            match page {
+                InternalPage::Settings => browser.set_settings_status(SharedString::new()),
+                InternalPage::Bookmarks => browser.set_bookmarks_filter(SharedString::new()),
+                InternalPage::History => browser.set_history_filter(SharedString::new()),
+            }
         }
     }
 
@@ -738,19 +815,20 @@ impl BrowserApp {
     }
 
     fn select_tab(&self, tab: TabId) {
-        let is_loaded = self.tab_list.borrow().is_loaded(tab);
-        let actual_id = if !is_loaded {
-            let (url, _title) = self
-                .tab_list
-                .borrow()
-                .get(tab)
-                .map(|e| (e.url.clone(), e.title.clone()))
-                .unwrap_or_default();
+        let entry = self.tab_list.borrow().get(tab).cloned();
+        let Some(entry) = entry else {
+            return;
+        };
+        if InternalPage::from_url(&entry.url).is_some() {
+            self.show_tab(tab, false);
+            return;
+        }
+        let actual_id = if !entry.loaded {
             let live_id = self
                 .engine
                 .borrow()
                 .as_ref()
-                .map(|e| e.open_tab(&url, false));
+                .map(|e| e.open_tab(&entry.url, false));
             if let Some(live_id) = live_id {
                 let mut list = self.tab_list.borrow_mut();
                 list.replace_id(tab, live_id);
@@ -777,9 +855,6 @@ impl BrowserApp {
     /// Brings `tab` to the front. A blank tab gets the address bar's focus only when
     /// `address_if_blank` (tabs the user opened); any other tab focuses the page.
     fn show_tab(&self, tab: TabId, address_if_blank: bool) {
-        let Some(index) = self.tab_list.borrow_mut().select(tab) else {
-            return;
-        };
         // Per-page state of the tab being left must not leak into the next one.
         self.close_find();
         self.dismiss_popup();
@@ -788,7 +863,16 @@ impl BrowserApp {
         if let Some(w) = self.webview() {
             w.set_cursor("default".into());
         }
-        self.with_engine(|engine| engine.activate_tab(tab));
+
+        let Some(index) = self.tab_list.borrow_mut().select(tab) else {
+            return;
+        };
+        let internal_page = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .and_then(|e| InternalPage::from_url(&e.url));
+
         for i in 0..self.tabs.row_count() {
             let mut row = self.tabs.row_data(i).expect("row in range");
             let active = i == index;
@@ -798,6 +882,31 @@ impl BrowserApp {
             }
         }
         self.clear_suggestions();
+
+        if let Some(page) = internal_page {
+            if let Some(browser) = self.browser() {
+                browser.set_active_page(page.id().into());
+                match page {
+                    InternalPage::Settings => self.sync_settings_ui(),
+                    InternalPage::Bookmarks => {
+                        let filter = browser.get_bookmarks_filter();
+                        self.populate_bookmarks(filter.as_str());
+                    }
+                    InternalPage::History => {
+                        let filter = browser.get_history_filter();
+                        self.populate_history(filter.as_str());
+                    }
+                }
+            }
+            self.sync_active(true);
+            self.refresh_dialog();
+            return;
+        }
+
+        if let Some(browser) = self.browser() {
+            browser.set_active_page(SharedString::new());
+        }
+        self.with_engine(|engine| engine.activate_tab(tab));
         self.sync_active(true);
         self.refresh_dialog();
 
@@ -811,15 +920,11 @@ impl BrowserApp {
         }
     }
 
-    fn close_tab(&self, tab: TabId) {
-        let is_loaded = self.tab_list.borrow().is_loaded(tab);
-        let Some(index) = self.tab_list.borrow().index_of(tab) else {
-            return;
-        };
-        let outcome = self.tab_list.borrow_mut().close(tab);
-
-        // Questions from a closed page can no longer be answered; dropping them dismisses them.
-        self.dialogs.borrow_mut().retain(|(owner, _)| *owner != DialogOwner::Tab(tab));
+    fn discard_tab_controls(&self, tab: TabId) {
+        // Questions from a closed/detached page can no longer be answered; dropping them dismisses them.
+        self.dialogs
+            .borrow_mut()
+            .retain(|(owner, _)| *owner != DialogOwner::Tab(tab));
         self.file_pickers.borrow_mut().retain(|(owner, _)| *owner != tab);
         let asked_by_tab = self
             .color_picker
@@ -829,6 +934,16 @@ impl BrowserApp {
         if asked_by_tab {
             self.answer_color_picker(None);
         }
+    }
+
+    fn close_tab(&self, tab: TabId) {
+        let is_loaded = self.tab_list.borrow().is_loaded(tab);
+        let Some(index) = self.tab_list.borrow().index_of(tab) else {
+            return;
+        };
+        let outcome = self.tab_list.borrow_mut().close(tab);
+
+        self.discard_tab_controls(tab);
         if is_loaded {
             self.with_engine(|engine| engine.close_tab(tab));
         }
@@ -875,8 +990,56 @@ impl BrowserApp {
             return;
         }
         let url = input::resolve(text, &self.settings.borrow().search_url);
-        self.with_engine(|engine| engine.load_url(&url));
         self.clear_suggestions();
+
+        let active = self.tab_list.borrow().active().cloned();
+        let Some(entry) = active else {
+            self.open_tab(&url, true);
+            return;
+        };
+
+        if let Some(page) = InternalPage::from_url(&url) {
+            let new_id = if entry.loaded {
+                self.discard_tab_controls(entry.id);
+                self.with_engine(|engine| engine.close_tab(entry.id));
+                Some(self.next_lazy_id())
+            } else {
+                None
+            };
+            let updated = {
+                let mut list = self.tab_list.borrow_mut();
+                list.convert_to_internal(entry.id, new_id, page)
+                    .map(|(index, e)| (index, to_tab_info(e), e.id))
+            };
+            if let Some((index, row, target_id)) = updated {
+                self.tabs.set_row_data(index, row);
+                self.reset_internal_page_ephemeral_ui(page);
+                self.show_tab(target_id, false);
+            }
+            return;
+        }
+
+        if !entry.loaded {
+            let live_id = self
+                .engine
+                .borrow()
+                .as_ref()
+                .map(|e| e.open_tab(&url, false));
+            if let Some(live_id) = live_id {
+                let updated = {
+                    let mut list = self.tab_list.borrow_mut();
+                    list.convert_to_web(entry.id, live_id, &url)
+                        .map(|(index, e)| (index, to_tab_info(e)))
+                };
+                if let Some((index, row)) = updated {
+                    self.tabs.set_row_data(index, row);
+                    self.show_tab(live_id, false);
+                }
+            }
+            return;
+        }
+
+        self.with_engine(|engine| engine.load_url(&url));
         if let Some(browser) = self.browser() {
             browser.invoke_focus_content();
         }
@@ -893,6 +1056,9 @@ impl BrowserApp {
         let Some((url, title)) = active else {
             return;
         };
+        if InternalPage::from_url(&url).is_some() {
+            return;
+        }
         self.bookmarks
             .borrow_mut()
             .toggle(&url, &title, unix_now());
@@ -903,7 +1069,7 @@ impl BrowserApp {
         }
         self.sync_active(false);
         if let Some(browser) = self.browser() {
-            if browser.get_bookmarks_open() {
+            if browser.get_active_page() == InternalPage::Bookmarks.id() {
                 let filter = browser.get_bookmarks_filter();
                 self.populate_bookmarks(filter.as_str());
             }
@@ -956,18 +1122,6 @@ impl BrowserApp {
             let Some(browser) = self.browser() else {
                 return false;
             };
-            if browser.get_bookmarks_open() {
-                self.close_bookmarks();
-                return true;
-            }
-            if browser.get_history_open() {
-                self.close_history();
-                return true;
-            }
-            if browser.get_settings_open() {
-                self.close_settings();
-                return true;
-            }
             if browser.get_menu_visible() {
                 self.menu_dismiss();
                 return true;
@@ -975,7 +1129,11 @@ impl BrowserApp {
             if browser.get_address_focused() {
                 self.clear_suggestions();
                 self.sync_active(true);
-                browser.invoke_focus_content();
+                if self.is_active_internal_page() {
+                    browser.set_address_focused(false);
+                } else {
+                    browser.invoke_focus_content();
+                }
                 return true;
             }
             if browser.get_find_focused() {
@@ -1014,9 +1172,9 @@ impl BrowserApp {
             Shortcut::Find => self.open_find(),
             Shortcut::FindNext => self.find_step(true),
             Shortcut::FindPrevious => self.find_step(false),
-            Shortcut::Reload => self.with_engine(|engine| engine.reload()),
-            Shortcut::Back => self.with_engine(|engine| engine.go_back()),
-            Shortcut::Forward => self.with_engine(|engine| engine.go_forward()),
+            Shortcut::Reload => self.with_web_engine(|engine| engine.reload()),
+            Shortcut::Back => self.with_web_engine(|engine| engine.go_back()),
+            Shortcut::Forward => self.with_web_engine(|engine| engine.go_forward()),
             Shortcut::NextTab => self.select_relative(1),
             Shortcut::PreviousTab => self.select_relative(-1),
             Shortcut::SelectTab(index) => self.select_index(index),
@@ -1026,9 +1184,9 @@ impl BrowserApp {
                     self.select_tab(id);
                 }
             }
-            Shortcut::Settings => self.toggle_settings(),
-            Shortcut::Bookmarks => self.toggle_bookmarks(),
-            Shortcut::History => self.toggle_history(),
+            Shortcut::Settings => self.open_internal_page(InternalPage::Settings),
+            Shortcut::Bookmarks => self.open_internal_page(InternalPage::Bookmarks),
+            Shortcut::History => self.open_internal_page(InternalPage::History),
         }
         true
     }
@@ -1092,6 +1250,9 @@ impl BrowserApp {
 
     /// Sets the active page's zoom to `next(current)`.
     fn zoom_by(&self, next: impl FnOnce(f32) -> f32) {
+        if self.is_active_internal_page() {
+            return;
+        }
         let current = self.engine.borrow().as_ref().map(|engine| engine.zoom());
         let Some(current) = current else {
             return;
@@ -1103,6 +1264,9 @@ impl BrowserApp {
     // -- Find in page ---------------------------------------------------------------
 
     fn open_find(&self) {
+        if self.is_active_internal_page() {
+            return;
+        }
         let Some(browser) = self.browser() else {
             return;
         };
@@ -1590,9 +1754,22 @@ impl BrowserApp {
         self.tab_list.borrow().is_active(tab)
     }
 
+    fn is_active_internal_page(&self) -> bool {
+        self.tab_list
+            .borrow()
+            .active()
+            .is_some_and(|e| InternalPage::from_url(&e.url).is_some())
+    }
+
     fn with_engine(&self, f: impl FnOnce(&dyn WebEngine)) {
         if let Some(engine) = self.engine.borrow().as_deref() {
             f(engine);
+        }
+    }
+
+    fn with_web_engine(&self, f: impl FnOnce(&dyn WebEngine)) {
+        if !self.is_active_internal_page() {
+            self.with_engine(f);
         }
     }
 
@@ -1627,16 +1804,20 @@ impl BrowserApp {
         let Some(browser) = self.browser() else {
             return;
         };
-        browser.set_can_go_back(entry.can_go_back);
-        browser.set_can_go_forward(entry.can_go_forward);
-        browser.set_loading(entry.loading);
-        let page_zoom = self
-            .engine
-            .borrow()
-            .as_ref()
-            .map_or(zoom::DEFAULT, |engine| engine.zoom());
+        let is_internal = InternalPage::from_url(&entry.url).is_some();
+        browser.set_can_go_back(!is_internal && entry.can_go_back);
+        browser.set_can_go_forward(!is_internal && entry.can_go_forward);
+        browser.set_loading(!is_internal && entry.loading);
+        let page_zoom = if is_internal {
+            zoom::DEFAULT
+        } else {
+            self.engine
+                .borrow()
+                .as_ref()
+                .map_or(zoom::DEFAULT, |engine| engine.zoom())
+        };
         browser.set_zoom_percent(zoom::percent(page_zoom));
-        browser.set_bookmarked(self.bookmarks.borrow().contains(&entry.url));
+        browser.set_bookmarked(!is_internal && self.bookmarks.borrow().contains(&entry.url));
         browser.set_window_title(if entry.title.is_empty() {
             "Nitium".into()
         } else {
@@ -1647,97 +1828,142 @@ impl BrowserApp {
         }
     }
 
-    // -- Settings ------------------------------------------------------------
+    // -- Settings (live auto-save) -------------------------------------------
 
-    fn open_settings(&self) {
+    fn sync_settings_ui(&self) {
         let Some(browser) = self.browser() else {
             return;
         };
         let settings = self.settings.borrow();
         browser.set_settings_home_url(settings.home_url.as_str().into());
         browser.set_settings_search_url(settings.search_url.as_str().into());
-        browser.set_settings_search_preset(settings.search_preset_index().unwrap_or(6) as i32);
-        browser.set_settings_restore_session(settings.restore_session);
-        browser.set_settings_theme(settings.theme.as_index() as i32);
-        browser.set_settings_theme_preset(settings.theme_preset.as_str().into());
-        browser.set_settings_accent_color(
+        browser.set_settings_search_preset(
             settings
-                .accent_color
-                .as_deref()
-                .unwrap_or("default")
-                .into(),
+                .search_preset_index()
+                .unwrap_or(SEARCH_PRESETS.len()) as i32,
         );
+        browser.set_settings_restore_session(settings.restore_session);
+        browser.set_settings_theme_scheme(settings.theme_scheme.as_str().into());
+        browser.set_settings_theme_variant(settings.theme_variant.as_str().into());
+        browser.set_settings_accent_color(settings.accent_color.as_str().into());
         browser.set_settings_corner_radius(settings.corner_radius.as_str().into());
+        browser.set_settings_border_width(settings.border_width.as_str().into());
+        browser.set_settings_ui_scale(settings.ui_scale.as_str().into());
+        browser.set_settings_animation_speed(settings.animation_speed.as_str().into());
         browser.set_settings_remote_debugging(settings.remote_debugging);
-        browser.set_settings_status("".into());
-        browser.set_settings_open(true);
     }
 
-    fn close_settings(&self) {
+    fn persist_settings(&self, status: &str) {
+        {
+            let mut settings = self.settings.borrow_mut();
+            let sanitized = settings.clone().sanitized();
+            *settings = sanitized;
+            if let Some(profile) = self.profile.as_ref() {
+                if let Err(err) = settings.save(profile) {
+                    eprintln!("nitium: cannot save settings: {err}");
+                }
+            }
+        }
+        self.sync_settings_ui();
         if let Some(browser) = self.browser() {
-            browser.set_settings_open(false);
+            browser.set_settings_status(status.into());
         }
     }
 
-    fn toggle_settings(&self) {
-        let is_open = self.browser().map_or(false, |b| b.get_settings_open());
-        if is_open {
-            self.close_settings();
-        } else {
-            self.open_settings();
+    fn apply_current_theme(&self) {
+        let is_dark = {
+            let settings = self.settings.borrow();
+            if let Some(tokens) = self.tokens() {
+                self.host.apply_theme(&tokens, &settings)
+            } else {
+                crate::theme::resolve_theme(&settings).1
+            }
+        };
+        self.dark_mode.set(is_dark);
+        self.with_engine(|engine| engine.set_theme(is_dark));
+    }
+
+    fn update_appearance(&self, edit: impl FnOnce(&mut Settings)) {
+        edit(&mut self.settings.borrow_mut());
+        self.persist_settings("Saved.");
+        self.apply_current_theme();
+    }
+
+    fn set_home_url(&self, url: &str) {
+        if let Err(err) = Settings::validate_home_url(url) {
+            if let Some(browser) = self.browser() {
+                browser.set_settings_status(err.to_string().into());
+            }
+            return;
         }
+        self.settings.borrow_mut().home_url = url.trim().to_string();
+        self.persist_settings("Saved.");
+    }
+
+    fn set_search_url(&self, url: &str) {
+        if let Err(err) = Settings::validate_search_url(url) {
+            if let Some(browser) = self.browser() {
+                browser.set_settings_status(err.to_string().into());
+            }
+            return;
+        }
+        self.settings.borrow_mut().search_url = url.trim().to_string();
+        self.persist_settings("Saved.");
     }
 
     fn select_search_preset(&self, index: usize) {
-        let Some(browser) = self.browser() else {
-            return;
-        };
-        if let Some(preset) = SEARCH_PRESETS.get(index) {
-            browser.set_settings_search_url(preset.url_template.into());
-            browser.set_settings_search_preset(index as i32);
-        } else {
-            browser.set_settings_search_preset(6); // Custom
+        if self.settings.borrow_mut().set_search_preset(index) {
+            self.persist_settings("Saved.");
+        } else if let Some(browser) = self.browser() {
+            browser.set_settings_search_preset(SEARCH_PRESETS.len() as i32);
         }
     }
 
-    /// Stores what the settings page holds in `settings-*`.
-    fn save_settings(&self) {
-        let Some(browser) = self.browser() else {
-            return;
-        };
-        let mut settings = self.settings.borrow_mut();
-        settings.home_url = browser.get_settings_home_url().to_string();
-        settings.search_url = browser.get_settings_search_url().to_string();
-        settings.restore_session = browser.get_settings_restore_session();
-        settings.theme = ThemeMode::from_index(browser.get_settings_theme().max(0) as usize);
-        settings.theme_preset = browser.get_settings_theme_preset().to_string();
-        let accent_color = browser.get_settings_accent_color();
-        settings.accent_color = if accent_color == "default" || accent_color.is_empty() {
-            None
-        } else {
-            Some(accent_color.to_string())
-        };
-        settings.corner_radius = browser.get_settings_corner_radius().to_string();
-        settings.remote_debugging = browser.get_settings_remote_debugging();
-        let sanitized = settings.clone().sanitized();
-        *settings = sanitized;
+    fn set_restore_session(&self, restore: bool) {
+        self.settings.borrow_mut().restore_session = restore;
+        self.persist_settings("Saved.");
+    }
 
-        if let Some(profile) = self.profile.as_ref() {
-            if let Err(err) = settings.save(profile) {
-                eprintln!("nitium: cannot save settings: {err}");
+    fn set_remote_debugging(&self, enabled: bool) {
+        self.settings.borrow_mut().remote_debugging = enabled;
+        self.persist_settings("Saved. Takes effect on next start.");
+    }
+
+    fn set_theme_scheme(&self, scheme: &str) {
+        self.update_appearance(|s| {
+            s.theme_scheme = scheme.to_string();
+            if s.theme_scheme != "origiri" && s.theme_variant == "origiri-rice-card" {
+                s.theme_variant = "dark".to_string();
             }
-        }
+        });
+    }
 
-        let is_dark = if let Some(tokens) = self.tokens() {
-            self.host.apply_theme(&tokens, &settings)
-        } else {
-            settings.theme == ThemeMode::Dark
-        };
-        self.dark_mode.set(is_dark);
-        drop(settings);
-        self.with_engine(|engine| engine.set_theme(is_dark));
+    fn set_theme_variant(&self, variant: &str) {
+        self.update_appearance(|s| s.theme_variant = variant.to_string());
+    }
 
-        browser.set_settings_status("Settings saved.".into());
+    fn set_accent_color(&self, color: &str) {
+        self.update_appearance(|s| s.accent_color = color.to_string());
+    }
+
+    fn set_corner_radius(&self, radius: &str) {
+        self.update_appearance(|s| s.corner_radius = radius.to_string());
+    }
+
+    fn set_border_width(&self, width: &str) {
+        self.update_appearance(|s| s.border_width = width.to_string());
+    }
+
+    fn set_ui_scale(&self, scale: &str) {
+        self.update_appearance(|s| s.ui_scale = scale.to_string());
+    }
+
+    fn set_animation_speed(&self, speed: &str) {
+        self.update_appearance(|s| s.animation_speed = speed.to_string());
+    }
+
+    fn reset_appearance(&self) {
+        self.update_appearance(Settings::reset_appearance);
     }
 
     fn clear_history(&self) {
@@ -1750,7 +1976,7 @@ impl BrowserApp {
         }
         if let Some(browser) = self.browser() {
             browser.set_settings_status("Browsing history cleared.".into());
-            if browser.get_history_open() {
+            if browser.get_active_page() == InternalPage::History.id() {
                 let filter = browser.get_history_filter();
                 self.populate_history(filter.as_str());
             }
@@ -1767,7 +1993,7 @@ impl BrowserApp {
         self.sync_active(false);
         if let Some(browser) = self.browser() {
             browser.set_settings_status("Bookmarks cleared.".into());
-            if browser.get_bookmarks_open() {
+            if browser.get_active_page() == InternalPage::Bookmarks.id() {
                 let filter = browser.get_bookmarks_filter();
                 self.populate_bookmarks(filter.as_str());
             }
@@ -1781,31 +2007,7 @@ impl BrowserApp {
         }
     }
 
-    // -- Bookmarks overlay ---------------------------------------------------
-
-    fn open_bookmarks(&self) {
-        let Some(browser) = self.browser() else {
-            return;
-        };
-        browser.set_bookmarks_filter("".into());
-        self.populate_bookmarks("");
-        browser.set_bookmarks_open(true);
-    }
-
-    fn close_bookmarks(&self) {
-        if let Some(browser) = self.browser() {
-            browser.set_bookmarks_open(false);
-        }
-    }
-
-    fn toggle_bookmarks(&self) {
-        let is_open = self.browser().map_or(false, |b| b.get_bookmarks_open());
-        if is_open {
-            self.close_bookmarks();
-        } else {
-            self.open_bookmarks();
-        }
-    }
+    // -- Bookmarks page ------------------------------------------------------
 
     fn filter_bookmarks(&self, query: &str) {
         self.populate_bookmarks(query);
@@ -1837,12 +2039,10 @@ impl BrowserApp {
     }
 
     fn open_bookmark(&self, url: &str) {
-        self.close_bookmarks();
         self.navigate(url);
     }
 
     fn open_bookmark_new_tab(&self, url: &str) {
-        self.close_bookmarks();
         self.open_tab(url, true);
     }
 
@@ -1860,31 +2060,7 @@ impl BrowserApp {
         }
     }
 
-    // -- History overlay -----------------------------------------------------
-
-    fn open_history(&self) {
-        let Some(browser) = self.browser() else {
-            return;
-        };
-        browser.set_history_filter("".into());
-        self.populate_history("");
-        browser.set_history_open(true);
-    }
-
-    fn close_history(&self) {
-        if let Some(browser) = self.browser() {
-            browser.set_history_open(false);
-        }
-    }
-
-    fn toggle_history(&self) {
-        let is_open = self.browser().map_or(false, |b| b.get_history_open());
-        if is_open {
-            self.close_history();
-        } else {
-            self.open_history();
-        }
-    }
+    // -- History page --------------------------------------------------------
 
     fn filter_history(&self, query: &str) {
         self.populate_history(query);
@@ -1920,12 +2096,10 @@ impl BrowserApp {
     }
 
     fn open_history_item(&self, url: &str) {
-        self.close_history();
         self.navigate(url);
     }
 
     fn open_history_new_tab(&self, url: &str) {
-        self.close_history();
         self.open_tab(url, true);
     }
 

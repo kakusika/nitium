@@ -661,51 +661,38 @@ component MenuLayer inherits Rectangle {
 
 // -- Browser pages --------------------------------------------------------------
 
-/// A browser page (settings, bookmarks, history) over the whole screen: a top bar
-/// with a back button and its title, then its body (the children).
+/// A built-in browser page (settings, bookmarks, history) rendered in-tab on
+/// the window's page background.
 component BrowserPage inherits Rectangle {
-    in property <string> title;
-    in property <length> inset-top: 0px;
-    in property <length> inset-bottom: 0px;
-    callback close();
-
     background: Colors.page-background;
 
-    // Keeps taps away from the page underneath.
+    // Keeps taps away from anything behind the page.
     TouchArea { }
 
     VerticalLayout {
-        TopBar {
-            inset-top: root.inset-top;
-
-            IconButton {
-                icon: TablerIcons.arrow-left;
-                accessible-label: "Back";
-                clicked => { root.close(); }
-            }
-
-            Text {
-                horizontal-stretch: 1;
-                text: root.title;
-                font-size: Metrics.font-subtitle;
-                font-weight: 600;
-                color: Colors.foreground;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-
-        ScrollView {
-            vertical-stretch: 1;
-
-            VerticalLayout {
-                padding: Metrics.gutter;
-                padding-bottom: root.inset-bottom + Metrics.gutter;
-                spacing: Metrics.spacing-xl;
-                @children
-            }
-        }
+        padding: Metrics.gutter;
+        spacing: Metrics.spacing-lg;
+        @children
     }
+}
+
+/// The header of a browser page: its title and the page's own actions (the children).
+component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+
+    spacing: Metrics.spacing-sm;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-size: Metrics.font-subtitle;
+        font-weight: 600;
+        color: Colors.foreground;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
 }
 
 /// What a list page shows when it has nothing to list.
@@ -744,15 +731,12 @@ component LinkActions inherits ActionSheet {
 }
 
 component BookmarksPage inherits Rectangle {
-    in property <length> inset-top: 0px;
-    in property <length> inset-bottom: 0px;
     property <string> action-url;
 
     BrowserPage {
-        title: "Bookmarks";
-        inset-top: root.inset-top;
-        inset-bottom: root.inset-bottom;
-        close => { BrowserLogic.close-bookmarks(); }
+        PageHeader {
+            title: "Bookmarks";
+        }
 
         MobileField {
             placeholder: "Search bookmarks";
@@ -762,17 +746,21 @@ component BookmarksPage inherits Rectangle {
             edited(query) => { BrowserLogic.filter-bookmarks(query); }
         }
 
-        VerticalLayout {
-            for item in BrowserLogic.bookmarks-list: SelectableRow {
-                leading-icon: TablerIcons.star;
-                label-text: item.title != "" ? item.title : item.url;
-                long-press-enabled: true;
-                clicked => { BrowserLogic.open-bookmark(item.url); }
-                long-pressed => { root.action-url = item.url; }
-            }
+        ScrollView {
+            vertical-stretch: 1;
 
-            if BrowserLogic.bookmarks-list.length == 0: EmptyNote {
-                text: "No bookmarks yet.";
+            VerticalLayout {
+                for item in BrowserLogic.bookmarks-list: SelectableRow {
+                    leading-icon: TablerIcons.star;
+                    label-text: item.title != "" ? item.title : item.url;
+                    long-press-enabled: true;
+                    clicked => { BrowserLogic.open-bookmark(item.url); }
+                    long-pressed => { root.action-url = item.url; }
+                }
+
+                if BrowserLogic.bookmarks-list.length == 0: EmptyNote {
+                    text: "No bookmarks yet.";
+                }
             }
         }
     }
@@ -780,7 +768,6 @@ component BookmarksPage inherits Rectangle {
     LinkActions {
         open: root.action-url != "";
         url: root.action-url;
-        inset-bottom: root.inset-bottom;
         cancel => { root.action-url = ""; }
         open-in-new-tab(url) => { BrowserLogic.open-bookmark-new-tab(url); }
         remove(url) => { BrowserLogic.remove-bookmark(url); }
@@ -788,15 +775,21 @@ component BookmarksPage inherits Rectangle {
 }
 
 component HistoryPage inherits Rectangle {
-    in property <length> inset-top: 0px;
-    in property <length> inset-bottom: 0px;
     property <string> action-url;
 
     BrowserPage {
-        title: "History";
-        inset-top: root.inset-top;
-        inset-bottom: root.inset-bottom;
-        close => { BrowserLogic.close-history(); }
+        PageHeader {
+            title: "History";
+
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: "Clear all";
+                    text-color: Colors.danger;
+                    clicked => { BrowserLogic.clear-all-history(); }
+                }
+            }
+        }
 
         MobileField {
             placeholder: "Search history";
@@ -806,26 +799,21 @@ component HistoryPage inherits Rectangle {
             edited(query) => { BrowserLogic.filter-history(query); }
         }
 
-        VerticalLayout {
-            for item in BrowserLogic.history-list: SelectableRow {
-                leading-icon: TablerIcons.clock;
-                label-text: item.title != "" ? item.title : item.url;
-                long-press-enabled: true;
-                clicked => { BrowserLogic.open-history-item(item.url); }
-                long-pressed => { root.action-url = item.url; }
-            }
+        ScrollView {
+            vertical-stretch: 1;
 
-            if BrowserLogic.history-list.length == 0: EmptyNote {
-                text: "No history found.";
-            }
-        }
+            VerticalLayout {
+                for item in BrowserLogic.history-list: SelectableRow {
+                    leading-icon: TablerIcons.clock;
+                    label-text: item.title != "" ? item.title : item.url;
+                    long-press-enabled: true;
+                    clicked => { BrowserLogic.open-history-item(item.url); }
+                    long-pressed => { root.action-url = item.url; }
+                }
 
-        HorizontalLayout {
-            alignment: start;
-            PillButton {
-                text: "Clear all history";
-                text-color: Colors.danger;
-                clicked => { BrowserLogic.clear-all-history(); }
+                if BrowserLogic.history-list.length == 0: EmptyNote {
+                    text: "No history found.";
+                }
             }
         }
     }
@@ -833,7 +821,6 @@ component HistoryPage inherits Rectangle {
     LinkActions {
         open: root.action-url != "";
         url: root.action-url;
-        inset-bottom: root.inset-bottom;
         cancel => { root.action-url = ""; }
         open-in-new-tab(url) => { BrowserLogic.open-history-new-tab(url); }
         remove(url) => { BrowserLogic.remove-history-item(url); }
@@ -848,210 +835,293 @@ component FieldLabel inherits Text {
 }
 
 component SettingsPage inherits BrowserPage {
-    title: "Settings";
-    close => { BrowserLogic.close-settings(); }
-
     // The custom accents offered, as stored (hex) and as shown.
-    property <[string]> accent-hexes: ["#d12a55", "#3b82f6", "#10b981", "#8b5cf6", "#f97316"];
-    property <[color]> accent-colors: [#d12a55, #3b82f6, #10b981, #8b5cf6, #f97316];
-    property <string> accent: BrowserLogic.settings-accent-color;
-    property <bool> theme-accent: root.accent == "default" || root.accent == "";
+    property <[string]> accent-hexes: ["#4772b3", "#ed8e26", "#d43838", "#10b981", "#8b5cf6"];
+    property <[color]> accent-colors: [#4772b3, #ed8e26, #d43838, #10b981, #8b5cf6];
     property <[string]> search-presets: ["Google", "DuckDuckGo", "Bing", "Brave", "Yahoo", "Ecosia", "Custom"];
-    property <[string]> palette-ids: ["system", "dark", "light", "tokyonight-night", "catppuccin-mocha", "flexoki-dark"];
-    property <[string]> palette-names: ["System", "Origiri Dark", "Origiri Light", "Tokyo Night", "Catppuccin", "Flexoki"];
-    property <[string]> radius-ids: ["disabled", "small", "medium", "large"];
+    property <[string]> scheme-ids: BrowserLogic.settings-system-scheme-available
+        ? ["system", "origiri", "fluent", "blender", "tokyonight", "catppuccin", "flexoki"]
+        : ["origiri", "fluent", "blender", "tokyonight", "catppuccin", "flexoki"];
+    property <[string]> scheme-names: BrowserLogic.settings-system-scheme-available
+        ? ["System", "Origiri", "Fluent", "Blender", "TokyoNight", "Catppuccin", "Flexoki"]
+        : ["Origiri", "Fluent", "Blender", "TokyoNight", "Catppuccin", "Flexoki"];
+    property <[string]> variant-ids: BrowserLogic.settings-theme-scheme == "origiri"
+        ? ["dark", "origiri-rice-card", "light"]
+        : ["dark", "light"];
+    property <[string]> variant-names: BrowserLogic.settings-theme-scheme == "origiri"
+        ? ["Dark", "Rice Card", "Light"]
+        : ["Dark", "Light"];
+    property <[string]> radius-ids: ["disabled", "small", "medium", "large", "circle"];
+    property <[string]> border-ids: ["disabled", "thin", "default", "thick"];
+    property <[string]> scale-ids: ["0.8", "1.0", "1.2", "1.5"];
+    property <[string]> anim-ids: ["none", "fast", "normal", "slow"];
+
+    pure function variant-index(scheme: string, variant: string) -> int {
+        if scheme == "origiri" {
+            if variant == "origiri-rice-card" { return 1; }
+            if variant == "light" { return 2; }
+            return 0;
+        }
+        return variant == "light" ? 1 : 0;
+    }
 
     pure function radius-index(id: string) -> int {
-        if id == root.radius-ids[0] { return 0; }
-        if id == root.radius-ids[2] { return 2; }
-        if id == root.radius-ids[3] { return 3; }
+        if id == "disabled" { return 0; }
+        if id == "medium" { return 2; }
+        if id == "large" { return 3; }
+        if id == "circle" { return 4; }
         return 1;
     }
 
-    if BrowserLogic.settings-status != "": Text {
-        text: BrowserLogic.settings-status;
-        color: Colors.primary;
-        font-size: Metrics.font-sm;
-        horizontal-alignment: center;
+    pure function border-index(id: string) -> int {
+        if id == "disabled" { return 0; }
+        if id == "thin" { return 1; }
+        if id == "thick" { return 3; }
+        return 2;
     }
 
-    Section {
-        title: "SEARCH ENGINE";
+    pure function scale-index(id: string) -> int {
+        if id == "0.8" { return 0; }
+        if id == "1.2" { return 2; }
+        if id == "1.5" { return 3; }
+        return 1;
+    }
 
-        Card {
-            content-spacing: 0px;
-            content-padding: Metrics.spacing-xs;
+    pure function anim-index(id: string) -> int {
+        if id == "none" { return 0; }
+        if id == "fast" { return 1; }
+        if id == "slow" { return 3; }
+        return 2;
+    }
 
-            for name[i] in root.search-presets: SelectableRow {
-                label-text: name;
-                highlighted: i == BrowserLogic.settings-search-preset;
-                show-dot: i == BrowserLogic.settings-search-preset;
-                clicked => { BrowserLogic.select-search-preset(i); }
+    PageHeader {
+        title: "Settings";
+
+        if BrowserLogic.settings-status != "": Text {
+            text: BrowserLogic.settings-status;
+            color: Colors.primary;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: "Reset appearance";
+                clicked => { BrowserLogic.reset-appearance(); }
             }
-        }
-
-        FieldLabel {
-            text: "Query URL (%s is replaced with the search term)";
-        }
-
-        MobileField {
-            text <=> BrowserLogic.settings-search-url;
-            placeholder: "https://example.com/search?q=%s";
-        }
-    }
-
-    Section {
-        title: "STARTUP";
-
-        FieldLabel {
-            text: "Home page";
-        }
-
-        MobileField {
-            text <=> BrowserLogic.settings-home-url;
-            placeholder: "https://servo.org";
-        }
-
-        SelectableRow {
-            label-text: "Restore the tabs of the previous session";
-            highlighted: BrowserLogic.settings-restore-session;
-            show-dot: BrowserLogic.settings-restore-session;
-            clicked => { BrowserLogic.settings-restore-session = !BrowserLogic.settings-restore-session; }
         }
     }
 
-    Section {
-        title: "APPEARANCE";
+    ScrollView {
+        vertical-stretch: 1;
 
-        Card {
-            content-spacing: 0px;
-            content-padding: Metrics.spacing-xs;
+        VerticalLayout {
+            spacing: Metrics.spacing-xl;
 
-            for id[i] in root.palette-ids: SelectableRow {
-                label-text: root.palette-names[i];
-                highlighted: id == BrowserLogic.settings-theme-preset;
-                show-dot: id == BrowserLogic.settings-theme-preset;
-                clicked => { BrowserLogic.settings-theme-preset = id; }
-            }
-        }
+            Section {
+                title: "APPEARANCE";
 
-        FieldLabel {
-            text: "Accent";
-        }
-
-        SegmentedControl {
-            options: ["The palette's own", "Custom"];
-            selected: root.theme-accent ? 0 : 1;
-            changed(index) => {
-                if index == 0 {
-                    BrowserLogic.settings-accent-color = "default";
-                } else if root.theme-accent {
-                    BrowserLogic.settings-accent-color = root.accent-hexes[0];
-                }
-            }
-        }
-
-        if !root.theme-accent: HorizontalLayout {
-            alignment: start;
-            spacing: Metrics.spacing-sm;
-
-            for swatch[i] in root.accent-colors: Rectangle {
-                width: Metrics.touch;
-                height: Metrics.touch;
-                accessible-role: radio-button;
-                accessible-label: root.accent-hexes[i];
-                accessible-checked: root.accent == root.accent-hexes[i];
-                accessible-action-default => { BrowserLogic.settings-accent-color = root.accent-hexes[i]; }
-
-                Rectangle {
-                    width: Metrics.bubble-button-size;
-                    height: Metrics.bubble-button-size;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: self.width / 2;
-                    background: swatch;
-                    border-width: root.accent == root.accent-hexes[i] ? 3px : 0px;
-                    border-color: Colors.foreground;
+                FieldLabel {
+                    text: "Color scheme";
                 }
 
-                TouchArea {
-                    clicked => { BrowserLogic.settings-accent-color = root.accent-hexes[i]; }
+                Card {
+                    content-spacing: 0px;
+                    content-padding: Metrics.spacing-xs;
+
+                    for id[i] in root.scheme-ids: SelectableRow {
+                        label-text: root.scheme-names[i];
+                        highlighted: id == BrowserLogic.settings-theme-scheme;
+                        show-dot: id == BrowserLogic.settings-theme-scheme;
+                        clicked => { BrowserLogic.set-theme-scheme(id); }
+                    }
+                }
+
+                if BrowserLogic.settings-theme-scheme != "system": FieldLabel {
+                    text: "Variant";
+                }
+
+                if BrowserLogic.settings-theme-scheme != "system": SegmentedControl {
+                    options: root.variant-names;
+                    selected: root.variant-index(BrowserLogic.settings-theme-scheme, BrowserLogic.settings-theme-variant);
+                    changed(index) => { BrowserLogic.set-theme-variant(root.variant-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "Accent color";
+                }
+
+                SegmentedControl {
+                    options: ["System", "Theme default"];
+                    selected: BrowserLogic.settings-accent-color == "system"
+                        ? 0
+                        : ((BrowserLogic.settings-accent-color == "default" || BrowserLogic.settings-accent-color == "") ? 1 : -1);
+                    changed(index) => {
+                        BrowserLogic.set-accent-color(index == 0 ? "system" : "default");
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Metrics.spacing-sm;
+
+                    for swatch[i] in root.accent-colors: Rectangle {
+                        width: Metrics.touch;
+                        height: Metrics.touch;
+                        accessible-role: radio-button;
+                        accessible-label: root.accent-hexes[i];
+                        accessible-checked: BrowserLogic.settings-accent-color == root.accent-hexes[i];
+                        accessible-action-default => { BrowserLogic.set-accent-color(root.accent-hexes[i]); }
+
+                        Rectangle {
+                            width: Metrics.bubble-button-size;
+                            height: Metrics.bubble-button-size;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: self.width / 2;
+                            background: swatch;
+                            border-width: BrowserLogic.settings-accent-color == root.accent-hexes[i] ? 3px : 0px;
+                            border-color: Colors.foreground;
+                        }
+
+                        TouchArea {
+                            clicked => { BrowserLogic.set-accent-color(root.accent-hexes[i]); }
+                        }
+                    }
+                }
+
+                FieldLabel {
+                    text: "Corner radius";
+                }
+
+                SegmentedControl {
+                    options: ["None", "4px", "8px", "12px", "Full"];
+                    selected: root.radius-index(BrowserLogic.settings-corner-radius);
+                    changed(index) => { BrowserLogic.set-corner-radius(root.radius-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "Border width";
+                }
+
+                SegmentedControl {
+                    options: ["None", "0.5px", "1px", "2px"];
+                    selected: root.border-index(BrowserLogic.settings-border-width);
+                    changed(index) => { BrowserLogic.set-border-width(root.border-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "UI scale";
+                }
+
+                SegmentedControl {
+                    options: ["0.8x", "1.0x", "1.2x", "1.5x"];
+                    selected: root.scale-index(BrowserLogic.settings-ui-scale);
+                    changed(index) => { BrowserLogic.set-ui-scale(root.scale-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "Animation speed";
+                }
+
+                SegmentedControl {
+                    options: ["None", "Fast", "Normal", "Slow"];
+                    selected: root.anim-index(BrowserLogic.settings-animation-speed);
+                    changed(index) => { BrowserLogic.set-animation-speed(root.anim-ids[index]); }
                 }
             }
-        }
 
-        FieldLabel {
-            text: "Corner radius";
-        }
+            Section {
+                title: "SEARCH ENGINE";
 
-        SegmentedControl {
-            options: ["None", "Small", "Medium", "Large"];
-            selected: root.radius-index(BrowserLogic.settings-corner-radius);
-            changed(index) => { BrowserLogic.settings-corner-radius = root.radius-ids[index]; }
-        }
-    }
+                Card {
+                    content-spacing: 0px;
+                    content-padding: Metrics.spacing-xs;
 
-    Section {
-        title: "PRIVACY";
+                    for name[i] in root.search-presets: SelectableRow {
+                        label-text: name;
+                        highlighted: i == BrowserLogic.settings-search-preset;
+                        show-dot: i == BrowserLogic.settings-search-preset;
+                        clicked => { BrowserLogic.select-search-preset(i); }
+                    }
+                }
 
-        HorizontalLayout {
-            alignment: start;
-            spacing: Metrics.spacing-sm;
+                FieldLabel {
+                    text: "Query URL (%s is replaced with the search term)";
+                }
 
-            PillButton {
-                text: "Clear history";
-                clicked => { BrowserLogic.clear-history(); }
+                MobileField {
+                    text <=> BrowserLogic.settings-search-url;
+                    placeholder: "https://example.com/search?q=%s";
+                    edited(url) => { BrowserLogic.set-search-url(url); }
+                    accepted(url) => { BrowserLogic.set-search-url(url); }
+                }
             }
 
-            PillButton {
-                text: "Clear bookmarks";
-                clicked => { BrowserLogic.clear-bookmarks(); }
+            Section {
+                title: "STARTUP";
+
+                FieldLabel {
+                    text: "Home page";
+                }
+
+                MobileField {
+                    text <=> BrowserLogic.settings-home-url;
+                    placeholder: "https://servo.org";
+                    edited(url) => { BrowserLogic.set-home-url(url); }
+                    accepted(url) => { BrowserLogic.set-home-url(url); }
+                }
+
+                SelectableRow {
+                    label-text: "Restore the tabs of the previous session";
+                    highlighted: BrowserLogic.settings-restore-session;
+                    show-dot: BrowserLogic.settings-restore-session;
+                    clicked => { BrowserLogic.set-restore-session(!BrowserLogic.settings-restore-session); }
+                }
             }
-        }
 
-        HorizontalLayout {
-            alignment: start;
-            PillButton {
-                text: "Clear cookies and cache";
-                text-color: Colors.danger;
-                clicked => { BrowserLogic.clear-browsing-data(); }
+            Section {
+                title: "PRIVACY";
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Metrics.spacing-sm;
+
+                    PillButton {
+                        text: "Clear history";
+                        clicked => { BrowserLogic.clear-history(); }
+                    }
+
+                    PillButton {
+                        text: "Clear bookmarks";
+                        clicked => { BrowserLogic.clear-bookmarks(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    PillButton {
+                        text: "Clear cookies and cache";
+                        text-color: Colors.danger;
+                        clicked => { BrowserLogic.clear-browsing-data(); }
+                    }
+                }
             }
-        }
-    }
 
-    Section {
-        title: "DEVELOPER";
+            Section {
+                title: "DEVELOPER";
 
-        SelectableRow {
-            label-text: "Let Firefox DevTools connect";
-            highlighted: BrowserLogic.settings-remote-debugging;
-            show-dot: BrowserLogic.settings-remote-debugging;
-            clicked => { BrowserLogic.settings-remote-debugging = !BrowserLogic.settings-remote-debugging; }
-        }
+                SelectableRow {
+                    label-text: "Let Firefox DevTools connect";
+                    highlighted: BrowserLogic.settings-remote-debugging;
+                    show-dot: BrowserLogic.settings-remote-debugging;
+                    clicked => { BrowserLogic.set-remote-debugging(!BrowserLogic.settings-remote-debugging); }
+                }
 
-        FieldLabel {
-            text: "Applied the next time Nitium starts. Every connection still asks first.";
-        }
-    }
-
-    HorizontalLayout {
-        alignment: end;
-        spacing: Metrics.spacing-sm;
-
-        PillButton {
-            text: "Cancel";
-            clicked => { root.close(); }
-        }
-
-        PillButton {
-            text: "Save";
-            bold: true;
-            fill: Colors.primary;
-            pressed-fill: Colors.primary.darker(0.2);
-            text-color: Colors.on-primary;
-            clicked => {
-                BrowserLogic.save-settings();
-                root.close();
+                FieldLabel {
+                    text: "Applied the next time Nitium starts. Every connection still asks first.";
+                }
             }
         }
     }
@@ -1129,8 +1199,33 @@ export component AppWindow inherits Window {
                 close => { BrowserLogic.find-close(); }
             }
 
-            webview := Webview {
+            // The web page, or a built-in page in its place.
+            Rectangle {
                 vertical-stretch: 1;
+
+                webview := Webview {
+                    width: 100%;
+                    height: 100%;
+                    visible: BrowserLogic.active-page == "";
+                }
+
+                history-page := HistoryPage {
+                    width: 100%;
+                    height: 100%;
+                    visible: BrowserLogic.active-page == "history";
+                }
+
+                bookmarks-page := BookmarksPage {
+                    width: 100%;
+                    height: 100%;
+                    visible: BrowserLogic.active-page == "bookmarks";
+                }
+
+                settings-page := SettingsPage {
+                    width: 100%;
+                    height: 100%;
+                    visible: BrowserLogic.active-page == "settings";
+                }
             }
 
             MobileBottomBar {
@@ -1233,33 +1328,6 @@ export component AppWindow inherits Window {
         visible: BrowserLogic.menu-visible;
         origin-x: webview.absolute-position.x;
         origin-y: webview.absolute-position.y;
-    }
-
-    if BrowserLogic.history-open: HistoryPage {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        inset-top: root.safe-area-insets.top;
-        inset-bottom: root.safe-area-insets.bottom;
-    }
-
-    if BrowserLogic.bookmarks-open: BookmarksPage {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        inset-top: root.safe-area-insets.top;
-        inset-bottom: root.safe-area-insets.bottom;
-    }
-
-    if BrowserLogic.settings-open: SettingsPage {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        inset-top: root.safe-area-insets.top;
-        inset-bottom: root.safe-area-insets.bottom;
     }
 
     dialog-layer := DialogLayer {

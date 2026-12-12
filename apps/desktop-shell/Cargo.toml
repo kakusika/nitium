@@ -10,7 +10,7 @@ build = "build.rs"
 [dependencies]
 nitium-core = { workspace = true }
 nitium-settings = { workspace = true }
-nitium-shell = { workspace = true }
+nitium-shell = { workspace = true, features = ["os-theme"] }
 origiri = { workspace = true }
 origiri-theme = { workspace = true }
 

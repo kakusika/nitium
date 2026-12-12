@@ -13,10 +13,56 @@ const KNOWN_SCHEMES: &[&str] = &[
     "blob",
     "view-source",
     "ftp",
+    "nitium",
 ];
 
 /// The URL a blank tab shows.
 pub const BLANK_URL: &str = "about:blank";
+
+/// Built-in browser internal pages exposed under `nitium://`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InternalPage {
+    Settings,
+    Bookmarks,
+    History,
+}
+
+impl InternalPage {
+    /// Canonical `nitium://` URL for this page.
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Settings => "nitium://settings",
+            Self::Bookmarks => "nitium://bookmarks",
+            Self::History => "nitium://history",
+        }
+    }
+
+    /// Human-readable tab title for this page.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::Bookmarks => "Bookmarks",
+            Self::History => "History",
+        }
+    }
+
+    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::Bookmarks => "bookmarks",
+            Self::History => "history",
+        }
+    }
+
+    /// Parses a `nitium://` URL (case-insensitive, ignoring trailing slashes).
+    pub fn from_url(url: &str) -> Option<Self> {
+        let normalized = url.trim().trim_end_matches('/');
+        [Self::Settings, Self::Bookmarks, Self::History]
+            .into_iter()
+            .find(|page| normalized.eq_ignore_ascii_case(page.url()))
+    }
+}
 
 /// Resolves address bar input to an absolute URL.
 ///
@@ -54,7 +100,7 @@ fn has_known_scheme(input: &str) -> bool {
     }
     // `http:3000` is not a URL; hierarchical schemes need `//` (or be one of the opaque ones).
     match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" | "ftp" | "file" => rest.starts_with("//"),
+        "http" | "https" | "ftp" | "file" | "nitium" => rest.starts_with("//"),
         _ => true,
     }
 }
@@ -197,6 +243,35 @@ mod tests {
         assert_eq!(r("about:blank"), "about:blank");
         assert_eq!(r("file:///tmp/a.html"), "file:///tmp/a.html");
         assert_eq!(r("view-source:https://example.com"), "view-source:https://example.com");
+        assert_eq!(r("nitium://settings"), "nitium://settings");
+        assert_eq!(r("nitium://bookmarks"), "nitium://bookmarks");
+        assert_eq!(r("nitium://history"), "nitium://history");
+    }
+
+    #[test]
+    fn nitium_scheme_requires_double_slash() {
+        assert_eq!(r("nitium:settings"), "https://search.example/?q=nitium%3Asettings");
+    }
+
+    #[test]
+    fn internal_pages_round_trip() {
+        for (page, url, title, id) in [
+            (InternalPage::Settings, "nitium://settings", "Settings", "settings"),
+            (InternalPage::Bookmarks, "nitium://bookmarks", "Bookmarks", "bookmarks"),
+            (InternalPage::History, "nitium://history", "History", "history"),
+        ] {
+            assert_eq!(page.url(), url);
+            assert_eq!(page.title(), title);
+            assert_eq!(page.id(), id);
+            assert_eq!(InternalPage::from_url(url), Some(page));
+            assert_eq!(InternalPage::from_url(&format!("{url}/")), Some(page));
+            assert_eq!(InternalPage::from_url(&url.to_ascii_uppercase()), Some(page));
+            assert!(!is_web_url(url));
+        }
+
+        assert_eq!(InternalPage::from_url("nitium://unknown"), None);
+        assert_eq!(InternalPage::from_url("nitium://"), None);
+        assert_eq!(InternalPage::from_url("https://settings"), None);
     }
 
     #[test]

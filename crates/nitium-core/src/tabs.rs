@@ -140,6 +140,56 @@ impl TabList {
         }
     }
 
+    /// Returns the `TabId` of the first open tab showing `page`, if any.
+    pub fn find_internal_page(&self, page: input::InternalPage) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|t| input::InternalPage::from_url(&t.url) == Some(page))
+            .map(|t| t.id)
+    }
+
+    /// Converts tab `id` in place into an unloaded internal page tab.
+    /// Pass `new_id = Some(...)` when detaching a live engine `TabId` to a lazy/internal id.
+    pub fn convert_to_internal(
+        &mut self,
+        id: TabId,
+        new_id: Option<TabId>,
+        page: input::InternalPage,
+    ) -> Option<(usize, &TabEntry)> {
+        let index = self.index_of(id)?;
+        let tab = &mut self.tabs[index];
+        if let Some(nid) = new_id {
+            tab.id = nid;
+        }
+        tab.url = page.url().to_string();
+        tab.title = page.title().to_string();
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        tab.loaded = false;
+        Some((index, &self.tabs[index]))
+    }
+
+    /// Converts an unloaded tab `old_id` (e.g. an internal page or lazy tab) into a
+    /// loaded web tab backed by `live_id` navigating to `url`.
+    pub fn convert_to_web(
+        &mut self,
+        old_id: TabId,
+        live_id: TabId,
+        url: impl Into<String>,
+    ) -> Option<(usize, &TabEntry)> {
+        let index = self.index_of(old_id)?;
+        let tab = &mut self.tabs[index];
+        tab.id = live_id;
+        tab.url = url.into();
+        tab.title.clear();
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        tab.loaded = true;
+        Some((index, &self.tabs[index]))
+    }
+
     /// Marks `id` as the active tab and clears `active` on all others.
     /// Returns the index of `id` if it exists.
     pub fn select(&mut self, id: TabId) -> Option<usize> {
@@ -291,5 +341,58 @@ mod tests {
         assert_eq!(session.tabs[0].title, "Page Alpha");
         assert_eq!(session.tabs[1].title, "Page Beta");
         assert_eq!(session.active, 1);
+    }
+
+    #[test]
+    fn internal_page_conversion_round_trip() {
+        let mut list = TabList::new();
+        list.push(1, "https://example.com/");
+        list.update(1, |e| {
+            e.title = "Example".into();
+            e.loading = true;
+            e.can_go_back = true;
+            e.can_go_forward = true;
+        });
+        list.select(1);
+
+        assert_eq!(list.find_internal_page(input::InternalPage::Settings), None);
+
+        // Convert live web tab to internal Settings tab.
+        let (idx, entry) = list
+            .convert_to_internal(1, Some(1_000_000), input::InternalPage::Settings)
+            .expect("tab exists");
+        assert_eq!(idx, 0);
+        assert_eq!(entry.id, 1_000_000);
+        assert_eq!(entry.url, "nitium://settings");
+        assert_eq!(entry.title, "Settings");
+        assert!(!entry.loaded);
+        assert!(!entry.loading);
+        assert!(!entry.can_go_back);
+        assert!(!entry.can_go_forward);
+        assert!(entry.active);
+        assert_eq!(
+            list.find_internal_page(input::InternalPage::Settings),
+            Some(1_000_000)
+        );
+
+        // Switch internal tab in place to History without changing lazy id.
+        let (_, entry) = list
+            .convert_to_internal(1_000_000, None, input::InternalPage::History)
+            .expect("tab exists");
+        assert_eq!(entry.id, 1_000_000);
+        assert_eq!(entry.url, "nitium://history");
+        assert_eq!(entry.title, "History");
+        assert!(!entry.loaded);
+
+        // Convert internal tab back to a live web tab.
+        let (_, entry) = list
+            .convert_to_web(1_000_000, 42, "https://servo.org/")
+            .expect("tab exists");
+        assert_eq!(entry.id, 42);
+        assert_eq!(entry.url, "https://servo.org/");
+        assert_eq!(entry.title, "");
+        assert!(entry.loaded);
+        assert!(entry.active);
+        assert_eq!(list.find_internal_page(input::InternalPage::History), None);
     }
 }

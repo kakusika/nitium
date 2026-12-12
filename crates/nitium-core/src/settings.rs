@@ -47,10 +47,13 @@ mod tests {
             home_url: "https://example.com".into(),
             search_url: "https://duckduckgo.com/?q=%s".into(),
             restore_session: false,
-            theme: ThemeMode::System,
-            theme_preset: "catppuccin-mocha".into(),
-            accent_color: Some("#d12a55".into()),
+            theme_scheme: "catppuccin".into(),
+            theme_variant: "light".into(),
+            accent_color: "#d12a55".into(),
             corner_radius: "large".into(),
+            border_width: "thin".into(),
+            ui_scale: "1.2".into(),
+            animation_speed: "fast".into(),
             remote_debugging: true,
         };
         settings.save(&profile).expect("save");
@@ -65,7 +68,12 @@ mod tests {
         let settings = Settings::load(&Profile::from_dir(dir));
         assert_eq!(settings.home_url, "https://a.test");
         assert_eq!(settings.search_url, Settings::default().search_url);
-        assert_eq!(settings.theme_preset, Settings::default().theme_preset);
+        assert_eq!(settings.theme_scheme, Settings::default().theme_scheme);
+        assert_eq!(settings.theme_variant, Settings::default().theme_variant);
+        assert_eq!(settings.accent_color, Settings::default().accent_color);
+        assert_eq!(settings.border_width, Settings::default().border_width);
+        assert_eq!(settings.ui_scale, Settings::default().ui_scale);
+        assert_eq!(settings.animation_speed, Settings::default().animation_speed);
     }
 
     #[test]
@@ -74,10 +82,13 @@ mod tests {
             home_url: "  ".into(),
             search_url: "https://no-placeholder.test/".into(),
             restore_session: true,
-            theme: ThemeMode::System,
-            theme_preset: "   ".into(),
-            accent_color: None,
+            theme_scheme: "   ".into(),
+            theme_variant: "nonsense".into(),
+            accent_color: "invalid".into(),
             corner_radius: "".into(),
+            border_width: "none".into(),
+            ui_scale: "0".into(),
+            animation_speed: "".into(),
             remote_debugging: false,
         }
         .sanitized();

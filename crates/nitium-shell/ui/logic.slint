@@ -92,46 +92,57 @@ export global BrowserLogic {
     /// Opens the dialog for the question now in `dialog-*` (again, if one was just answered).
     callback show-dialog();
 
-    // Settings overlay
-    in-out property <bool> settings-open: false;
+    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`).
+    in property <string> active-page: "";
+    callback open-settings();
+    callback open-bookmarks();
+    callback open-history();
+
+    // Settings page (live auto-saved state kept in sync by Rust).
+    in property <bool> settings-system-scheme-available: false;
     in-out property <string> settings-home-url: "";
     in-out property <string> settings-search-url: "";
-    in-out property <int> settings-search-preset: 0;
+    in property <int> settings-search-preset: 0;
     in-out property <bool> settings-restore-session: true;
-    in-out property <int> settings-theme: 0;
-    in-out property <string> settings-theme-preset: "system";
-    in-out property <string> settings-accent-color: "default";
-    in-out property <string> settings-corner-radius: "small";
+    in property <string> settings-theme-scheme: "origiri";
+    in property <string> settings-theme-variant: "dark";
+    in property <string> settings-accent-color: "default";
+    in property <string> settings-corner-radius: "small";
+    in property <string> settings-border-width: "default";
+    in property <string> settings-ui-scale: "1.0";
+    in property <string> settings-animation-speed: "normal";
     /// Let Firefox DevTools connect (applied at the next start).
     in-out property <bool> settings-remote-debugging: false;
     in property <string> settings-status: "";
 
-    callback open-settings();
-    callback close-settings();
-    /// Stores the `settings-*` values.
-    callback save-settings();
+    callback set-home-url(string);
+    callback set-search-url(string);
     callback select-search-preset(int);
+    callback set-restore-session(bool);
+    callback set-remote-debugging(bool);
+    callback set-theme-scheme(string);
+    callback set-theme-variant(string);
+    callback set-accent-color(string);
+    callback set-corner-radius(string);
+    callback set-border-width(string);
+    callback set-ui-scale(string);
+    callback set-animation-speed(string);
+    callback reset-appearance();
     callback clear-history();
     callback clear-bookmarks();
     callback clear-browsing-data();
 
-    // Bookmarks overlay
-    in-out property <bool> bookmarks-open: false;
+    // Bookmarks page
     in property <[BookmarkItem]> bookmarks-list;
     in-out property <string> bookmarks-filter: "";
-    callback open-bookmarks();
-    callback close-bookmarks();
     callback filter-bookmarks(string);
     callback open-bookmark(string);
     callback open-bookmark-new-tab(string);
     callback remove-bookmark(string);
 
-    // History overlay
-    in-out property <bool> history-open: false;
+    // History page
     in property <[HistoryItem]> history-list;
     in-out property <string> history-filter: "";
-    callback open-history();
-    callback close-history();
     callback filter-history(string);
     callback open-history-item(string);
     callback open-history-new-tab(string);

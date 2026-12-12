@@ -8,6 +8,10 @@ publish.workspace = true
 links = "nitium_shell"
 build = "build.rs"
 
+[features]
+default = []
+os-theme = ["origiri-theme/os"]
+
 [dependencies]
 nitium-core = { workspace = true }
 nitium-settings = { workspace = true }
