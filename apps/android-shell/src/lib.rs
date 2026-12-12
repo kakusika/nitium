@@ -30,7 +30,21 @@ pub fn run(
                 }
             }
         },
-    );
+    )
+    // The origiri-mobile widgets have their own palette: give them the browser's theme.
+    .on_theme_applied({
+        let weak = weak.clone();
+        move |theme| {
+            if let Some(a) = weak.upgrade() {
+                origiri_mobile::push_mobile_color_tokens!(
+                    a.global::<ThemeColors>(),
+                    a.global::<Theme>(),
+                    theme.colors,
+                    nitium_shell::theme::color
+                );
+            }
+        }
+    });
     let browser = BrowserApp::install(
         host,
         app.global::<nitium_shell::BrowserLogic>(),
@@ -56,9 +70,9 @@ pub fn run(
             }
         });
         let w = weak.clone();
-        logic.on_focus_dialog(move || {
+        logic.on_show_dialog(move || {
             if let Some(app) = w.upgrade() {
-                app.invoke_focus_dialog();
+                app.invoke_show_dialog();
             }
         });
         let w = weak.clone();

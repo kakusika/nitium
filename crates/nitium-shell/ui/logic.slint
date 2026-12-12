@@ -67,11 +67,12 @@ export global BrowserLogic {
     /// not reach the page.
     callback shortcut(KeyEvent) -> bool;
 
-    // UI focus requests (raised by Rust controller, implemented by window)
+    // Requests raised by the Rust controller, implemented by the window.
     callback focus-address();
     callback focus-content();
     callback focus-find();
-    callback focus-dialog();
+    /// Opens the dialog for the question now in `dialog-*` (again, if one was just answered).
+    callback show-dialog();
 
     // Settings overlay
     in-out property <bool> settings-open: false;
@@ -83,11 +84,14 @@ export global BrowserLogic {
     in-out property <string> settings-theme-preset: "system";
     in-out property <string> settings-accent-color: "default";
     in-out property <string> settings-corner-radius: "small";
+    /// Let Firefox DevTools connect (applied at the next start).
+    in-out property <bool> settings-remote-debugging: false;
     in property <string> settings-status: "";
 
     callback open-settings();
     callback close-settings();
-    callback save-settings(string, string, bool, int, string, string, string);
+    /// Stores the `settings-*` values.
+    callback save-settings();
     callback select-search-preset(int);
     callback clear-history();
     callback clear-bookmarks();

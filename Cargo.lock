@@ -1763,7 +1763,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6923,25 +6923,35 @@ dependencies = [
 [[package]]
 name = "origiri"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#43324e77b9cb311799b88f50d874556949a9c958"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#84598bf38725bcfa68e8b5b3f0de28de81917747"
 
 [[package]]
 name = "origiri-build"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#43324e77b9cb311799b88f50d874556949a9c958"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#84598bf38725bcfa68e8b5b3f0de28de81917747"
 dependencies = [
+ "origiri",
+ "origiri-icons",
  "slint-build",
+]
+
+[[package]]
+name = "origiri-icons"
+version = "0.1.0"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#84598bf38725bcfa68e8b5b3f0de28de81917747"
+dependencies = [
+ "flate2",
 ]
 
 [[package]]
 name = "origiri-mobile"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#43324e77b9cb311799b88f50d874556949a9c958"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#84598bf38725bcfa68e8b5b3f0de28de81917747"
 
 [[package]]
 name = "origiri-theme"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#43324e77b9cb311799b88f50d874556949a9c958"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#84598bf38725bcfa68e8b5b3f0de28de81917747"
 dependencies = [
  "mcu-material-color",
 ]
@@ -6949,7 +6959,7 @@ dependencies = [
 [[package]]
 name = "origiri-viewport"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#43324e77b9cb311799b88f50d874556949a9c958"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#84598bf38725bcfa68e8b5b3f0de28de81917747"
 dependencies = [
  "anyhow",
  "ash",
@@ -10876,7 +10886,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

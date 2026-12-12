@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { Palette } from "std-widgets.slint";
+import { Tokens, Ground } from "@origiri/tokens.slint";
+import { Raised } from "@origiri/paint/raised.slint";
 
 // Low-level bridge between the rendered page and the browser engine:
 // frames in, input out. Navigation and tab state live in the application.
@@ -38,7 +40,8 @@ export global WebviewLogic {
 }
 
 export component Webview inherits Rectangle {
-    background: #ffffff;
+    // Shown until the first frame arrives.
+    background: Tokens.background;
     clip: true;
 
     property <ColorScheme> scheme: Palette.color-scheme;
@@ -133,8 +136,8 @@ export component Webview inherits Rectangle {
 
             if WebviewLogic.web_content.width == 0: Text {
                 text: "Loading with Servo...";
-                color: #888888;
-                font-size: 14px;
+                color: Tokens.on(Ground.background).text-secondary;
+                font-size: Tokens.font-size-normal;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -164,20 +167,23 @@ export component Webview inherits Rectangle {
     }
 
     // Sits over the page's text field. It only paints while a conversion is in progress
-    // (a small chip showing the text being composed); otherwise it is fully transparent.
-    ime-box := Rectangle {
+    // (a chip floating over the field, showing the text being composed); otherwise it
+    // is fully transparent.
+    ime-box := Raised {
         x: WebviewLogic.ime-active ? WebviewLogic.ime-x : 0px;
         y: WebviewLogic.ime-active ? WebviewLogic.ime-y : 0px;
         width: WebviewLogic.ime-active ? max(WebviewLogic.ime-width, 8px) : 0px;
         height: WebviewLogic.ime-active ? max(WebviewLogic.ime-height, 8px) : 0px;
-        background: ime-input.preedit-text != "" ? #fff6c2 : transparent;
+        property <bool> composing: ime-input.preedit-text != "";
+        background: self.composing ? Tokens.surface-raised : transparent;
+        border-width: self.composing ? Tokens.border-width : 0px;
         clip: true;
 
         ime-input := TextInput {
             width: 100%;
             height: 100%;
             single-line: true;
-            color: #202020;
+            color: Tokens.text-primary;
             font-size: max(12px, parent.height * 0.6);
             vertical-alignment: center;
 

@@ -52,11 +52,13 @@ impl Popup {
     }
 }
 
-/// Abstraction over the host window for scaling and redraw requests.
+/// Abstraction over the host window: scaling, redraw requests, and what the host does
+/// with a newly applied theme beyond the `Tokens` global (e.g. its own widget palette).
 #[derive(Clone)]
 pub struct BrowserHost {
     pub scale_factor: Rc<dyn Fn() -> f32>,
     pub request_redraw: Rc<dyn Fn()>,
+    pub theme_applied: Rc<dyn Fn(&origiri_theme::ResolvedTheme)>,
 }
 
 impl BrowserHost {
@@ -68,7 +70,26 @@ impl BrowserHost {
         Self {
             scale_factor: Rc::new(scale_factor),
             request_redraw: Rc::new(request_redraw),
+            theme_applied: Rc::new(|_| {}),
         }
+    }
+
+    /// Also hands every applied theme to `apply`.
+    pub fn on_theme_applied(
+        mut self,
+        apply: impl Fn(&origiri_theme::ResolvedTheme) + 'static,
+    ) -> Self {
+        self.theme_applied = Rc::new(apply);
+        self
+    }
+
+    /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
+    /// dark.
+    fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
+        let (theme, is_dark) = crate::theme::resolve_theme(settings, true);
+        crate::theme::push_to_tokens(tokens, &theme);
+        (self.theme_applied)(&theme);
+        is_dark
     }
 
     pub fn scale_factor(&self) -> f32 {
@@ -187,7 +208,7 @@ impl BrowserApp {
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let history = profile.as_ref().map(History::load).unwrap_or_default();
         let (start_tabs, start_active) = startup_pages(&cli_args, profile.as_ref(), &settings);
-        let dark_mode = crate::theme::apply_theme(&tokens, &settings, true);
+        let dark_mode = host.apply_theme(&tokens, &settings);
 
         let this = Rc::new_cyclic(|weak| Self {
             weak_self: weak.clone(),
@@ -314,17 +335,7 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            browser.on_save_settings(move |home, search, restore, theme, preset, accent, radius| {
-                this.save_settings(
-                    home.as_str(),
-                    search.as_str(),
-                    restore,
-                    theme as usize,
-                    preset.as_str(),
-                    accent.as_str(),
-                    radius.as_str(),
-                );
-            });
+            browser.on_save_settings(move || this.save_settings());
         }
         {
             let this = this.clone();
@@ -1172,11 +1183,12 @@ impl BrowserApp {
         browser.set_dialog_input(initial.into());
         browser.set_dialog_password(SharedString::new());
         browser.set_dialog_visible(true);
-        // The dialog only becomes visible, hence focusable, once this change has been applied.
+        // Opened once the current event is done: answering the previous question closes
+        // the dialog after this runs, and the next one must open after that.
         let weak_browser = self.browser.clone();
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(browser) = weak_browser.upgrade() {
-                browser.invoke_focus_dialog();
+                browser.invoke_show_dialog();
             }
         });
     }
@@ -1466,6 +1478,7 @@ impl BrowserApp {
                 .into(),
         );
         browser.set_settings_corner_radius(settings.corner_radius.as_str().into());
+        browser.set_settings_remote_debugging(settings.remote_debugging);
         browser.set_settings_status("".into());
         browser.set_settings_open(true);
     }
@@ -1497,28 +1510,25 @@ impl BrowserApp {
         }
     }
 
-    fn save_settings(
-        &self,
-        home_url: &str,
-        search_url: &str,
-        restore_session: bool,
-        theme_index: usize,
-        theme_preset: &str,
-        accent_color: &str,
-        corner_radius: &str,
-    ) {
+    /// Stores what the settings page holds in `settings-*`.
+    fn save_settings(&self) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
         let mut settings = self.settings.borrow_mut();
-        settings.home_url = home_url.to_string();
-        settings.search_url = search_url.to_string();
-        settings.restore_session = restore_session;
-        settings.theme = ThemeMode::from_index(theme_index);
-        settings.theme_preset = theme_preset.to_string();
+        settings.home_url = browser.get_settings_home_url().to_string();
+        settings.search_url = browser.get_settings_search_url().to_string();
+        settings.restore_session = browser.get_settings_restore_session();
+        settings.theme = ThemeMode::from_index(browser.get_settings_theme().max(0) as usize);
+        settings.theme_preset = browser.get_settings_theme_preset().to_string();
+        let accent_color = browser.get_settings_accent_color();
         settings.accent_color = if accent_color == "default" || accent_color.is_empty() {
             None
         } else {
             Some(accent_color.to_string())
         };
-        settings.corner_radius = corner_radius.to_string();
+        settings.corner_radius = browser.get_settings_corner_radius().to_string();
+        settings.remote_debugging = browser.get_settings_remote_debugging();
         let sanitized = settings.clone().sanitized();
         *settings = sanitized;
 
@@ -1529,7 +1539,7 @@ impl BrowserApp {
         }
 
         let is_dark = if let Some(tokens) = self.tokens() {
-            crate::theme::apply_theme(&tokens, &settings, true)
+            self.host.apply_theme(&tokens, &settings)
         } else {
             settings.theme == ThemeMode::Dark
         };
@@ -1537,9 +1547,7 @@ impl BrowserApp {
         drop(settings);
         self.with_engine(|engine| engine.set_theme(is_dark));
 
-        if let Some(browser) = self.browser() {
-            browser.set_settings_status("Settings saved.".into());
-        }
+        browser.set_settings_status("Settings saved.".into());
     }
 
     fn clear_history(&self) {

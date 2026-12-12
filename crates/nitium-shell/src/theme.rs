@@ -1,14 +1,15 @@
 //! Glue between `origiri-theme`'s resolved tokens and Slint's `Tokens` global.
 
 use origiri_theme::palette::{self, RgbColor, presets};
-use origiri_theme::{CornerRadius, Rgba, ThemeSettings};
+use origiri_theme::{CornerRadius, ResolvedTheme, Rgba, ThemeSettings};
 use slint::Color;
 
 use nitium_settings::{Settings, ThemeMode};
 
 use crate::Tokens;
 
-fn color(rgba: Rgba) -> Color {
+/// A theme color as a Slint color.
+pub fn color(rgba: Rgba) -> Color {
     Color::from_argb_u8(rgba.a, rgba.r, rgba.g, rgba.b)
 }
 
@@ -49,9 +50,9 @@ pub fn resolve_variant_id(settings: &Settings, system_dark: bool) -> &'static st
     }
 }
 
-/// Resolves the theme from user settings and applies it to the window's `Tokens` global.
-/// Returns whether the resolved theme is dark (for synchronizing the page engine).
-pub fn apply_theme(tokens: &Tokens, settings: &Settings, system_dark: bool) -> bool {
+/// The theme the user settings pick, and whether it is dark (for synchronizing the page
+/// engine).
+pub fn resolve_theme(settings: &Settings, system_dark: bool) -> (ResolvedTheme, bool) {
     let variant_id = resolve_variant_id(settings, system_dark);
     let is_dark = palette::is_dark_variant(variant_id);
 
@@ -68,8 +69,11 @@ pub fn apply_theme(tokens: &Tokens, settings: &Settings, system_dark: bool) -> b
         }
     }
 
-    let resolved = origiri_theme::resolve(&theme_settings);
+    (origiri_theme::resolve(&theme_settings), is_dark)
+}
 
+/// Pushes a resolved theme into the window's `Tokens` global.
+pub fn push_to_tokens(tokens: &Tokens, resolved: &ResolvedTheme) {
     origiri::push_color_tokens!(&tokens, resolved.colors, color);
 
     tokens.set_corner_radius(resolved.shape.corner_radius_px);
@@ -83,8 +87,6 @@ pub fn apply_theme(tokens: &Tokens, settings: &Settings, system_dark: bool) -> b
     tokens.set_anim_short(resolved.animation.short_ms);
     tokens.set_anim_long(resolved.animation.long_ms);
     tokens.set_anim_very_long(resolved.animation.very_long_ms);
-
-    is_dark
 }
 
 #[cfg(test)]

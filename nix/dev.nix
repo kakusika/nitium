@@ -114,16 +114,20 @@ mkShell {
   GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" gstreamerPlugins;
 
   LD_LIBRARY_PATH =
-    lib.makeLibraryPath [
-      pkgs.wayland
-      pkgs.libxkbcommon
-      pkgs.fontconfig
-      pkgs.freetype
-      pkgs.mesa
-      pkgs.libGL
-      pkgs.vulkan-loader
-      pkgs.stdenv.cc.cc.lib
-    ]
+    lib.makeLibraryPath (
+      [
+        pkgs.wayland
+        pkgs.libxkbcommon
+        pkgs.fontconfig
+        pkgs.freetype
+        pkgs.mesa
+        pkgs.libGL
+        pkgs.vulkan-loader
+        pkgs.stdenv.cc.cc.lib
+        pkgs.glib
+      ]
+      ++ gstreamerLibraries
+    )
     + ":/run/opengl-driver/lib";
 
   shellHook = ''

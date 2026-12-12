@@ -56,9 +56,9 @@ pub fn run(
             }
         });
         let w = weak.clone();
-        logic.on_focus_dialog(move || {
+        logic.on_show_dialog(move || {
             if let Some(app) = w.upgrade() {
-                app.invoke_focus_dialog();
+                app.invoke_show_dialog();
             }
         });
         let w = weak.clone();
