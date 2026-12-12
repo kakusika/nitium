@@ -101,7 +101,9 @@ tokio = { version = "1", features = [
   "time",
 ] }
 url = "2"
+windows = "0.62"
 winit = "0.30"
+wio = "0.2"
 
 [profile.dev.package."*"]
 opt-level = 3

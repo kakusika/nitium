@@ -7,7 +7,7 @@ use euclid::Point2D;
 use slint::{Image, SharedPixelBuffer};
 use winit::dpi::PhysicalSize;
 
-use servo::{DeviceIntRect, DeviceIntSize, RenderingContext, SoftwareRenderingContext};
+use servo::{DeviceIntRect, RenderingContext, SoftwareRenderingContext};
 
 use {super::GPURenderingContext, slint::wgpu_30::wgpu};
 
@@ -71,7 +71,7 @@ impl ServoRenderingAdapter for ServoGPURenderingContext {
             let size = self.rendering_context.size();
             let viewport_rect = DeviceIntRect::from_origin_and_size(
                 Point2D::origin(),
-                DeviceIntSize::new(size.width as i32, size.height as i32),
+                servo::DeviceIntSize::new(size.width as i32, size.height as i32),
             );
             if let Some(image_buffer) = self.rendering_context.read_to_image(viewport_rect) {
                 let (width, height) = image_buffer.dimensions();

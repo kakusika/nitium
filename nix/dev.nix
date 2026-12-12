@@ -18,6 +18,7 @@ let
     ])
     fenix.targets.aarch64-linux-android.stable.rust-std
     fenix.targets.x86_64-linux-android.stable.rust-std
+    fenix.targets.x86_64-pc-windows-msvc.stable.rust-std
   ];
   androidSdk = pkgs.androidenv.composeAndroidPackages {
     platformVersions = [ "34" ];
@@ -58,6 +59,8 @@ mkShell {
     pkg-config
     cmake
     llvmPackages.libclang
+    llvmPackages.lld
+    llvmPackages.llvm
     python3
     uv
     #== Rust
@@ -65,6 +68,7 @@ mkShell {
     cargo-edit
     cargo-outdated
     cargo-nextest
+    cargo-xwin
     wasm-bindgen-cli
 
     #== Android

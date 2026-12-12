@@ -156,13 +156,11 @@ impl GPURenderingContext {
 
             #[cfg(target_os = "windows")]
             {
-                use api::{Dx12, Gles, Vulkan};
+                use api::{Dx12, Vulkan};
                 if wgpu_device.as_hal::<Dx12>().is_some() {
                     "DirectX 12"
                 } else if wgpu_device.as_hal::<Vulkan>().is_some() {
                     "Vulkan"
-                } else if wgpu_device.as_hal::<Gles>().is_some() {
-                    "OpenGL"
                 } else {
                     "Unknown"
                 }

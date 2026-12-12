@@ -5828,6 +5828,8 @@ checksum = "d5892d91814b6681a2406067efec53abe9ba4fe8748dcd99e4f5a96a99a05ac0"
 dependencies = [
  "bindgen 0.72.1",
  "cc",
+ "gl_generator",
+ "libz-sys",
  "walkdir",
 ]
 
@@ -6280,7 +6282,9 @@ dependencies = [
  "surfman",
  "thiserror 2.0.21",
  "url",
+ "windows",
  "winit",
+ "wio",
 ]
 
 [[package]]
@@ -9027,6 +9031,7 @@ dependencies = [
  "ipc-channel",
  "keyboard-types",
  "log",
+ "mozangle",
  "ohos-pasteboard",
  "parking_lot",
  "rustc-hash 2.1.3",

@@ -24,6 +24,79 @@ check:
 test:
     cargo test --workspace
 
+#[ Build & Distribution ]
+
+# Build release binaries for Linux and Windows into `dist/`.
+dist: dist-linux dist-windows
+
+# Build the Linux release binary into `dist/linux/`.
+dist-linux:
+    cargo build --release -p nitium-desktop
+    mkdir -p dist/linux
+    cp -f target/release/nitium dist/linux/
+
+# The MSVC toolchain through cargo-xwin (the dev shell provides both); the MSVC SDK it downloads is cached
+# under `target/`, next to the build.
+# Build the Windows release binary and ANGLE runtime DLLs into `dist/windows/`.
+dist-windows: (_xwin-cargo "build --release --target x86_64-pc-windows-msvc -p nitium-desktop")
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p dist/windows
+    cp -f target/x86_64-pc-windows-msvc/release/nitium.exe dist/windows/
+    # mozangle builds ANGLE's libEGL.dll and libGLESv2.dll in its OUT_DIR, and
+    # surfman loads libEGL.dll at runtime via LoadLibraryA.
+    egl_dll="$(ls -t target/x86_64-pc-windows-msvc/release/build/mozangle-*/out/libEGL.dll | head -n 1)"
+    mozangle_out="$(dirname "$egl_dll")"
+    cp -f "$mozangle_out/libEGL.dll" "$mozangle_out/libGLESv2.dll" dist/windows/
+
+# Type-check the Windows desktop build via cargo-xwin.
+check-windows: (_xwin-cargo "check --target x86_64-pc-windows-msvc -p nitium-desktop")
+
+[private]
+_xwin-cargo args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export XWIN_CACHE_DIR="{{justfile_directory()}}/target/xwin-cache"
+    real_clang_cl="$(command -v clang-cl)"
+
+    # mozangle 0.7.1 hardcodes a Windows backslash in `/Fo<dir>\` when linking
+    # libEGL.dll / libGLESv2.dll; Linux clang-cl requires `/` to recognize a directory.
+    mkdir -p "$XWIN_CACHE_DIR/bin"
+    cat > "$XWIN_CACHE_DIR/bin/clang-cl" << EOF
+    #!/usr/bin/env bash
+    args=()
+    for a in "\$@"; do
+      if [[ "\$a" == /Fo*\\\\ ]]; then
+        a="\${a%\\\\}/"
+      fi
+      args+=("\$a")
+    done
+    exec "$real_clang_cl" "\${args[@]}"
+    EOF
+    chmod +x "$XWIN_CACHE_DIR/bin/clang-cl"
+
+    eval "$(cargo xwin env --target x86_64-pc-windows-msvc)"
+
+    # Unset RUSTFLAGS="" exported by `cargo xwin env` (which would otherwise mask
+    # CARGO_TARGET_..._RUSTFLAGS) and Linux-specific env vars from `nix/dev.nix`.
+    unset RUSTFLAGS BINDGEN_EXTRA_CLANG_ARGS PKG_CONFIG_PATH
+
+    # mozjs_sys emits `cargo:rustc-link-lib=Dbghelp`, whereas xwin only creates
+    # `DbgHelp.Lib` and `dbghelp.lib` on case-sensitive Linux filesystems.
+    mkdir -p "$XWIN_CACHE_DIR/lib"
+    ln -sfn "$XWIN_CACHE_DIR/xwin/sdk/lib/um/x86_64/dbghelp.lib" "$XWIN_CACHE_DIR/lib/Dbghelp.lib"
+    export LIB="$XWIN_CACHE_DIR/lib;$LIB"
+
+    # Strip `-C linker-flavor=lld-link`: `mozjs_*_glue` runs `cbindgen` -> `cargo metadata`
+    # on the host, where Cargo leaks target rustflags via `CARGO_ENCODED_RUSTFLAGS` and the
+    # Linux host rustc rejects `lld-link`. `rustc` already infers the MSVC linker flavor
+    # from `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link`.
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS/-C linker-flavor=lld-link /} -Lnative=$XWIN_CACHE_DIR/lib"
+    export CC_x86_64_pc_windows_msvc="$XWIN_CACHE_DIR/bin/clang-cl"
+    export CXX_x86_64_pc_windows_msvc="$XWIN_CACHE_DIR/bin/clang-cl"
+
+    cargo {{args}}
+
 #[ Android ]
 
 avd := "nitium_test"

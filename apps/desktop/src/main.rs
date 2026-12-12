@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 use nitium_webview::ServoBrowser;
 
 /// Usage: `nitium [URL...]`. Each argument is opened in its own tab; without arguments
