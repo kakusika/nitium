@@ -20,17 +20,6 @@ pub struct DeviceRect {
     pub height: f32,
 }
 
-/// One step of an input-method composition, as the engine wants to hear it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompositionPhase {
-    /// A composition begins (data is ignored).
-    Start,
-    /// The text being composed changed.
-    Update,
-    /// The composition ended; the data is the final text (empty if cancelled).
-    End,
-}
-
 // -- Dialogs ------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,8 +3,9 @@
 use slint::ComponentHandle;
 
 pub use nitium_shell::{
-    BrowserApp, BrowserEvent, CompositionPhase, ControlId, DeviceRect, DialogKind, EngineFactory,
-    MenuEntry, PageDialog, PageMenu, PageSelect, SelectChoice, TabId, WebEngine,
+    BrowserApp, BrowserEvent, ControlId, DeviceRect, DialogKind, DialogOwner, EngineConfig,
+    EngineFactory, ImeAction, MenuEntry, PageDialog, PageMenu, PageSelect, SelectChoice, TabId,
+    WebEngine,
 };
 
 slint::include_modules!();

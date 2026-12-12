@@ -132,6 +132,9 @@ pub struct Settings {
     pub accent_color: Option<String>,
     /// Corner radius preset ("disabled", "small", "medium", "large").
     pub corner_radius: String,
+    /// Let Firefox DevTools connect to inspect pages; each connection still asks first.
+    /// Read when the web engine starts.
+    pub remote_debugging: bool,
 }
 
 impl Default for Settings {
@@ -144,6 +147,7 @@ impl Default for Settings {
             theme_preset: "system".to_string(),
             accent_color: None,
             corner_radius: "small".to_string(),
+            remote_debugging: false,
         }
     }
 }
@@ -247,6 +251,7 @@ mod tests {
         assert_eq!(settings.theme_preset, "system");
         assert_eq!(settings.accent_color, None);
         assert_eq!(settings.corner_radius, "small");
+        assert!(!settings.remote_debugging, "DevTools stay closed unless asked for");
         assert!(SEARCH_PRESETS.iter().all(|preset| preset.url_template.contains("%s")));
         assert!(THEME_PRESETS.iter().any(|preset| preset.id == "system"));
         assert!(THEME_PRESETS.iter().any(|preset| preset.id == "catppuccin-mocha"));
@@ -304,6 +309,7 @@ mod tests {
             theme_preset: "catppuccin-mocha".into(),
             accent_color: Some("#d12a55".into()),
             corner_radius: "large".into(),
+            remote_debugging: true,
         };
 
         settings.save_to_path(&path).expect("save");
@@ -323,6 +329,7 @@ mod tests {
             theme_preset: "".into(),
             accent_color: None,
             corner_radius: "   ".into(),
+            remote_debugging: false,
         };
         let sanitized = broken.sanitized();
         assert_eq!(sanitized.home_url, DEFAULT_HOME_URL);

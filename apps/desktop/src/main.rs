@@ -6,19 +6,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     nitium_desktop_shell::run(
         cli_args,
-        Box::new(
-            |device, queue, viewport_width, viewport_height, scale_factor, dark_mode, on_event| {
-                let engine = ServoBrowser::new(
-                    device,
-                    queue,
-                    viewport_width,
-                    viewport_height,
-                    scale_factor,
-                    dark_mode,
-                    on_event,
-                )?;
-                Ok(Box::new(engine))
-            },
-        ),
+        Box::new(|config, on_event| Ok(Box::new(ServoBrowser::new(config, on_event)?))),
     )
 }

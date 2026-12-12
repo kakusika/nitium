@@ -16,7 +16,9 @@ passes (user, 2026-10-16).
 # Zoom and input polish
 
 ## Steps
-- [ ] Ctrl + mouse wheel zoom: check whether Slint 1.18 `PointerScrollEvent` exposes `modifiers`; wire into `WebviewLogic.scroll`
+- [ ] Ctrl + mouse wheel zoom: Slint 1.19 `PointerScrollEvent` has `modifiers`, and the wheel now reaches
+      Servo as `InputEvent::Wheel` with them (`servo-0.9.md`). Zoom only when the page did not cancel the
+      event: watch `WebViewDelegate::notify_input_event_handled` for the wheel's id
 - [ ] Pinch zoom (touchpads): `WebView::adjust_pinch_zoom`; needs a Slint gesture source
 - [ ] Per-site zoom persistence: store `host -> zoom` in `nitium-core` (new store next to bookmarks), apply on navigation
 - [ ] IME after switching back to a tab: Servo does not re-send `show_embedder_control(InputMethod)`; either

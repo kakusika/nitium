@@ -11,5 +11,5 @@ path = "src/main.rs"
 
 [dependencies]
 nitium-desktop-shell = { workspace = true }
-nitium-webview = { workspace = true }
+nitium-webview = { workspace = true, features = ["media-gstreamer"] }
 servo-allocator = { workspace = true }

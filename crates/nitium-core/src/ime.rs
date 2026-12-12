@@ -2,8 +2,8 @@
 //!
 //! The UI toolkit reports two things: the *preedit* (text still being converted, e.g.
 //! `かんじ`) whenever it changes, and the *commit* (final text, e.g. `漢字`). The web
-//! engine wants a `Start` / `Update` / `End` sequence. [`ImeState`] turns the former
-//! into the latter.
+//! engine wants a `Start` / `Update` / `End` composition, or a plain insertion for text
+//! committed outside one. [`ImeState`] turns the former into the latter.
 //!
 //! Toolkits do not agree on the order of "preedit cleared" and "text committed", so a
 //! cleared preedit only *schedules* the end of the composition: the caller calls
@@ -16,6 +16,9 @@ pub enum ImeAction {
     Update(String),
     /// Ends the composition with the final text; empty means "cancelled".
     End(String),
+    /// Text committed without a composition (direct input): inserted as is, with no
+    /// composition events.
+    Insert(String),
 }
 
 #[derive(Debug, Default)]
@@ -52,14 +55,14 @@ impl ImeState {
         if text.is_empty() {
             return Vec::new();
         }
-        let mut actions = Vec::new();
-        if !self.composing {
-            actions.push(ImeAction::Start);
-        }
-        actions.push(ImeAction::End(text.to_string()));
+        let action = if self.composing {
+            ImeAction::End(text.to_string())
+        } else {
+            ImeAction::Insert(text.to_string())
+        };
         self.composing = false;
         self.preedit_cleared = false;
-        actions
+        vec![action]
     }
 
     /// Call shortly after a cleared preedit: cancels the composition if nothing was
@@ -74,13 +77,11 @@ impl ImeState {
         }
     }
 
-    /// The input method went away (focus left the field). Returns true if a
-    /// composition was in progress and the engine must be told it was dismissed.
-    pub fn reset(&mut self) -> bool {
-        let was_composing = self.composing;
+    /// Focus left the field. The engine moved the focus itself and settles the
+    /// interrupted composition, so only the bookkeeping is dropped here.
+    pub fn reset(&mut self) {
         self.composing = false;
         self.preedit_cleared = false;
-        was_composing
     }
 }
 
@@ -143,19 +144,32 @@ mod tests {
     }
 
     #[test]
-    fn direct_commit_without_preedit() {
+    fn direct_commit_without_preedit_is_an_insertion() {
         let mut ime = ImeState::default();
-        assert_eq!(ime.commit("あ"), [Start, End(s("あ"))]);
+        assert_eq!(ime.commit("あ"), [Insert(s("あ"))]);
         assert!(ime.commit("").is_empty());
+        assert!(!ime.is_composing());
     }
 
     #[test]
-    fn reset_reports_interrupted_composition() {
+    fn commit_after_a_settled_cancel_is_an_insertion() {
         let mut ime = ImeState::default();
-        assert!(!ime.reset());
+        ime.preedit("かん");
+        ime.preedit("");
+        assert_eq!(ime.settle(), [End(String::new())]);
+        assert_eq!(ime.commit("漢"), [Insert(s("漢"))]);
+    }
+
+    #[test]
+    fn reset_drops_an_interrupted_composition() {
+        let mut ime = ImeState::default();
         ime.preedit("か");
-        assert!(ime.reset());
+        ime.reset();
         assert!(!ime.is_composing());
-        assert!(!ime.reset());
+        assert_eq!(
+            ime.preedit("さ"),
+            [Start, Update(s("さ"))],
+            "a fresh composition"
+        );
     }
 }

@@ -16,5 +16,5 @@ pub(crate) mod gl_bindings {
 pub use controls::{
     ControlId, DialogKind, MenuEntry, PageDialog, PageMenu, PageSelect, SelectChoice,
 };
-pub use event::{BrowserEvent, CompositionPhase, DeviceRect, TabId};
+pub use event::{BrowserEvent, DeviceRect, ImeAction, TabId};
 pub use webview::ServoBrowser;

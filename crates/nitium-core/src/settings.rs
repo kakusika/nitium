@@ -51,6 +51,7 @@ mod tests {
             theme_preset: "catppuccin-mocha".into(),
             accent_color: Some("#d12a55".into()),
             corner_radius: "large".into(),
+            remote_debugging: true,
         };
         settings.save(&profile).expect("save");
         assert_eq!(Settings::load(&profile), settings);
@@ -77,6 +78,7 @@ mod tests {
             theme_preset: "   ".into(),
             accent_color: None,
             corner_radius: "".into(),
+            remote_debugging: false,
         }
         .sanitized();
         assert_eq!(settings, Settings::default());

@@ -177,6 +177,12 @@ impl SurfmanRenderingContext {
         Some(self.device.borrow().connection())
     }
 
+    /// The adapter the device was created on. WebGL creates its own devices on it, so
+    /// they can share surfaces with this one.
+    pub fn adapter(&self) -> Option<Adapter> {
+        Some(self.device.borrow().adapter())
+    }
+
     /// Reads pixel data from the framebuffer into an RGBA image.
     /// Flips the image vertically since OpenGL's origin is bottom-left.
     fn read_framebuffer_to_image(

@@ -38,8 +38,22 @@ origiri-theme = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-viewport = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 
 #= Servo & Webview
-servo = "0.7"
-servo-allocator = { version = "0.7", features = ["use-jemalloc"] }
+# `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,
+# which `nitium-webview` installs. `media-gstreamer` is enabled by `nitium-webview`'s
+# feature of the same name, for the desktop app only.
+servo = { version = "0.9", default-features = false, features = [
+  "brotli-compression-stream",
+  "bundled",
+  "clipboard",
+  "devtools",
+  "geolocation",
+  "harfrust",
+  "js_jit",
+  "multiprocess",
+  "subtlecrypto",
+  "webgl",
+] }
+servo-allocator = { version = "0.9", features = ["use-jemalloc"] }
 surfman = "0.14"
 glow = "0.17"
 gl = "0.14"
@@ -71,7 +85,7 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 jni = "0.21"
 log = "0.4"
-rustls = { version = "0.23", features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 smol = "2"
@@ -94,7 +108,7 @@ opt-level = 3
 # This patch makes `renderer-skia` optional and adds `renderer-femtovg` with `egl.rs`.
 i-slint-backend-android-activity = { path = "patches/i-slint-backend-android-activity" }
 # Slint 1.19's `i-slint-core` uses `parley 0.12.0` (`parley_engine` / `parley_data`),
-# which specify `icu_* = "2.3.0"`, conflicting with Servo 0.7's `mozjs_sys`
+# which specify `icu_* = "2.3.0"`, conflicting with Servo 0.9's `mozjs_sys`
 # (`icu_capi = "=2.1.2"` -> `icu_* ~2.1.1`). Relaxing `icu_*` to `"2.1"` allows Cargo
 # to unify `icu_*` on 2.1.x across Slint and Servo cleanly.
 parley_engine = { path = "patches/parley_engine" }

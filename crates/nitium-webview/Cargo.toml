@@ -25,6 +25,11 @@ url = { workspace = true }
 slint = { workspace = true }
 origiri-viewport = { workspace = true }
 
+[features]
+# Audio and video playback through the system GStreamer. Servo does not support it on
+# Android, so only the desktop app enables it.
+media-gstreamer = ["servo/media-gstreamer"]
+
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 ash = { workspace = true }
 

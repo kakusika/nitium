@@ -12,7 +12,7 @@ use winit::dpi::PhysicalSize;
 use servo::{DeviceIntRect, RenderingContext};
 
 use surfman::{
-    Connection, Device, Surface, SurfaceTexture, SurfaceType,
+    Adapter, Connection, Device, Surface, SurfaceTexture, SurfaceType,
     chains::{PreserveBuffer, SwapChain},
 };
 
@@ -255,5 +255,9 @@ impl RenderingContext for GPURenderingContext {
 
     fn connection(&self) -> Option<Connection> {
         self.surfman_rendering_info.connection()
+    }
+
+    fn adapter(&self) -> Option<Adapter> {
+        self.surfman_rendering_info.adapter()
     }
 }

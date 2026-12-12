@@ -9,20 +9,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let cli_args = Vec::new();
     if let Err(e) = nitium_android_shell::run(
         cli_args,
-        Box::new(
-            |device, queue, viewport_width, viewport_height, scale_factor, dark_mode, on_event| {
-                let engine = nitium_webview::ServoBrowser::new(
-                    device,
-                    queue,
-                    viewport_width,
-                    viewport_height,
-                    scale_factor,
-                    dark_mode,
-                    on_event,
-                )?;
-                Ok(Box::new(engine))
-            },
-        ),
+        Box::new(|config, on_event| {
+            Ok(Box::new(nitium_webview::ServoBrowser::new(config, on_event)?))
+        }),
     ) {
         eprintln!("nitium-android: error running app: {e}");
     }

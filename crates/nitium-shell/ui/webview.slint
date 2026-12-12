@@ -10,7 +10,7 @@ export global WebviewLogic {
     callback key_event(event: KeyEvent, is_pressed: bool);
     callback resize(width: physical-length, height: physical-length);
     callback pointer(event: PointerEvent, x: physical-length, y: physical-length);
-    callback scroll(initial_x: physical-length, initial_y: physical-length, delta_x: length, delta_y: length);
+    callback wheel(event: PointerScrollEvent, x: physical-length, y: physical-length);
 
     /// The text being converted by the input method changed (empty when it ended).
     callback ime-preedit(text: string);
@@ -157,7 +157,7 @@ export component Webview inherits Rectangle {
             pointer-event(event) => WebviewLogic.pointer(event, self.mouse-x, self.mouse-y);
 
             scroll-event(event) => {
-                WebviewLogic.scroll(self.mouse-x, self.mouse-y, event.delta-x, event.delta-y);
+                WebviewLogic.wheel(event, self.mouse-x, self.mouse-y);
                 return accept;
             }
         }
@@ -207,7 +207,7 @@ export component Webview inherits Rectangle {
                 WebviewLogic.pointer(event, WebviewLogic.ime-x + self.mouse-x, WebviewLogic.ime-y + self.mouse-y);
             }
             scroll-event(event) => {
-                WebviewLogic.scroll(WebviewLogic.ime-x + self.mouse-x, WebviewLogic.ime-y + self.mouse-y, event.delta-x, event.delta-y);
+                WebviewLogic.wheel(event, WebviewLogic.ime-x + self.mouse-x, WebviewLogic.ime-y + self.mouse-y);
                 return accept;
             }
         }

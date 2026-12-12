@@ -1,13 +1,9 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: MIT
 
-use slint::{
-    SharedString,
-    language::{KeyEvent, KeyboardModifiers},
-    platform::Key as SlintKey,
-};
+use slint::{SharedString, language::KeyEvent, platform::Key as SlintKey};
 
-use servo::{Code, InputEvent, Key, KeyState, KeyboardEvent, Location, Modifiers, NamedKey};
+use servo::{Code, InputEvent, Key, KeyState, KeyboardEvent, Location, NamedKey};
 
 pub fn convert_slint_key_event_to_servo_input_event(
     key_event: &KeyEvent,
@@ -21,7 +17,7 @@ pub fn convert_slint_key_event_to_servo_input_event(
     let key = key_from_text(&key_event.text);
     let code = Code::Unidentified; // Slint doesn't provide physical key code
     let location = Location::Standard; // Slint doesn't provide key location
-    let modifiers = get_modifiers(&key_event.modifiers);
+    let modifiers = super::servo_modifiers(&key_event.modifiers);
     let keyboard_event =
         KeyboardEvent::new_without_event(state, key, code, location, modifiers, false, false);
     InputEvent::Keyboard(keyboard_event)
@@ -89,21 +85,4 @@ fn key_from_text(text: &str) -> Key {
     }
 
     Key::Named(NamedKey::Unidentified)
-}
-
-fn get_modifiers(modifiers: &KeyboardModifiers) -> Modifiers {
-    let mut mods = Modifiers::empty();
-    if modifiers.control {
-        mods.insert(Modifiers::CONTROL);
-    }
-    if modifiers.shift {
-        mods.insert(Modifiers::SHIFT);
-    }
-    if modifiers.alt {
-        mods.insert(Modifiers::ALT);
-    }
-    if modifiers.meta {
-        mods.insert(Modifiers::META);
-    }
-    mods
 }

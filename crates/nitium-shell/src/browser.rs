@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use nitium_core::bookmarks::Bookmarks;
 use nitium_core::controls::{
-    CompositionPhase, ControlId, DeviceRect, DialogKind, PageDialog, PageMenu, PageSelect, TabId,
+    ControlId, DeviceRect, DialogKind, PageDialog, PageMenu, PageSelect, TabId,
 };
 use nitium_core::find::{self, FindCommand};
 use nitium_core::history::History;
@@ -24,8 +24,8 @@ use slint::platform::Key;
 use slint::{Global, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
-    BookmarkItem, BrowserEvent, BrowserLogic, EngineFactory, HistoryItem, MenuRow,
-    SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic,
+    BookmarkItem, BrowserEvent, BrowserLogic, DialogOwner, EngineConfig, EngineFactory,
+    HistoryItem, MenuRow, SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic,
 };
 
 const MAX_SUGGESTIONS: usize = 8;
@@ -106,8 +106,8 @@ pub struct BrowserApp {
     history_dirty: Cell<bool>,
     autosave: slint::Timer,
     ime: RefCell<ImeState>,
-    /// Questions from pages waiting for the user, oldest first.
-    dialogs: RefCell<Vec<(TabId, PageDialog)>>,
+    /// Questions waiting for the user, oldest first.
+    dialogs: RefCell<Vec<(DialogOwner, PageDialog)>>,
     popup: RefCell<Option<Popup>>,
     menu_rows: Rc<VecModel<MenuRow>>,
     /// Where the pointer last was over the page, in physical pixels (a right click opens
@@ -415,8 +415,8 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            webview.on_scroll(move |x, y, dx, dy| {
-                this.with_engine(|engine| engine.scroll(x, y, dx, dy));
+            webview.on_wheel(move |event, x, y| {
+                this.with_engine(|engine| engine.handle_wheel(&event, x, y));
             });
         }
         {
@@ -469,13 +469,17 @@ impl BrowserApp {
 
         eprintln!("nitium: Initializing web engine ({width}x{height} @ scale {scale})...");
         let weak = Rc::downgrade(self);
+        let config = EngineConfig {
+            device: device.clone(),
+            queue: queue.clone(),
+            viewport_width: width,
+            viewport_height: height,
+            scale_factor: scale,
+            dark_mode: self.dark_mode.get(),
+            remote_debugging: self.settings.borrow().remote_debugging,
+        };
         let engine = (self.engine_factory)(
-            device.clone(),
-            queue.clone(),
-            width,
-            height,
-            scale,
-            self.dark_mode.get(),
+            config,
             Box::new(move |event| {
                 if let Some(this) = weak.upgrade() {
                     this.handle_event(event);
@@ -600,7 +604,7 @@ impl BrowserApp {
                     }
                 }
             }
-            BrowserEvent::Dialog { tab, dialog } => self.queue_dialog(tab, dialog),
+            BrowserEvent::Dialog { owner, dialog } => self.queue_dialog(owner, dialog),
             BrowserEvent::ContextMenu { tab, menu } => self.open_menu(tab, menu),
             BrowserEvent::SelectPopup { tab, select } => self.open_select(tab, select),
             BrowserEvent::ControlHidden { id, .. } => self.control_hidden(id),
@@ -740,7 +744,7 @@ impl BrowserApp {
         let outcome = self.tab_list.borrow_mut().close(tab);
 
         // Questions from a closed page can no longer be answered; dropping them dismisses them.
-        self.dialogs.borrow_mut().retain(|(owner, _)| *owner != tab);
+        self.dialogs.borrow_mut().retain(|(owner, _)| *owner != DialogOwner::Tab(tab));
         if is_loaded {
             self.with_engine(|engine| engine.close_tab(tab));
         }
@@ -962,9 +966,7 @@ impl BrowserApp {
                 }
                 None => {
                     webview.set_ime_active(false);
-                    if self.ime.borrow_mut().reset() {
-                        self.with_engine(|engine| engine.ime_dismiss());
-                    }
+                    self.ime.borrow_mut().reset();
                 }
             }
         }
@@ -996,14 +998,8 @@ impl BrowserApp {
             return;
         }
         self.with_engine(|engine| {
-            for action in actions {
-                match action {
-                    ImeAction::Start => engine.ime_composition(CompositionPhase::Start, ""),
-                    ImeAction::Update(text) => {
-                        engine.ime_composition(CompositionPhase::Update, &text)
-                    }
-                    ImeAction::End(text) => engine.ime_composition(CompositionPhase::End, &text),
-                }
+            for action in &actions {
+                engine.ime(action);
             }
         });
     }
@@ -1130,15 +1126,16 @@ impl BrowserApp {
         self.tab_list.borrow().active_id()
     }
 
-    fn queue_dialog(&self, tab: TabId, dialog: PageDialog) {
-        self.dialogs.borrow_mut().push((tab, dialog));
+    fn queue_dialog(&self, owner: DialogOwner, dialog: PageDialog) {
+        self.dialogs.borrow_mut().push((owner, dialog));
         let showing = self.browser().map_or(false, |b| b.get_dialog_visible());
         if !showing {
             self.refresh_dialog();
         }
     }
 
-    /// Shows the oldest question asked by the active tab, or hides the dialog if there is none.
+    /// Shows the oldest question asked by the browser or the active tab, or hides the
+    /// dialog if there is none.
     fn refresh_dialog(&self) {
         let Some(browser) = self.browser() else {
             return;
@@ -1149,7 +1146,7 @@ impl BrowserApp {
             .dialogs
             .borrow()
             .iter()
-            .find(|(tab, _)| Some(*tab) == active)
+            .find(|(owner, _)| owner.is_shown_with(active))
             .map(|(_, dialog)| {
                 let (kind, title) = match dialog.kind() {
                     DialogKind::Alert => (0, format!("{} says", dialog.origin())),
@@ -1192,7 +1189,7 @@ impl BrowserApp {
         let active = self.active_tab_id();
         let dialog = {
             let mut dialogs = self.dialogs.borrow_mut();
-            let position = dialogs.iter().position(|(tab, _)| Some(*tab) == active);
+            let position = dialogs.iter().position(|(owner, _)| owner.is_shown_with(active));
             position.map(|position| dialogs.remove(position).1)
         };
         let Some(dialog) = dialog else {

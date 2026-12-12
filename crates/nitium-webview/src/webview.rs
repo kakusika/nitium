@@ -5,22 +5,23 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use euclid::Scale;
-use slint::language::{KeyEvent, PointerEvent};
+use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 use smol::channel;
 use winit::dpi::PhysicalSize;
 
 use servo::{
-    CompositionEvent, CompositionState, DevicePoint, DeviceVector2D, ImeEvent, InputEvent, JSValue,
-    Scroll, ServoBuilder, Theme, WebViewBuilder,
+    CompositionEvent, CompositionState, DevicePoint, ImeEvent, InputEvent, JSValue, Preferences,
+    ServoBuilder, Theme, WebViewBuilder,
 };
 
 use crate::{
     adapter::SlintServoAdapter,
-    delegate::ServoDelegate,
-    event::{BrowserEvent, CompositionPhase, TabId},
+    delegate::{EngineDelegate, TabDelegate},
+    event::{BrowserEvent, EngineConfig, ImeAction, TabId},
     events_utils::{
         convert_slint_key_event_to_servo_input_event,
-        convert_slint_pointer_event_to_servo_input_event, parse_servo_url,
+        convert_slint_pointer_event_to_servo_input_event,
+        convert_slint_scroll_event_to_servo_input_event, parse_servo_url,
     },
     rendering_context::try_create_gpu_context,
     waker::Waker,
@@ -32,7 +33,7 @@ use crate::{
 /// *active* (visible and receiving input); input and navigation methods act on it.
 pub struct ServoBrowser {
     adapter: Rc<SlintServoAdapter>,
-    delegate: Rc<ServoDelegate>,
+    delegate: Rc<TabDelegate>,
     scale_factor: Cell<f32>,
     dark_mode: Cell<bool>,
 }
@@ -40,14 +41,18 @@ pub struct ServoBrowser {
 impl ServoBrowser {
     /// Creates and initializes the browser engine. No tab is open yet; call [`Self::open_tab`].
     pub fn new(
-        device: slint::wgpu_30::wgpu::Device,
-        queue: slint::wgpu_30::wgpu::Queue,
-        viewport_width: f32,
-        viewport_height: f32,
-        scale_factor: f32,
-        dark_mode: bool,
+        config: EngineConfig,
         on_event: impl Fn(BrowserEvent) + 'static,
     ) -> Result<Self, String> {
+        let EngineConfig {
+            device,
+            queue,
+            viewport_width,
+            viewport_height,
+            scale_factor,
+            dark_mode,
+            remote_debugging,
+        } = config;
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let (waker_sender, waker_receiver) = channel::unbounded::<()>();
@@ -68,17 +73,25 @@ impl ServoBrowser {
             try_create_gpu_context(adapter.wgpu_device(), adapter.wgpu_queue(), physical_size)
                 .ok_or_else(|| "Failed to create GPU context".to_string())?;
 
+        let preferences = Preferences {
+            devtools_server_enabled: remote_debugging,
+            // Pages still need the user's permission for each request.
+            dom_geolocation_enabled: true,
+            ..Preferences::default()
+        };
         let waker = Waker::new(adapter.waker_sender());
         let servo = ServoBuilder::default()
+            .preferences(preferences)
             .event_loop_waker(Box::new(waker))
             .build();
+        servo.set_delegate(Rc::new(EngineDelegate::new(adapter.clone())));
 
         adapter.set_inner(servo, Rc::new(rendering_adapter));
 
         Self::spin_servo_event_loop(adapter.clone());
 
         Ok(Self {
-            delegate: Rc::new(ServoDelegate::new(adapter.clone())),
+            delegate: Rc::new(TabDelegate::new(adapter.clone())),
             adapter,
             scale_factor: Cell::new(scale_factor),
             dark_mode: Cell::new(dark_mode),
@@ -198,14 +211,19 @@ impl ServoBrowser {
 
     // -- Input (active tab) -------------------------------------------------
 
-    pub fn scroll(&self, initial_x: f32, initial_y: f32, delta_x: f32, delta_y: f32) {
+    /// Sends a wheel event at `(x, y)` (physical pixels). The page receives it as a DOM
+    /// `wheel` event, and the engine scrolls unless the page cancels it.
+    pub fn handle_wheel(&self, event: &PointerScrollEvent, x: f32, y: f32) {
         let Some(webview) = self.adapter.active_webview() else {
             return;
         };
-        let point = DevicePoint::new(initial_x, initial_y);
-        let moved_by = DeviceVector2D::new(delta_x, delta_y);
-        let servo_delta = -moved_by;
-        webview.notify_scroll_event(Scroll::Delta(servo_delta.into()), point.into());
+        let point = DevicePoint::new(x, y);
+        let input_event = convert_slint_scroll_event_to_servo_input_event(
+            event,
+            point.into(),
+            self.scale_factor.get(),
+        );
+        webview.notify_input_event(input_event);
     }
 
     pub fn handle_pointer(&self, event: &PointerEvent, x: f32, y: f32) {
@@ -227,28 +245,24 @@ impl ServoBrowser {
 
     // -- Input method (active tab) ---------------------------------------------
 
-    /// Reports a step of an input-method composition to the page's focused text field.
-    pub fn ime_composition(&self, phase: CompositionPhase, data: &str) {
+    /// Delivers an input-method step to the page's focused text field.
+    pub fn ime(&self, action: &ImeAction) {
         let Some(webview) = self.adapter.active_webview() else {
             return;
         };
-        let state = match phase {
-            CompositionPhase::Start => CompositionState::Start,
-            CompositionPhase::Update => CompositionState::Update,
-            CompositionPhase::End => CompositionState::End,
+        let composition = |state, data: &str| {
+            ImeEvent::Composition(CompositionEvent {
+                state,
+                data: data.to_string(),
+            })
         };
-        let event = CompositionEvent {
-            state,
-            data: data.to_string(),
+        let event = match action {
+            ImeAction::Start => composition(CompositionState::Start, ""),
+            ImeAction::Update(text) => composition(CompositionState::Update, text),
+            ImeAction::End(text) => composition(CompositionState::End, text),
+            ImeAction::Insert(text) => ImeEvent::Commit(text.clone()),
         };
-        webview.notify_input_event(InputEvent::Ime(ImeEvent::Composition(event)));
-    }
-
-    /// The input method went away mid-composition; the page should abandon it.
-    pub fn ime_dismiss(&self) {
-        if let Some(webview) = self.adapter.active_webview() {
-            webview.notify_input_event(InputEvent::Ime(ImeEvent::Dismissed));
-        }
+        webview.notify_input_event(InputEvent::Ime(event));
     }
 
     // -- Zoom and scripting (active tab) -----------------------------------------
@@ -354,8 +368,8 @@ impl nitium_shell::WebEngine for ServoBrowser {
         Self::resize(self, physical_width, physical_height, scale_factor)
     }
 
-    fn scroll(&self, initial_x: f32, initial_y: f32, delta_x: f32, delta_y: f32) {
-        Self::scroll(self, initial_x, initial_y, delta_x, delta_y)
+    fn handle_wheel(&self, event: &PointerScrollEvent, x: f32, y: f32) {
+        Self::handle_wheel(self, event, x, y)
     }
 
     fn handle_pointer(&self, event: &PointerEvent, x: f32, y: f32) {
@@ -366,12 +380,8 @@ impl nitium_shell::WebEngine for ServoBrowser {
         Self::handle_key_event(self, event, is_pressed)
     }
 
-    fn ime_composition(&self, phase: CompositionPhase, data: &str) {
-        Self::ime_composition(self, phase, data)
-    }
-
-    fn ime_dismiss(&self) {
-        Self::ime_dismiss(self)
+    fn ime(&self, action: &ImeAction) {
+        Self::ime(self, action)
     }
 
     fn set_zoom(&self, zoom: f32) {

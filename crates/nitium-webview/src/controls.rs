@@ -1,9 +1,9 @@
 //! Servo-backed responder implementations for `nitium_core::controls`.
 
 use servo::{
-    AuthenticationRequest, ContextMenu, ContextMenuAction, ContextMenuItem, DeviceIntRect,
-    PermissionFeature, PermissionRequest, SelectElement, SelectElementOptionOrOptgroup,
-    SimpleDialog,
+    AllowOrDenyRequest, AuthenticationRequest, ContextMenu, ContextMenuAction, ContextMenuItem,
+    DeviceIntRect, PermissionFeature, PermissionRequest, SelectElement,
+    SelectElementOptionOrOptgroup, SimpleDialog,
 };
 
 pub use nitium_core::controls::{
@@ -26,6 +26,7 @@ enum ServoDialogResponder {
     Simple(SimpleDialog),
     Permission(PermissionRequest),
     Authentication(AuthenticationRequest),
+    DevtoolsConnection(AllowOrDenyRequest),
 }
 
 impl DialogResponder for ServoDialogResponder {
@@ -41,6 +42,7 @@ impl DialogResponder for ServoDialogResponder {
             Self::Authentication(request) => {
                 request.authenticate(text.to_string(), password.to_string())
             }
+            Self::DevtoolsConnection(request) => request.allow(),
         }
     }
 
@@ -53,6 +55,7 @@ impl DialogResponder for ServoDialogResponder {
             Self::Permission(request) => request.deny(),
             // Dropping an authentication request means "no credentials".
             Self::Authentication(request) => drop(request),
+            Self::DevtoolsConnection(request) => request.deny(),
         }
     }
 }
@@ -90,6 +93,19 @@ pub(crate) fn page_dialog_from_permission(request: PermissionRequest, origin: St
         String::new(),
         None,
         Box::new(ServoDialogResponder::Permission(request)),
+    )
+}
+
+/// A DevTools client (Firefox's `about:debugging`) asks to attach to the browser.
+pub(crate) fn page_dialog_from_devtools_connection(request: AllowOrDenyRequest) -> PageDialog {
+    PageDialog::new(
+        DialogKind::Permission,
+        "DevTools".to_string(),
+        "A DevTools client wants to connect. It could inspect and change every open page."
+            .to_string(),
+        String::new(),
+        None,
+        Box::new(ServoDialogResponder::DevtoolsConnection(request)),
     )
 }
 

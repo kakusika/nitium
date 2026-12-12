@@ -7,12 +7,13 @@
 pub mod browser;
 pub mod theme;
 
-use slint::language::{KeyEvent, PointerEvent};
+use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 
 pub use nitium_core::controls::{
-    CompositionPhase, ControlId, DeviceRect, DialogKind, MenuEntry, PageDialog, PageMenu,
-    PageSelect, SelectChoice, TabId,
+    ControlId, DeviceRect, DialogKind, MenuEntry, PageDialog, PageMenu, PageSelect, SelectChoice,
+    TabId,
 };
+pub use nitium_core::ime::ImeAction;
 
 slint::include_modules!();
 
@@ -42,9 +43,13 @@ pub enum BrowserEvent {
         tab: TabId,
         field: Option<DeviceRect>,
     },
-    /// The page asks the user a question and waits for the answer (script dialog,
-    /// permission prompt, HTTP authentication). Answer it, or drop it to dismiss.
-    Dialog { tab: TabId, dialog: PageDialog },
+    /// A page or the engine asks the user a question and waits for the answer (script
+    /// dialog, permission prompt, HTTP authentication, DevTools connection). Answer it, or
+    /// drop it to dismiss.
+    Dialog {
+        owner: DialogOwner,
+        dialog: PageDialog,
+    },
     /// The user right-clicked page content. Pick an entry, or drop the menu to dismiss.
     ContextMenu { tab: TabId, menu: PageMenu },
     /// A `<select>` was opened. Submit the choice, or drop it to leave the selection alone.
@@ -54,6 +59,25 @@ pub enum BrowserEvent {
     /// The page wants a different mouse cursor. `cursor` is a CSS cursor name that maps
     /// onto Slint's `MouseCursor` (`"default"`, `"pointer"`, `"text"`, `"ew-resize"`, …).
     Cursor { tab: TabId, cursor: &'static str },
+}
+
+/// Who asked a [`BrowserEvent::Dialog`] question, which decides when it is on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogOwner {
+    /// A page: shown while its tab is active, dropped (dismissed) when the tab closes.
+    Tab(TabId),
+    /// The browser itself (e.g. a DevTools client wants to connect): shown over any tab.
+    Browser,
+}
+
+impl DialogOwner {
+    /// Whether the question is shown while `active` is the active tab.
+    pub fn is_shown_with(self, active: Option<TabId>) -> bool {
+        match self {
+            Self::Tab(tab) => Some(tab) == active,
+            Self::Browser => true,
+        }
+    }
 }
 
 /// Abstract browser engine driven by [`browser::BrowserApp`].
@@ -67,11 +91,13 @@ pub trait WebEngine {
     fn reload(&self);
     fn set_theme(&self, dark_mode: bool);
     fn resize(&self, physical_width: f32, physical_height: f32, scale_factor: f32);
-    fn scroll(&self, initial_x: f32, initial_y: f32, delta_x: f32, delta_y: f32);
+    /// A mouse wheel or touchpad scroll over the page at `(x, y)` (physical pixels). The page
+    /// sees it as a DOM `wheel` event and scrolls unless it cancels it.
+    fn handle_wheel(&self, event: &PointerScrollEvent, x: f32, y: f32);
     fn handle_pointer(&self, event: &PointerEvent, x: f32, y: f32);
     fn handle_key_event(&self, event: &KeyEvent, is_pressed: bool);
-    fn ime_composition(&self, phase: CompositionPhase, data: &str);
-    fn ime_dismiss(&self);
+    /// Delivers an input-method step to the focused text field of the active tab.
+    fn ime(&self, action: &ImeAction);
     fn set_zoom(&self, zoom: f32);
     fn zoom(&self) -> f32;
     fn evaluate_script(&self, script: &str, on_result: Box<dyn FnOnce(Option<String>)>);
@@ -79,17 +105,24 @@ pub trait WebEngine {
     fn clear_browsing_data(&self) {}
 }
 
+/// What the web engine starts with.
+pub struct EngineConfig {
+    pub device: slint::wgpu_30::wgpu::Device,
+    pub queue: slint::wgpu_30::wgpu::Queue,
+    /// Initial viewport size, in logical pixels.
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub scale_factor: f32,
+    pub dark_mode: bool,
+    /// Accept Firefox DevTools connections (each one is confirmed through a
+    /// [`DialogOwner::Browser`] dialog).
+    pub remote_debugging: bool,
+}
+
 /// Factory invoked on `RenderingSetup` once the WGPU device and queue are ready.
+/// The callback receives every [`BrowserEvent`] the engine raises.
 pub type EngineFactory = Box<
-    dyn Fn(
-        slint::wgpu_30::wgpu::Device,
-        slint::wgpu_30::wgpu::Queue,
-        f32,
-        f32,
-        f32,
-        bool,
-        Box<dyn Fn(BrowserEvent)>,
-    ) -> Result<Box<dyn WebEngine>, String>,
+    dyn Fn(EngineConfig, Box<dyn Fn(BrowserEvent)>) -> Result<Box<dyn WebEngine>, String>,
 >;
 
 pub use browser::{BrowserApp, BrowserHost};

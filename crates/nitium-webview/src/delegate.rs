@@ -4,23 +4,53 @@
 use std::rc::Rc;
 
 use servo::{
-    AuthenticationRequest, CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId,
-    LoadStatus, PermissionRequest, WebView, WebViewDelegate,
+    AllowOrDenyRequest, AuthenticationRequest, CreateNewWebViewRequest, Cursor, EmbedderControl,
+    EmbedderControlId, LoadStatus, PermissionRequest, ServoDelegate, ServoError, WebView,
+    WebViewDelegate,
 };
 
 use crate::adapter::SlintServoAdapter;
 use crate::controls::{
-    device_rect, page_dialog_from_authentication, page_dialog_from_permission,
-    page_dialog_from_simple, page_menu_from_servo, page_select_from_servo,
+    device_rect, page_dialog_from_authentication, page_dialog_from_devtools_connection,
+    page_dialog_from_permission, page_dialog_from_simple, page_menu_from_servo,
+    page_select_from_servo,
 };
-use crate::event::BrowserEvent;
+use crate::event::{BrowserEvent, DialogOwner};
 
-/// Servo delegate shared by every tab. Translates engine callbacks into [`BrowserEvent`]s.
-pub struct ServoDelegate {
+/// Delegate of the Servo instance itself: what is not about one tab.
+pub struct EngineDelegate {
     adapter: Rc<SlintServoAdapter>,
 }
 
-impl ServoDelegate {
+impl EngineDelegate {
+    pub fn new(adapter: Rc<SlintServoAdapter>) -> Self {
+        Self { adapter }
+    }
+}
+
+impl ServoDelegate for EngineDelegate {
+    fn notify_error(&self, error: ServoError) {
+        eprintln!("nitium-webview: engine error: {error:?}");
+    }
+
+    fn notify_devtools_server_started(&self, port: u16, _token: String) {
+        eprintln!("nitium-webview: DevTools server listening on port {port}");
+    }
+
+    fn request_devtools_connection(&self, request: AllowOrDenyRequest) {
+        self.adapter.emit(BrowserEvent::Dialog {
+            owner: DialogOwner::Browser,
+            dialog: page_dialog_from_devtools_connection(request),
+        });
+    }
+}
+
+/// Delegate shared by every tab. Translates page callbacks into [`BrowserEvent`]s.
+pub struct TabDelegate {
+    adapter: Rc<SlintServoAdapter>,
+}
+
+impl TabDelegate {
     pub fn new(adapter: Rc<SlintServoAdapter>) -> Self {
         Self { adapter }
     }
@@ -62,7 +92,7 @@ fn cursor_name(cursor: Cursor) -> &'static str {
     }
 }
 
-impl WebViewDelegate for ServoDelegate {
+impl WebViewDelegate for TabDelegate {
     fn notify_new_frame_ready(&self, webview: WebView) {
         // Hidden tabs share the rendering context; painting them would clobber the
         // frame that belongs to the active tab.
@@ -152,7 +182,10 @@ impl WebViewDelegate for ServoDelegate {
             EmbedderControl::SimpleDialog(dialog) => {
                 let id = self.adapter.register_control(servo_id);
                 let dialog = page_dialog_from_simple(id, dialog, origin_of(&webview));
-                self.adapter.emit(BrowserEvent::Dialog { tab, dialog });
+                self.adapter.emit(BrowserEvent::Dialog {
+                    owner: DialogOwner::Tab(tab),
+                    dialog,
+                });
             }
             EmbedderControl::ContextMenu(menu) => {
                 let id = self.adapter.register_control(servo_id);
@@ -193,7 +226,10 @@ impl WebViewDelegate for ServoDelegate {
             return;
         };
         let dialog = page_dialog_from_permission(request, origin_of(&webview));
-        self.adapter.emit(BrowserEvent::Dialog { tab, dialog });
+        self.adapter.emit(BrowserEvent::Dialog {
+            owner: DialogOwner::Tab(tab),
+            dialog,
+        });
     }
 
     fn request_authentication(&self, webview: WebView, request: AuthenticationRequest) {
@@ -201,7 +237,10 @@ impl WebViewDelegate for ServoDelegate {
             return;
         };
         let dialog = page_dialog_from_authentication(request);
-        self.adapter.emit(BrowserEvent::Dialog { tab, dialog });
+        self.adapter.emit(BrowserEvent::Dialog {
+            owner: DialogOwner::Tab(tab),
+            dialog,
+        });
     }
 }
 

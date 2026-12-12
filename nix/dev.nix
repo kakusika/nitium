@@ -29,6 +29,21 @@ let
     systemImageTypes = [ "google_apis" ];
   };
   androidHome = "${androidSdk.androidsdk}/libexec/android-sdk";
+  # Servo's `media-gstreamer` backend: the libraries it links and the plugins it loads
+  # at runtime (Servo's own plugin list: core, base, good, bad, libav, nice).
+  gstreamerLibraries = with pkgs.gst_all_1; [
+    gstreamer
+    gst-plugins-base
+    gst-plugins-bad
+  ];
+  gstreamerPlugins = with pkgs.gst_all_1; [
+    gstreamer
+    gst-plugins-base
+    gst-plugins-good
+    gst-plugins-bad
+    gst-libav
+    pkgs.libnice
+  ];
 in
 mkShell {
   hardeningDisable = [ "fortify" ];
@@ -70,7 +85,10 @@ mkShell {
     vulkan-loader
     vulkan-validation-layers
     vulkan-tools
-  ];
+    #== Media
+    glib
+  ]
+  ++ gstreamerPlugins;
 
   ANDROID_HOME = androidHome;
   ANDROID_NDK_ROOT = "${androidHome}/ndk-bundle";
@@ -82,12 +100,18 @@ mkShell {
     + "-isystem ${pkgs.stdenv.cc.cc}/include/c++/${pkgs.stdenv.cc.cc.version}/${pkgs.stdenv.hostPlatform.config} "
     + "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
 
-  PKG_CONFIG_PATH = lib.makeSearchPathOutput "dev" "lib/pkgconfig" [
-    pkgs.fontconfig
-    pkgs.freetype
-    pkgs.wayland
-    pkgs.libxkbcommon
-  ];
+  PKG_CONFIG_PATH = lib.makeSearchPathOutput "dev" "lib/pkgconfig" (
+    [
+      pkgs.fontconfig
+      pkgs.freetype
+      pkgs.wayland
+      pkgs.libxkbcommon
+      pkgs.glib
+    ]
+    ++ gstreamerLibraries
+  );
+
+  GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" gstreamerPlugins;
 
   LD_LIBRARY_PATH =
     lib.makeLibraryPath [
