@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use origiri_windows::backdrop::{self, Backdrop};
 use slint::ComponentHandle;
@@ -24,6 +25,8 @@ static TRANSPARENT_WINDOWS: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// Active browser controller while the desktop event loop runs, used by the OS theme watcher.
     static ACTIVE_BROWSER: RefCell<Option<Weak<BrowserApp>>> = const { RefCell::new(None) };
+    /// Live OS theme watcher guard while the desktop event loop runs.
+    static THEME_WATCH: RefCell<Option<origiri_theme::os::Watch>> = const { RefCell::new(None) };
 }
 
 /// Reports whether the main window shows a transparent system backdrop (Mica).
@@ -70,6 +73,8 @@ pub fn run(
     cli_args: Vec<String>,
     engine_factory: EngineFactory,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    nitium_shell::browser::trace_startup("desktop_shell::run start");
+
     if let Err(err) = slint::BackendSelector::new()
         .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::Automatic(Default::default()))
         .with_winit_window_attributes_hook(window_attributes)
@@ -77,8 +82,10 @@ pub fn run(
     {
         eprintln!("nitium: cannot configure wgpu/winit backend: {err}");
     }
+    nitium_shell::browser::trace_startup("BackendSelector::select done");
 
     let app = AppWindow::new()?;
+    nitium_shell::browser::trace_startup("AppWindow::new done");
     let weak = app.as_weak();
     let host = nitium_shell::BrowserHost::new(
         {
@@ -111,26 +118,34 @@ pub fn run(
         cli_args,
         engine_factory,
     );
+    nitium_shell::browser::trace_startup("BrowserApp::install done");
 
     ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&browser)));
-    let theme_watch = match origiri_theme::os::watch({
+    {
         let weak = app.as_weak();
-        move |_os| {
-            let _ = weak.upgrade_in_event_loop(|_app| {
-                let browser =
-                    ACTIVE_BROWSER.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade));
-                if let Some(browser) = browser {
-                    browser.refresh_theme();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if ACTIVE_BROWSER.with(|slot| slot.borrow().is_none()) {
+                return;
+            }
+            match origiri_theme::os::watch(move |os| {
+                let _ = weak.upgrade_in_event_loop(move |_app| {
+                    nitium_shell::theme::update_os_theme(&os);
+                    let browser =
+                        ACTIVE_BROWSER.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade));
+                    if let Some(browser) = browser {
+                        browser.refresh_theme();
+                    }
+                });
+            }) {
+                Ok(watch) => {
+                    THEME_WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
                 }
-            });
-        }
-    }) {
-        Ok(watch) => Some(watch),
-        Err(err) => {
-            eprintln!("nitium: not following the system theme: {err}");
-            None
-        }
-    };
+                Err(err) => {
+                    eprintln!("nitium: not following the system theme: {err}");
+                }
+            }
+        });
+    }
 
     {
         let weak = app.as_weak();
@@ -176,7 +191,7 @@ pub fn run(
 
     let run_result = app.run();
     ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = None);
-    drop(theme_watch);
+    THEME_WATCH.with(|slot| *slot.borrow_mut() = None);
     run_result?;
     browser.save_all();
     Ok(())

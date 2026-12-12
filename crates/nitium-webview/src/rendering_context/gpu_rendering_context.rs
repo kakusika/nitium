@@ -55,7 +55,7 @@ impl GPURenderingContext {
         let adapter = connection.create_adapter()?;
 
         #[cfg(target_os = "windows")]
-        let adapter = Self::pick_synchronized_adapter(&connection, wgpu_device)?;
+        let adapter = Self::pick_synchronized_adapter(wgpu_device)?;
 
         let surfman_rendering_info = SurfmanRenderingContext::new(&connection, &adapter)?;
 
@@ -89,7 +89,6 @@ impl GPURenderingContext {
 
     #[cfg(target_os = "windows")]
     fn pick_synchronized_adapter(
-        connection: &Connection,
         wgpu_device: &wgpu::Device,
     ) -> Result<surfman::Adapter, surfman::Error> {
         // On Windows, Slint and Surfman must use the exact same physical GPU (LUID)
@@ -105,49 +104,27 @@ impl GPURenderingContext {
         };
 
         use windows::{
-            Win32::Graphics::{Direct3D11::ID3D11Device, Dxgi},
-            core::{IUnknown, Interface},
+            Win32::{Foundation, Graphics::Dxgi},
+            core::Interface,
         };
 
-        // We iterate through Surfman's adapter presets to find the one that matches WGPU's selection.
-        for create_adapter_fn in &[
-            Connection::create_hardware_adapter
-                as fn(&Connection) -> Result<surfman::Adapter, surfman::Error>,
-            Connection::create_low_power_adapter,
-            Connection::create_adapter,
-        ] {
-            if let Ok(surfman_adapter) = create_adapter_fn(connection) {
-                // To verify the match, we create a temporary device and extract its D3D11 LUID.
-                if let Ok(temp_device) = connection.create_device(&surfman_adapter) {
-                    let d3d11_device_ptr = temp_device.native_device().d3d11_device;
-                    let d3d11_device: ID3D11Device = unsafe {
-                        IUnknown::from_raw(d3d11_device_ptr as *mut _)
-                            .cast()
-                            .unwrap()
-                    };
+        // Look up the matching DXGI adapter directly by LUID instead of creating
+        // temporary D3D11/ANGLE devices just to inspect their adapter LUIDs.
+        let luid = Foundation::LUID {
+            LowPart: wgpu_luid.LowPart,
+            HighPart: wgpu_luid.HighPart,
+        };
+        let dxgi_adapter = unsafe {
+            let factory: Dxgi::IDXGIFactory4 =
+                Dxgi::CreateDXGIFactory1().map_err(|_| surfman::Error::Failed)?;
+            factory
+                .EnumAdapterByLuid::<Dxgi::IDXGIAdapter>(luid)
+                .map_err(|_| surfman::Error::NoAdapterFound)?
+        };
 
-                    let surfman_luid = unsafe {
-                        d3d11_device
-                            .cast::<Dxgi::IDXGIDevice>()
-                            .unwrap()
-                            .GetAdapter()
-                            .unwrap()
-                            .GetDesc()
-                            .unwrap()
-                            .AdapterLuid
-                    };
-
-                    // Compare the Surfman LUID with the WGPU LUID.
-                    if surfman_luid.HighPart == wgpu_luid.HighPart
-                        && surfman_luid.LowPart == wgpu_luid.LowPart
-                    {
-                        return Ok(surfman_adapter);
-                    }
-                }
-            }
-        }
-
-        Err(surfman::Error::NoAdapterFound)
+        Ok(surfman::Adapter::from_dxgi_adapter(unsafe {
+            wio::com::ComPtr::from_raw(dxgi_adapter.into_raw() as *mut _)
+        }))
     }
 
     fn print_wgpu_backend(wgpu_device: &wgpu::Device) {

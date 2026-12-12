@@ -110,6 +110,9 @@ wio = "0.2"
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.release]
+strip = "symbols"
+
 [patch.crates-io]
 # Upstream `i-slint-backend-android-activity` unconditionally depends on `i-slint-renderer-skia`.
 # This patch makes `renderer-skia` optional and adds `renderer-femtovg` with `egl.rs`.

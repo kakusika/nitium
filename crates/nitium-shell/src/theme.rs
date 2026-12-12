@@ -1,5 +1,7 @@
 //! Glue between `origiri-theme`'s resolved tokens and Slint's `Tokens` global.
 
+use std::sync::RwLock;
+
 use origiri_theme::palette::{self, PalettePreset, RgbColor};
 use origiri_theme::{
     AnimationSpeed, BorderWidth, CornerRadius, ResolvedTheme, Rgba, ThemeSettings,
@@ -17,14 +19,7 @@ pub fn color(rgba: Rgba) -> Color {
 
 /// Whether the OS exposes a full color palette that `"system"` scheme can use.
 pub fn system_scheme_available() -> bool {
-    #[cfg(feature = "os-theme")]
-    {
-        origiri_theme::os::detect().full_palette.is_some()
-    }
-    #[cfg(not(feature = "os-theme"))]
-    {
-        false
-    }
+    cached_os_theme().full_palette.is_some()
 }
 
 pub fn corner_radius_from_str(s: &str) -> CornerRadius {
@@ -125,21 +120,30 @@ pub fn resolve_variant_id(scheme: &str, variant: &str, system_dark: bool) -> &'s
     }
 }
 
+#[derive(Clone, Copy)]
 struct OsSnapshot {
     is_dark: bool,
     accent: Option<RgbColor>,
     full_palette: Option<PalettePreset>,
 }
 
-fn detect_os_theme() -> OsSnapshot {
-    #[cfg(feature = "os-theme")]
-    {
-        let os = origiri_theme::os::detect();
-        OsSnapshot {
+static OS_CACHE: RwLock<Option<OsSnapshot>> = RwLock::new(None);
+
+#[cfg(feature = "os-theme")]
+impl From<&origiri_theme::os::OsTheme> for OsSnapshot {
+    fn from(os: &origiri_theme::os::OsTheme) -> Self {
+        Self {
             is_dark: os.color_scheme == origiri_theme::os::ColorScheme::Dark,
             accent: os.accent,
             full_palette: os.full_palette,
         }
+    }
+}
+
+fn detect_os_theme() -> OsSnapshot {
+    #[cfg(feature = "os-theme")]
+    {
+        OsSnapshot::from(&origiri_theme::os::detect())
     }
     #[cfg(not(feature = "os-theme"))]
     {
@@ -149,6 +153,26 @@ fn detect_os_theme() -> OsSnapshot {
             full_palette: None,
         }
     }
+}
+
+fn cached_os_theme() -> OsSnapshot {
+    if let Some(snapshot) = *OS_CACHE.read().unwrap_or_else(|e| e.into_inner()) {
+        return snapshot;
+    }
+    let mut guard = OS_CACHE.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(snapshot) = *guard {
+        return snapshot;
+    }
+    let snapshot = detect_os_theme();
+    *guard = Some(snapshot);
+    snapshot
+}
+
+/// Updates the cached OS theme snapshot from an OS watcher notification without re-detecting.
+#[cfg(feature = "os-theme")]
+pub fn update_os_theme(os: &origiri_theme::os::OsTheme) {
+    let mut guard = OS_CACHE.write().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(OsSnapshot::from(os));
 }
 
 fn resolve_theme_with_os(
@@ -199,7 +223,7 @@ fn resolve_theme_with_os(
 /// engine). When `backdrop` is `true`, `window_background` becomes transparent so a
 /// system backdrop (e.g. Windows Mica) can show through.
 pub fn resolve_theme(settings: &Settings, backdrop: bool) -> (ResolvedTheme, bool) {
-    resolve_theme_with_os(settings, detect_os_theme(), backdrop)
+    resolve_theme_with_os(settings, cached_os_theme(), backdrop)
 }
 
 /// Pushes a resolved theme into the window's `Tokens` global.
@@ -376,5 +400,26 @@ mod tests {
         };
         let (without_backdrop, _) = resolve_theme_with_os(&Settings::default(), os, false);
         assert_eq!(without_backdrop.colors.window_background.a, 255);
+    }
+
+    #[cfg(feature = "os-theme")]
+    #[test]
+    fn update_os_theme_updates_cache_without_redetecting() {
+        let os_accent = RgbColor::new(0x12, 0x34, 0x56);
+        update_os_theme(&origiri_theme::os::OsTheme {
+            color_scheme: origiri_theme::os::ColorScheme::Light,
+            accent: Some(os_accent),
+            full_palette: Some(palette::LIGHT_PRESET),
+        });
+        assert!(system_scheme_available());
+
+        let settings = Settings {
+            theme_scheme: "system".into(),
+            accent_color: "system".into(),
+            ..Settings::default()
+        };
+        let (resolved, is_dark) = resolve_theme(&settings, false);
+        assert!(!is_dark);
+        assert_eq!(resolved.colors.accent, Rgba::opaque(os_accent));
     }
 }

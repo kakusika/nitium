@@ -1269,22 +1269,19 @@ export component AppWindow inherits Window {
                     visible: BrowserLogic.active-page == "";
                 }
 
-                history-page := HistoryPage {
+                if BrowserLogic.active-page == "history": HistoryPage {
                     width: 100%;
                     height: 100%;
-                    visible: BrowserLogic.active-page == "history";
                 }
 
-                bookmarks-page := BookmarksPage {
+                if BrowserLogic.active-page == "bookmarks": BookmarksPage {
                     width: 100%;
                     height: 100%;
-                    visible: BrowserLogic.active-page == "bookmarks";
                 }
 
-                settings-page := SettingsPage {
+                if BrowserLogic.active-page == "settings": SettingsPage {
                     width: 100%;
                     height: 100%;
-                    visible: BrowserLogic.active-page == "settings";
                 }
             }
         }
@@ -1340,12 +1337,11 @@ export component AppWindow inherits Window {
         }
     }
 
-    menu-layer := MenuLayer {
+    if BrowserLogic.menu-visible: MenuLayer {
         x: 0px;
         y: 0px;
         width: 100%;
         height: 100%;
-        visible: BrowserLogic.menu-visible;
         origin-x: webview.absolute-position.x;
         origin-y: webview.absolute-position.y;
     }

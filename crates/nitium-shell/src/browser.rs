@@ -4,7 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use nitium_core::bookmarks::Bookmarks;
 use nitium_core::controls::{
@@ -34,6 +35,20 @@ const MAX_SUGGESTIONS: usize = 8;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
 /// How long to wait after an input-method preedit is cleared for a commit to follow.
 const IME_SETTLE_DELAY: Duration = Duration::from_millis(40);
+
+static STARTUP_TRACE_ORIGIN: OnceLock<Option<Instant>> = OnceLock::new();
+
+/// Logs elapsed startup time since the first traced stage when `NITIUM_TRACE_STARTUP` is set.
+pub fn trace_startup(stage: &str) {
+    let origin = STARTUP_TRACE_ORIGIN
+        .get_or_init(|| std::env::var_os("NITIUM_TRACE_STARTUP").map(|_| Instant::now()));
+    if let Some(origin) = origin {
+        eprintln!(
+            "nitium[startup +{:.1}ms]: {stage}",
+            origin.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
 
 /// The popup menu currently shown, with what is needed to answer it.
 enum Popup {
@@ -134,6 +149,7 @@ pub struct BrowserApp {
     webview: slint::Weak<WebviewLogic<'static>>,
     tokens: slint::Weak<Tokens<'static>>,
     engine_factory: EngineFactory,
+    engine_init_scheduled: Cell<bool>,
     engine: RefCell<Option<Box<dyn WebEngine>>>,
     /// Pure domain model for open tabs and the closed-tab stack.
     tab_list: RefCell<TabList>,
@@ -261,6 +277,7 @@ impl BrowserApp {
             webview: webview.as_weak(),
             tokens: tokens.as_weak(),
             engine_factory,
+            engine_init_scheduled: Cell::new(false),
             engine: RefCell::new(None),
             tab_list: RefCell::new(TabList::new()),
             tabs: Rc::new(VecModel::default()),
@@ -560,13 +577,15 @@ impl BrowserApp {
         this
     }
 
-    /// Creates the engine on the first `RenderingSetup`, then opens the start pages.
+    /// Schedules engine creation on the first `RenderingSetup` so Frame 1 paints immediately.
     pub fn on_rendering_notifier(
         self: &Rc<Self>,
         state: &slint::RenderingState,
         graphics_api: &slint::GraphicsAPI,
     ) {
-        if !matches!(state, slint::RenderingState::RenderingSetup) || self.engine.borrow().is_some()
+        if !matches!(state, slint::RenderingState::RenderingSetup)
+            || self.engine_init_scheduled.get()
+            || self.engine.borrow().is_some()
         {
             return;
         }
@@ -574,6 +593,28 @@ impl BrowserApp {
             eprintln!("nitium: GraphicsAPI is not WGPU30, got: {graphics_api:?}");
             return;
         };
+        self.engine_init_scheduled.set(true);
+        trace_startup("RenderingSetup (Frame 1 unblocked)");
+
+        let device = device.clone();
+        let queue = queue.clone();
+        let weak = self.weak_self.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(this) = weak.upgrade() {
+                this.init_engine(device, queue);
+            }
+        });
+    }
+
+    /// Creates the web engine and opens the startup tabs after Frame 1 has painted.
+    fn init_engine(
+        &self,
+        device: slint::wgpu_30::wgpu::Device,
+        queue: slint::wgpu_30::wgpu::Queue,
+    ) {
+        if self.engine.borrow().is_some() {
+            return;
+        }
         let (width, height) = match self.webview() {
             Some(w) => (
                 w.get_viewport_width().max(800.0),
@@ -584,10 +625,10 @@ impl BrowserApp {
         let scale = self.host.scale_factor();
 
         eprintln!("nitium: Initializing web engine ({width}x{height} @ scale {scale})...");
-        let weak = Rc::downgrade(self);
+        let weak = self.weak_self.clone();
         let config = EngineConfig {
-            device: device.clone(),
-            queue: queue.clone(),
+            device,
+            queue,
             viewport_width: width,
             viewport_height: height,
             scale_factor: scale,
@@ -609,6 +650,7 @@ impl BrowserApp {
                 return;
             }
         }
+        trace_startup("ServoBrowser::new done");
 
         if self.start_tabs.is_empty() {
             self.new_tab();
@@ -644,6 +686,7 @@ impl BrowserApp {
                 self.select_tab(id);
             }
         }
+        trace_startup("first tab opened");
     }
 
     /// Writes history and the open-tabs session to the profile. Called periodically and
