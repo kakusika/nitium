@@ -1145,9 +1145,13 @@ export component AppWindow inherits Window {
         top-bar.focus-address();
     }
 
-    /// Moves keyboard focus into the page.
+    /// Moves keyboard focus into the page, or keeps it on the shortcut scope on internal pages.
     public function focus-content() {
-        webview.focus-content();
+        if BrowserLogic.active-page == "" {
+            webview.focus-content();
+        } else {
+            shortcut-scope.focus();
+        }
     }
 
     /// Shows the question now in `BrowserLogic.dialog-*` (the layer follows
@@ -1166,7 +1170,7 @@ export component AppWindow inherits Window {
         BrowserLogic.color-picker-cancel();
     }
 
-    FocusScope {
+    shortcut-scope := FocusScope {
         width: 100%;
         height: 100%;
 

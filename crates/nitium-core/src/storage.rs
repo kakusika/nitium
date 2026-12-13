@@ -66,7 +66,7 @@ fn corrupt_path(path: &Path) -> PathBuf {
     sibling_with_suffix(path, ".corrupt")
 }
 
-fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     path.with_file_name(name)

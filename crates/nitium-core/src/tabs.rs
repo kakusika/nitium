@@ -254,7 +254,20 @@ impl TabList {
         self.closed_urls.pop()
     }
 
-    /// Builds a persistent [`Session`] snapshot of the current tabs including titles.
+    /// Restores the recently-closed web URL stack (oldest first, most recent last),
+    /// retaining only web URLs and keeping at most the last `MAX_CLOSED_TABS` entries.
+    pub fn restore_closed_urls(&mut self, urls: impl IntoIterator<Item = String>) {
+        self.closed_urls.clear();
+        self.closed_urls
+            .extend(urls.into_iter().filter(|u| input::is_web_url(u)));
+        if self.closed_urls.len() > MAX_CLOSED_TABS {
+            let excess = self.closed_urls.len() - MAX_CLOSED_TABS;
+            self.closed_urls.drain(..excess);
+        }
+    }
+
+    /// Builds a persistent [`Session`] snapshot of the current tabs including titles
+    /// and the recently-closed URL stack.
     pub fn to_session(&self) -> Session {
         let entries: Vec<(String, String)> = self
             .tabs
@@ -262,6 +275,7 @@ impl TabList {
             .map(|t| (t.url.clone(), t.title.clone()))
             .collect();
         Session::from_entries(&entries, self.active_index().unwrap_or(0))
+            .with_closed_urls(self.closed_urls.clone())
     }
 }
 
@@ -341,6 +355,54 @@ mod tests {
         assert_eq!(session.tabs[0].title, "Page Alpha");
         assert_eq!(session.tabs[1].title, "Page Beta");
         assert_eq!(session.active, 1);
+    }
+
+    #[test]
+    fn to_session_and_restore_closed_urls_round_trip() {
+        let mut list = TabList::new();
+        list.push(1, "https://open.test/");
+        list.push(2, "https://first-closed.test/");
+        list.push(3, "https://second-closed.test/");
+        list.select(1);
+
+        list.close(2);
+        list.close(3);
+
+        let session = list.to_session();
+        assert_eq!(
+            session.closed_urls,
+            vec![
+                "https://first-closed.test/".to_string(),
+                "https://second-closed.test/".to_string(),
+            ]
+        );
+
+        let mut restored = TabList::new();
+        restored.restore_closed_urls(session.closed_urls);
+        assert_eq!(
+            restored.pop_closed_url().as_deref(),
+            Some("https://second-closed.test/")
+        );
+        assert_eq!(
+            restored.pop_closed_url().as_deref(),
+            Some("https://first-closed.test/")
+        );
+        assert_eq!(restored.pop_closed_url(), None);
+
+        // Non-web URLs are filtered and only the last MAX_CLOSED_TABS entries are retained.
+        let mut overflow: Vec<String> = (0..(MAX_CLOSED_TABS + 5))
+            .map(|i| format!("https://example.test/{i}"))
+            .collect();
+        overflow.push("about:blank".to_string());
+        restored.restore_closed_urls(overflow);
+        assert_eq!(
+            restored.pop_closed_url().as_deref(),
+            Some(format!("https://example.test/{}", MAX_CLOSED_TABS + 4).as_str())
+        );
+        for _ in 1..MAX_CLOSED_TABS {
+            assert!(restored.pop_closed_url().is_some());
+        }
+        assert_eq!(restored.pop_closed_url(), None);
     }
 
     #[test]

@@ -96,8 +96,9 @@ pub fn run(
         });
     }
 
-    app.run()?;
+    let run_result = app.run();
     browser.save_all();
+    run_result?;
     Ok(())
 }
 

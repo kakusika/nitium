@@ -6256,6 +6256,7 @@ dependencies = [
  "cotomet",
  "directories",
  "nitium-settings",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

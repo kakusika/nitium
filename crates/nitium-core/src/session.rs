@@ -1,19 +1,25 @@
-//! The set of open tabs, saved so the next launch can pick up where this one left off.
+//! Volatile session state (`session.db`, SQLite WAL), scoped by workspace.
 
+use std::fs;
 use std::io;
+use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::input::is_web_url;
 use crate::profile::Profile;
 use crate::storage;
 
-/// A single saved tab with its URL and document title.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub const DEFAULT_WORKSPACE_ID: &str = "default";
+const SCHEMA_VERSION: u32 = 1;
+
+/// A single saved tab with its URL, document title, and optional pinned home URL.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SessionTab {
     pub url: String,
-    #[serde(default)]
     pub title: String,
+    /// Home URL for pinned tabs (defined by workspace); `None` for ephemeral tabs.
+    pub pinned_home_url: Option<String>,
 }
 
 impl SessionTab {
@@ -21,45 +27,42 @@ impl SessionTab {
         Self {
             url: url.into(),
             title: title.into(),
+            pinned_home_url: None,
+        }
+    }
+
+    pub fn pinned(
+        url: impl Into<String>,
+        title: impl Into<String>,
+        home_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            title: title.into(),
+            pinned_home_url: Some(home_url.into()),
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawSessionTab {
-    Detailed {
-        url: String,
-        #[serde(default)]
-        title: String,
-    },
-    Url(String),
-}
-
-fn deserialize_tabs<'de, D>(deserializer: D) -> Result<Vec<SessionTab>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Vec::<RawSessionTab>::deserialize(deserializer)?;
-    Ok(raw
-        .into_iter()
-        .map(|r| match r {
-            RawSessionTab::Detailed { url, title } => SessionTab { url, title },
-            RawSessionTab::Url(url) => SessionTab {
-                url,
-                title: String::new(),
-            },
-        })
-        .collect())
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
-    #[serde(deserialize_with = "deserialize_tabs")]
+    pub workspace_id: String,
     pub tabs: Vec<SessionTab>,
     /// Index into `tabs` of the tab that was in front.
     pub active: usize,
+    /// Recently closed web URLs in LIFO stack order (last element = most recently closed).
+    pub closed_urls: Vec<String>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            workspace_id: DEFAULT_WORKSPACE_ID.to_string(),
+            tabs: Vec::new(),
+            active: 0,
+            closed_urls: Vec::new(),
+        }
+    }
 }
 
 impl Session {
@@ -81,13 +84,25 @@ impl Session {
             if index <= active {
                 new_active = Some(kept.len());
             }
-            kept.push(SessionTab {
-                url: url.clone(),
-                title: title.clone(),
-            });
+            kept.push(SessionTab::new(url.clone(), title.clone()));
         }
         let active = new_active.unwrap_or(0).min(kept.len().saturating_sub(1));
-        Self { tabs: kept, active }
+        Self {
+            workspace_id: DEFAULT_WORKSPACE_ID.to_string(),
+            tabs: kept,
+            active,
+            closed_urls: Vec::new(),
+        }
+    }
+
+    pub fn with_workspace(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = workspace_id.into();
+        self
+    }
+
+    pub fn with_closed_urls(mut self, closed_urls: Vec<String>) -> Self {
+        self.closed_urls = closed_urls.into_iter().filter(|u| is_web_url(u)).collect();
+        self
     }
 
     pub fn urls(&self) -> Vec<String> {
@@ -99,15 +114,212 @@ impl Session {
     }
 
     pub fn load(profile: &Profile) -> Self {
-        let mut session: Session = storage::load_or_default(&profile.session_path());
-        session.tabs.retain(|tab| is_web_url(&tab.url));
-        session.active = session.active.min(session.tabs.len().saturating_sub(1));
-        session
+        Self::load_workspace(profile, DEFAULT_WORKSPACE_ID)
+    }
+
+    pub fn load_workspace(profile: &Profile, workspace_id: &str) -> Self {
+        let path = profile.session_path();
+        if !path.exists() {
+            return Self::default().with_workspace(workspace_id);
+        }
+
+        match load_from_db(&path, workspace_id) {
+            Ok(session) => session,
+            Err(err) => {
+                let aside = storage::move_aside_corrupt(&path);
+                for suffix in ["-wal", "-shm"] {
+                    let sibling = storage::sibling_with_suffix(&path, suffix);
+                    if sibling.exists() {
+                        storage::move_aside_corrupt(&sibling);
+                    }
+                }
+                eprintln!(
+                    "nitium-core: {} is corrupt ({err}); moving it to {}",
+                    path.display(),
+                    aside.display()
+                );
+                Self::default().with_workspace(workspace_id)
+            }
+        }
     }
 
     pub fn save(&self, profile: &Profile) -> io::Result<()> {
-        storage::save(&profile.session_path(), self)
+        let path = profile.session_path();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        save_to_db(&path, self).map_err(io::Error::other)
     }
+}
+
+fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < SCHEMA_VERSION {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_state (
+                 workspace_id  TEXT PRIMARY KEY,
+                 active_index  INTEGER NOT NULL DEFAULT 0
+             );
+
+             CREATE TABLE IF NOT EXISTS tabs (
+                 id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                 workspace_id     TEXT NOT NULL,
+                 position         INTEGER NOT NULL,
+                 url              TEXT NOT NULL,
+                 title            TEXT NOT NULL DEFAULT '',
+                 pinned_home_url  TEXT,
+                 UNIQUE(workspace_id, position)
+             );
+
+             CREATE TABLE IF NOT EXISTS closed_tabs (
+                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                 workspace_id  TEXT NOT NULL,
+                 position      INTEGER NOT NULL,
+                 url           TEXT NOT NULL,
+                 UNIQUE(workspace_id, position)
+             );",
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+
+    Ok(conn)
+}
+
+fn load_from_db(path: &Path, workspace_id: &str) -> rusqlite::Result<Session> {
+    let conn = open_and_init(path)?;
+
+    let active_raw: Option<i64> = conn
+        .query_row(
+            "SELECT active_index FROM workspace_state WHERE workspace_id = ?1",
+            params![workspace_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let mut tabs_stmt = conn.prepare(
+        "SELECT url, title, pinned_home_url
+         FROM tabs
+         WHERE workspace_id = ?1
+         ORDER BY position ASC",
+    )?;
+    let tabs: Vec<SessionTab> = tabs_stmt
+        .query_map(params![workspace_id], |row| {
+            Ok(SessionTab {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                pinned_home_url: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|tab| is_web_url(&tab.url))
+        .collect();
+
+    let mut closed_stmt = conn.prepare(
+        "SELECT url
+         FROM closed_tabs
+         WHERE workspace_id = ?1
+         ORDER BY position ASC",
+    )?;
+    let closed_urls: Vec<String> = closed_stmt
+        .query_map(params![workspace_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|url| is_web_url(url))
+        .collect();
+
+    let active = active_raw
+        .unwrap_or(0)
+        .max(0)
+        .try_into()
+        .unwrap_or(usize::MAX)
+        .min(tabs.len().saturating_sub(1));
+
+    Ok(Session {
+        workspace_id: workspace_id.to_string(),
+        tabs,
+        active,
+        closed_urls,
+    })
+}
+
+fn save_to_db(path: &Path, session: &Session) -> rusqlite::Result<()> {
+    let mut conn = open_and_init(path)?;
+    let tx = conn.transaction()?;
+
+    tx.execute(
+        "DELETE FROM tabs WHERE workspace_id = ?1",
+        params![session.workspace_id],
+    )?;
+
+    let mut kept_tabs = Vec::new();
+    let mut new_active = None;
+    for (index, tab) in session.tabs.iter().enumerate() {
+        if !is_web_url(&tab.url) {
+            continue;
+        }
+        if index <= session.active {
+            new_active = Some(kept_tabs.len());
+        }
+        kept_tabs.push(tab);
+    }
+    let active_index = new_active.unwrap_or(0).min(kept_tabs.len().saturating_sub(1));
+
+    {
+        let mut insert_tab = tx.prepare(
+            "INSERT INTO tabs (workspace_id, position, url, title, pinned_home_url)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (pos, tab) in kept_tabs.iter().enumerate() {
+            insert_tab.execute(params![
+                session.workspace_id,
+                pos as i64,
+                tab.url,
+                tab.title,
+                tab.pinned_home_url,
+            ])?;
+        }
+    }
+
+    tx.execute(
+        "INSERT OR REPLACE INTO workspace_state (workspace_id, active_index)
+         VALUES (?1, ?2)",
+        params![session.workspace_id, active_index as i64],
+    )?;
+
+    tx.execute(
+        "DELETE FROM closed_tabs WHERE workspace_id = ?1",
+        params![session.workspace_id],
+    )?;
+
+    {
+        let mut insert_closed = tx.prepare(
+            "INSERT INTO closed_tabs (workspace_id, position, url)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        for (pos, url) in session
+            .closed_urls
+            .iter()
+            .filter(|u| is_web_url(u))
+            .enumerate()
+        {
+            insert_closed.execute(params![session.workspace_id, pos as i64, url])?;
+        }
+    }
+
+    tx.commit()
 }
 
 #[cfg(test)]
@@ -116,12 +328,7 @@ mod tests {
     use crate::storage::test_util::scratch_dir;
 
     fn tabs(urls: &[&str]) -> Vec<SessionTab> {
-        urls.iter()
-            .map(|u| SessionTab {
-                url: u.to_string(),
-                title: String::new(),
-            })
-            .collect()
+        urls.iter().map(|u| SessionTab::new(*u, "")).collect()
     }
 
     fn url_strings(urls: &[&str]) -> Vec<String> {
@@ -175,27 +382,94 @@ mod tests {
     }
 
     #[test]
-    fn load_repairs_a_bad_file_and_accepts_legacy_urls_array() {
-        let dir = scratch_dir("session-repair");
-        std::fs::write(
-            dir.join("session.json"),
-            r#"{ "tabs": ["about:blank", "https://a.test"], "active": 9 }"#,
-        )
-        .expect("write");
-        let session = Session::load(&Profile::from_dir(dir));
-        assert_eq!(session.tabs, tabs(&["https://a.test"]));
-        assert_eq!(session.active, 0);
+    fn missing_db_returns_default_without_creating_file() {
+        let profile = Profile::from_dir(scratch_dir("session-missing"));
+        let session = Session::load(&profile);
+        assert_eq!(session, Session::default());
+        assert!(!profile.session_path().exists());
+
+        let ws_session = Session::load_workspace(&profile, "work");
+        assert_eq!(ws_session, Session::default().with_workspace("work"));
+        assert!(!profile.session_path().exists());
     }
 
     #[test]
-    fn round_trip() {
+    fn round_trip_tabs_pinned_active_and_closed_urls() {
         let profile = Profile::from_dir(scratch_dir("session-roundtrip"));
-        let entries = vec![
-            ("https://a.test".to_string(), "Alpha".to_string()),
-            ("https://b.test".to_string(), "Beta".to_string()),
-        ];
-        let session = Session::from_entries(&entries, 0);
+        let session = Session {
+            workspace_id: DEFAULT_WORKSPACE_ID.to_string(),
+            tabs: vec![
+                SessionTab::pinned("https://mail.test/inbox", "Inbox", "https://mail.test/"),
+                SessionTab::new("https://a.test", "Alpha"),
+                SessionTab::new("https://b.test", "Beta"),
+            ],
+            active: 2,
+            closed_urls: vec![
+                "https://closed-first.test".to_string(),
+                "https://closed-second.test".to_string(),
+            ],
+        };
         session.save(&profile).expect("save");
         assert_eq!(Session::load(&profile), session);
+    }
+
+    #[test]
+    fn verifies_wal_journal_mode_and_user_version() {
+        let profile = Profile::from_dir(scratch_dir("session-pragmas"));
+        let session = Session::from_tabs(&url_strings(&["https://a.test"]), 0);
+        session.save(&profile).expect("save");
+
+        let conn = Connection::open(profile.session_path()).expect("open");
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("journal_mode");
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+
+        assert_eq!(mode.to_lowercase(), "wal");
+        assert_eq!(version, 1);
+    }
+
+    #[test]
+    fn multiple_workspaces_coexist_without_clobbering() {
+        let profile = Profile::from_dir(scratch_dir("session-workspaces"));
+        let ws_a = Session::from_entries(
+            &[
+                ("https://a1.test".to_string(), "A1".to_string()),
+                ("https://a2.test".to_string(), "A2".to_string()),
+            ],
+            1,
+        )
+        .with_workspace("alpha")
+        .with_closed_urls(vec!["https://a-closed.test".to_string()]);
+
+        let ws_b = Session::from_entries(
+            &[("https://b1.test".to_string(), "B1".to_string())],
+            0,
+        )
+        .with_workspace("beta")
+        .with_closed_urls(vec!["https://b-closed.test".to_string()]);
+
+        ws_a.save(&profile).expect("save alpha");
+        ws_b.save(&profile).expect("save beta");
+
+        assert_eq!(Session::load_workspace(&profile, "alpha"), ws_a);
+        assert_eq!(Session::load_workspace(&profile, "beta"), ws_b);
+    }
+
+    #[test]
+    fn corrupt_db_is_moved_aside_and_returns_default() {
+        let profile = Profile::from_dir(scratch_dir("session-corrupt"));
+        let db_path = profile.session_path();
+        fs::write(&db_path, b"not a sqlite database").expect("write corrupt db");
+
+        let session = Session::load_workspace(&profile, "custom");
+        assert_eq!(session, Session::default().with_workspace("custom"));
+        assert!(!db_path.exists());
+        assert_eq!(
+            fs::read(profile.dir().join("session.db.corrupt")).expect("corrupt backup"),
+            b"not a sqlite database"
+        );
     }
 }

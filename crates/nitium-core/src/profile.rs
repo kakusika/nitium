@@ -44,7 +44,7 @@ impl Profile {
     }
 
     pub fn session_path(&self) -> PathBuf {
-        self.dir.join("session.json")
+        self.dir.join("session.db")
     }
 
     /// Directory for the web engine's own data (cookies, local storage, cache).
@@ -63,7 +63,7 @@ mod tests {
         assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.json"));
         assert_eq!(profile.bookmarks_path(), Path::new("/data/nitium/bookmark.ctmt"));
         assert_eq!(profile.history_path(), Path::new("/data/nitium/history.json"));
-        assert_eq!(profile.session_path(), Path::new("/data/nitium/session.json"));
+        assert_eq!(profile.session_path(), Path::new("/data/nitium/session.db"));
         assert_eq!(profile.engine_dir(), Path::new("/data/nitium/engine"));
     }
 }

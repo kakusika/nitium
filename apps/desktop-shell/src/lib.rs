@@ -189,11 +189,19 @@ pub fn run(
         });
     }
 
+    {
+        let browser = browser.clone();
+        app.window().on_close_requested(move || {
+            browser.save_all();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
     let run_result = app.run();
     ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = None);
     THEME_WATCH.with(|slot| *slot.borrow_mut() = None);
-    run_result?;
     browser.save_all();
+    run_result?;
     Ok(())
 }
 

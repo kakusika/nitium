@@ -214,30 +214,50 @@ fn format_timestamp(unix_secs: u64) -> String {
     format!("{days}d after 1970")
 }
 
+struct StartupPages {
+    tabs: Vec<SessionTab>,
+    active: usize,
+    closed_urls: Vec<String>,
+}
+
 /// Decides what to open at startup: command-line pages, else the previous session,
-/// else the home page. Returns the pages and the index of the active one.
+/// else the home page.
 fn startup_pages(
     cli_args: &[String],
     profile: Option<&Profile>,
     settings: &Settings,
-) -> (Vec<SessionTab>, usize) {
+) -> StartupPages {
     if !cli_args.is_empty() {
         let tabs = cli_args
             .iter()
             .map(|arg| SessionTab::new(input::resolve(arg, &settings.search_url), ""))
             .collect();
-        return (tabs, 0);
+        return StartupPages {
+            tabs,
+            active: 0,
+            closed_urls: Vec::new(),
+        };
     }
-    if settings.restore_session {
-        if let Some(profile) = profile {
-            let session = Session::load(profile);
-            if !session.is_empty() {
-                return (session.tabs, session.active);
-            }
+    let mut closed_urls = Vec::new();
+    if settings.restore_session
+        && let Some(profile) = profile
+    {
+        let session = Session::load(profile);
+        if !session.is_empty() {
+            return StartupPages {
+                tabs: session.tabs,
+                active: session.active,
+                closed_urls: session.closed_urls,
+            };
         }
+        closed_urls = session.closed_urls;
     }
     let home = input::resolve(&settings.home_url, &settings.search_url);
-    (vec![SessionTab::new(home, "")], 0)
+    StartupPages {
+        tabs: vec![SessionTab::new(home, "")],
+        active: 0,
+        closed_urls,
+    }
 }
 
 impl BrowserApp {
@@ -267,7 +287,11 @@ impl BrowserApp {
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let history = profile.as_ref().map(History::load).unwrap_or_default();
-        let (start_tabs, start_active) = startup_pages(&cli_args, profile.as_ref(), &settings);
+        let startup = startup_pages(&cli_args, profile.as_ref(), &settings);
+        let mut tab_list = TabList::new();
+        if !startup.closed_urls.is_empty() {
+            tab_list.restore_closed_urls(startup.closed_urls);
+        }
         let dark_mode = host.apply_theme(&tokens, &settings);
 
         let this = Rc::new_cyclic(|weak| Self {
@@ -279,10 +303,10 @@ impl BrowserApp {
             engine_factory,
             engine_init_scheduled: Cell::new(false),
             engine: RefCell::new(None),
-            tab_list: RefCell::new(TabList::new()),
+            tab_list: RefCell::new(tab_list),
             tabs: Rc::new(VecModel::default()),
-            start_tabs,
-            start_active,
+            start_tabs: startup.tabs,
+            start_active: startup.active,
             lazy_id_counter: Cell::new(1_000_000),
             dark_mode: Cell::new(dark_mode),
             profile,
@@ -701,6 +725,14 @@ impl BrowserApp {
                 self.history_dirty.set(true);
             }
         }
+        self.save_session();
+    }
+
+    /// Saves the current open-tabs session to the profile once the engine has started.
+    fn save_session(&self) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
         // Without an engine no tab was ever opened; saving would wipe the last session.
         if self.engine.borrow().is_some() {
             let session = self.tab_list.borrow().to_session();
@@ -724,25 +756,32 @@ impl BrowserApp {
                 // Opened by a page: its URL is not known yet, but it is not for typing into.
                 self.push_tab_row(tab, BLANK_URL);
                 self.show_tab(tab, false);
+                self.save_session();
             }
             BrowserEvent::TabClosed { tab } => self.close_tab(tab),
             BrowserEvent::Url { tab, url } => {
                 // A different page has no use for the previous page's search results.
-                let navigated = self
+                let (navigated, url_changed) = self
                     .tab_list
                     .borrow()
                     .get(tab)
-                    .is_some_and(|entry| {
-                        entry.active
+                    .map_or((false, false), |entry| {
+                        let navigated = entry.active
                             && input::without_fragment(&entry.url)
-                                != input::without_fragment(&url)
+                                != input::without_fragment(&url);
+                        let changed = entry.url != url;
+                        (navigated, changed)
                     });
                 if navigated {
                     self.close_find();
                 }
                 self.history.borrow_mut().record_visit(&url, unix_now());
                 self.history_dirty.set(true);
+                let is_web = input::is_web_url(&url);
                 self.update_row(tab, |entry| entry.url = url);
+                if url_changed && is_web {
+                    self.save_session();
+                }
             }
             BrowserEvent::Title { tab, title } => {
                 let title = title.unwrap_or_default();
@@ -810,6 +849,7 @@ impl BrowserApp {
             } else {
                 let id = self.next_lazy_id();
                 self.push_lazy_tab_row(id, page.url(), page.title());
+                self.save_session();
             }
             return;
         }
@@ -819,6 +859,8 @@ impl BrowserApp {
         let is_only_tab = self.push_tab_row(tab, url) == 1;
         if activate || is_only_tab {
             self.select_tab(tab);
+        } else {
+            self.save_session();
         }
     }
 
@@ -871,8 +913,12 @@ impl BrowserApp {
         let Some(entry) = entry else {
             return;
         };
+        let active_changed = !entry.active;
         if InternalPage::from_url(&entry.url).is_some() {
             self.show_tab(tab, false);
+            if active_changed {
+                self.save_session();
+            }
             return;
         }
         let actual_id = if !entry.loaded {
@@ -902,6 +948,9 @@ impl BrowserApp {
             tab
         };
         self.show_tab(actual_id, true);
+        if active_changed {
+            self.save_session();
+        }
     }
 
     /// Brings `tab` to the front. A blank tab gets the address bar's focus only when
@@ -952,6 +1001,9 @@ impl BrowserApp {
             }
             self.sync_active(true);
             self.refresh_dialog();
+            if let Some(browser) = self.browser() {
+                browser.invoke_focus_content();
+            }
             return;
         }
 
@@ -1004,9 +1056,15 @@ impl BrowserApp {
         match outcome {
             CloseOutcome::NotFound => {}
             CloseOutcome::LastClosed => {
+                self.save_session();
                 let _ = slint::quit_event_loop();
             }
-            CloseOutcome::StayedActive => {}
+            CloseOutcome::StayedActive => {
+                self.save_session();
+                if let Some(browser) = self.browser() {
+                    browser.invoke_focus_content();
+                }
+            }
             CloseOutcome::SelectNext(next_id) => {
                 self.select_tab(next_id);
             }
@@ -1067,6 +1125,7 @@ impl BrowserApp {
                 self.tabs.set_row_data(index, row);
                 self.reset_internal_page_ephemeral_ui(page);
                 self.show_tab(target_id, false);
+                self.save_session();
             }
             return;
         }
@@ -2182,5 +2241,120 @@ fn to_tab_info(entry: &TabEntry) -> TabInfo {
         active: entry.active,
         can_go_back: entry.can_go_back,
         can_go_forward: entry.can_go_forward,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    fn scratch_profile(label: &str) -> Profile {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "nitium-shell-test-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Profile::from_dir(dir)
+    }
+
+    #[test]
+    fn startup_pages_restores_session_tabs_and_closed_urls() {
+        let profile = scratch_profile("restore");
+        let saved = Session {
+            tabs: vec![
+                SessionTab::new("https://a.test/", "Alpha"),
+                SessionTab::new("https://b.test/", "Beta"),
+            ],
+            active: 1,
+            closed_urls: vec![
+                "https://closed-1.test/".to_string(),
+                "https://closed-2.test/".to_string(),
+            ],
+            ..Session::default()
+        };
+        saved.save(&profile).expect("save session");
+
+        let settings = Settings {
+            restore_session: true,
+            ..Settings::default()
+        };
+        let startup = startup_pages(&[], Some(&profile), &settings);
+        assert_eq!(startup.tabs, saved.tabs);
+        assert_eq!(startup.active, 1);
+        assert_eq!(startup.closed_urls, saved.closed_urls);
+
+        let mut tab_list = TabList::new();
+        tab_list.restore_closed_urls(startup.closed_urls);
+        assert_eq!(
+            tab_list.pop_closed_url().as_deref(),
+            Some("https://closed-2.test/")
+        );
+        assert_eq!(
+            tab_list.pop_closed_url().as_deref(),
+            Some("https://closed-1.test/")
+        );
+        assert_eq!(tab_list.pop_closed_url(), None);
+
+        let _ = fs::remove_dir_all(profile.dir());
+    }
+
+    #[test]
+    fn startup_pages_preserves_closed_urls_when_session_tabs_empty() {
+        let profile = scratch_profile("empty-tabs");
+        let saved = Session::from_entries(&[], 0)
+            .with_closed_urls(vec!["https://closed.test/".to_string()]);
+        saved.save(&profile).expect("save session");
+
+        let settings = Settings {
+            restore_session: true,
+            home_url: "https://home.test/".to_string(),
+            ..Settings::default()
+        };
+        let startup = startup_pages(&[], Some(&profile), &settings);
+        assert_eq!(startup.tabs, vec![SessionTab::new("https://home.test/", "")]);
+        assert_eq!(startup.active, 0);
+        assert_eq!(startup.closed_urls, vec!["https://closed.test/".to_string()]);
+
+        let _ = fs::remove_dir_all(profile.dir());
+    }
+
+    #[test]
+    fn startup_pages_skips_session_when_disabled_or_cli_args_present() {
+        let profile = scratch_profile("disabled");
+        let saved = Session::from_tabs(&["https://saved.test/".to_string()], 0)
+            .with_closed_urls(vec!["https://closed.test/".to_string()]);
+        saved.save(&profile).expect("save session");
+
+        let disabled = Settings {
+            restore_session: false,
+            home_url: "https://home.test/".to_string(),
+            ..Settings::default()
+        };
+        let startup_disabled = startup_pages(&[], Some(&profile), &disabled);
+        assert_eq!(
+            startup_disabled.tabs,
+            vec![SessionTab::new("https://home.test/", "")]
+        );
+        assert!(startup_disabled.closed_urls.is_empty());
+
+        let enabled = Settings {
+            restore_session: true,
+            ..Settings::default()
+        };
+        let cli = vec!["https://cli.test/".to_string()];
+        let startup_cli = startup_pages(&cli, Some(&profile), &enabled);
+        assert_eq!(
+            startup_cli.tabs,
+            vec![SessionTab::new("https://cli.test/", "")]
+        );
+        assert!(startup_cli.closed_urls.is_empty());
+
+        let _ = fs::remove_dir_all(profile.dir());
     }
 }
