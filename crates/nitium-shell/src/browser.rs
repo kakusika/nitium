@@ -166,7 +166,6 @@ pub struct BrowserApp {
     settings: RefCell<Settings>,
     bookmarks: RefCell<Bookmarks>,
     history: RefCell<History>,
-    history_dirty: Cell<bool>,
     autosave: slint::Timer,
     ime: RefCell<ImeState>,
     /// Questions waiting for the user, oldest first.
@@ -286,7 +285,7 @@ impl BrowserApp {
         let profile = Profile::default_location();
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
-        let history = profile.as_ref().map(History::load).unwrap_or_default();
+        let history = profile.as_ref().map(History::open).unwrap_or_default();
         let startup = startup_pages(&cli_args, profile.as_ref(), &settings);
         let mut tab_list = TabList::new();
         if !startup.closed_urls.is_empty() {
@@ -313,7 +312,6 @@ impl BrowserApp {
             settings: RefCell::new(settings),
             bookmarks: RefCell::new(bookmarks),
             history: RefCell::new(history),
-            history_dirty: Cell::new(false),
             autosave: slint::Timer::default(),
             ime: RefCell::new(ImeState::default()),
             dialogs: RefCell::new(Vec::new()),
@@ -713,18 +711,9 @@ impl BrowserApp {
         trace_startup("first tab opened");
     }
 
-    /// Writes history and the open-tabs session to the profile. Called periodically and
-    /// on exit; bookmarks are saved the moment they change.
+    /// Writes the open-tabs session to the profile. Called periodically and
+    /// on exit; history and bookmarks are saved the moment they change.
     pub fn save_all(&self) {
-        let Some(profile) = &self.profile else {
-            return;
-        };
-        if self.history_dirty.replace(false) {
-            if let Err(err) = self.history.borrow().save(profile) {
-                eprintln!("nitium: cannot save history: {err}");
-                self.history_dirty.set(true);
-            }
-        }
         self.save_session();
     }
 
@@ -776,7 +765,6 @@ impl BrowserApp {
                     self.close_find();
                 }
                 self.history.borrow_mut().record_visit(&url, unix_now());
-                self.history_dirty.set(true);
                 let is_web = input::is_web_url(&url);
                 self.update_row(tab, |entry| entry.url = url);
                 if url_changed && is_web {
@@ -792,7 +780,6 @@ impl BrowserApp {
                     .map(|entry| entry.url.clone());
                 if let Some(url) = current_url {
                     self.history.borrow_mut().set_title(&url, &title);
-                    self.history_dirty.set(true);
                 }
                 self.update_row(tab, |entry| entry.title = title);
             }
@@ -2084,12 +2071,6 @@ impl BrowserApp {
 
     fn clear_history(&self) {
         self.history.borrow_mut().clear();
-        self.history_dirty.set(true);
-        if let Some(profile) = self.profile.as_ref() {
-            if let Err(err) = self.history.borrow().save(profile) {
-                eprintln!("nitium: cannot save history: {err}");
-            }
-        }
         if let Some(browser) = self.browser() {
             browser.set_settings_status("Browsing history cleared.".into());
             if browser.get_active_page() == InternalPage::History.id() {
@@ -2182,27 +2163,20 @@ impl BrowserApp {
             return;
         };
         let h = self.history.borrow();
-        let items: Vec<HistoryItem> = if query.trim().is_empty() {
+        let entries = if query.trim().is_empty() {
             h.recent(200)
-                .into_iter()
-                .map(|entry| HistoryItem {
-                    url: entry.url.as_str().into(),
-                    title: entry.title.as_str().into(),
-                    date_label: format_timestamp(entry.last_visit).into(),
-                    visits: entry.visits as i32,
-                })
-                .collect()
         } else {
             h.suggest(query, 100)
-                .into_iter()
-                .map(|entry| HistoryItem {
-                    url: entry.url.as_str().into(),
-                    title: entry.title.as_str().into(),
-                    date_label: format_timestamp(entry.last_visit).into(),
-                    visits: entry.visits as i32,
-                })
-                .collect()
         };
+        let items: Vec<HistoryItem> = entries
+            .into_iter()
+            .map(|entry| HistoryItem {
+                url: entry.url.into(),
+                title: entry.title.into(),
+                date_label: format_timestamp(entry.last_visit).into(),
+                visits: entry.visits as i32,
+            })
+            .collect();
         browser.set_history_list(ModelRc::new(VecModel::from(items)));
     }
 
@@ -2216,7 +2190,6 @@ impl BrowserApp {
 
     fn remove_history_item(&self, url: &str) {
         self.history.borrow_mut().remove(url);
-        self.history_dirty.set(true);
         if let Some(browser) = self.browser() {
             let filter = browser.get_history_filter();
             self.populate_history(filter.as_str());
