@@ -39,7 +39,7 @@ origiri-viewport = { git = "https://github.com/kakusika/origiri-frameworks.git" 
 origiri-windows = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 
 #= Tomet
-cotomet = { git = "https://github.com/tomet-lang/tomet.git", default-features = false }
+cotomet = { git = "https://github.com/tomet-lang/tomet.git", default-features = false, features = ["edit"] }
 
 #= Servo & Webview
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,
@@ -95,8 +95,6 @@ log = "0.4"
 rfd = "0.18"
 rusqlite = { version = "0.38", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1.0"
 smol = "2"
 thiserror = "2"
 tokio = { version = "1", features = [

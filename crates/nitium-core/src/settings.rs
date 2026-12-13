@@ -1,4 +1,4 @@
-//! User settings (`settings.json`).
+//! User settings (`settings.ctmt`).
 
 use std::io;
 
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn partial_files_fill_in_defaults() {
         let dir = scratch_dir("settings-partial");
-        std::fs::write(dir.join("settings.json"), r#"{ "home_url": "https://a.test" }"#)
+        std::fs::write(dir.join("settings.ctmt"), "home_url: \"https://a.test\"\n")
             .expect("write");
         let settings = Settings::load(&Profile::from_dir(dir));
         assert_eq!(settings.home_url, "https://a.test");

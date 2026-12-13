@@ -1,17 +1,21 @@
-//! Browsing history (`history.json`) and address bar suggestions.
+//! Browsing history (`history.db`, SQLite WAL) and address bar suggestions.
 
+use std::fs;
 use std::io;
+use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, params};
 
 use crate::input::{is_web_url, without_fragment};
 use crate::profile::Profile;
 use crate::storage;
 
+const SCHEMA_VERSION: u32 = 1;
+
 /// Oldest entries are dropped beyond this many pages.
 const MAX_ENTRIES: usize = 5000;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
     pub url: String,
     pub title: String,
@@ -20,23 +24,49 @@ pub struct HistoryEntry {
     pub last_visit: u64,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct History {
     entries: Vec<HistoryEntry>,
     /// The page recorded last, so redirects and in-page navigation (`#fragment`,
     /// repeated URL notifications) do not inflate the visit count.
-    #[serde(skip)]
     last_recorded: Option<String>,
 }
 
 impl History {
     pub fn load(profile: &Profile) -> Self {
-        storage::load_or_default(&profile.history_path())
+        let path = profile.history_path();
+        if !path.exists() {
+            return Self::default();
+        }
+
+        match load_from_db(&path) {
+            Ok(history) => history,
+            Err(err) => {
+                let aside = storage::move_aside_corrupt(&path);
+                for suffix in ["-wal", "-shm"] {
+                    let sibling = storage::sibling_with_suffix(&path, suffix);
+                    if sibling.exists() {
+                        storage::move_aside_corrupt(&sibling);
+                    }
+                }
+                eprintln!(
+                    "nitium-core: {} is corrupt ({err}); moving it to {}",
+                    path.display(),
+                    aside.display()
+                );
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, profile: &Profile) -> io::Result<()> {
-        storage::save(&profile.history_path(), self)
+        let path = profile.history_path();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        save_to_db(&path, self).map_err(io::Error::other)
     }
 
     pub fn entries(&self) -> &[HistoryEntry] {
@@ -145,6 +175,90 @@ fn address_starts_with(lower_url: &str, lower_query: &str) -> bool {
         .split_once("://")
         .map_or(lower_url, |(_, rest)| rest);
     rest.strip_prefix("www.").unwrap_or(rest).starts_with(lower_query)
+}
+
+fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < SCHEMA_VERSION {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS history (
+                 url         TEXT PRIMARY KEY,
+                 title       TEXT NOT NULL DEFAULT '',
+                 visits      INTEGER NOT NULL DEFAULT 1,
+                 last_visit  INTEGER NOT NULL DEFAULT 0
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_history_last_visit
+                 ON history (last_visit DESC);",
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+
+    Ok(conn)
+}
+
+fn load_from_db(path: &Path) -> rusqlite::Result<History> {
+    let conn = open_and_init(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT url, title, visits, last_visit
+         FROM history
+         ORDER BY last_visit DESC
+         LIMIT ?1",
+    )?;
+    let entries: Vec<HistoryEntry> = stmt
+        .query_map(params![MAX_ENTRIES as i64], |row| {
+            let visits_raw: i64 = row.get(2)?;
+            let last_visit_raw: i64 = row.get(3)?;
+            Ok(HistoryEntry {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                visits: visits_raw.clamp(0, u32::MAX as i64) as u32,
+                last_visit: last_visit_raw.max(0) as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|entry| is_web_url(&entry.url))
+        .collect();
+
+    Ok(History {
+        entries,
+        last_recorded: None,
+    })
+}
+
+fn save_to_db(path: &Path, history: &History) -> rusqlite::Result<()> {
+    let mut conn = open_and_init(path)?;
+    let tx = conn.transaction()?;
+
+    tx.execute("DELETE FROM history", [])?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO history (url, title, visits, last_visit)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for entry in &history.entries {
+            let last_visit = i64::try_from(entry.last_visit).unwrap_or(i64::MAX);
+            insert.execute(params![
+                entry.url,
+                entry.title,
+                i64::from(entry.visits),
+                last_visit,
+            ])?;
+        }
+    }
+
+    tx.commit()
 }
 
 #[cfg(test)]
@@ -284,5 +398,47 @@ mod tests {
         history.set_title("https://a.test/", "A");
         history.save(&profile).expect("save");
         assert_eq!(History::load(&profile).entries(), history.entries());
+    }
+
+    #[test]
+    fn missing_db_returns_default_without_creating_file() {
+        let profile = Profile::from_dir(scratch_dir("history-missing"));
+        let history = History::load(&profile);
+        assert!(history.entries().is_empty());
+        assert!(!profile.history_path().exists());
+    }
+
+    #[test]
+    fn verifies_wal_journal_mode_and_user_version() {
+        let profile = Profile::from_dir(scratch_dir("history-pragmas"));
+        let mut history = History::default();
+        history.record_visit("https://a.test/", 1);
+        history.save(&profile).expect("save");
+
+        let conn = Connection::open(profile.history_path()).expect("open");
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("journal_mode");
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+
+        assert_eq!(mode.to_lowercase(), "wal");
+        assert_eq!(version, 1);
+    }
+
+    #[test]
+    fn corrupt_db_is_moved_aside_and_returns_default() {
+        let profile = Profile::from_dir(scratch_dir("history-corrupt"));
+        let db_path = profile.history_path();
+        fs::write(&db_path, b"not a sqlite database").expect("write corrupt db");
+
+        let history = History::load(&profile);
+        assert!(history.entries().is_empty());
+        assert!(!db_path.exists());
+        assert_eq!(
+            fs::read(profile.dir().join("history.db.corrupt")).expect("corrupt backup"),
+            b"not a sqlite database"
+        );
     }
 }

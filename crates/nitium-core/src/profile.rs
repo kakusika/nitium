@@ -32,7 +32,7 @@ impl Profile {
     }
 
     pub fn settings_path(&self) -> PathBuf {
-        self.dir.join("settings.json")
+        self.dir.join("settings.ctmt")
     }
 
     pub fn bookmarks_path(&self) -> PathBuf {
@@ -40,7 +40,7 @@ impl Profile {
     }
 
     pub fn history_path(&self) -> PathBuf {
-        self.dir.join("history.json")
+        self.dir.join("history.db")
     }
 
     pub fn session_path(&self) -> PathBuf {
@@ -60,9 +60,9 @@ mod tests {
     #[test]
     fn paths_live_under_the_profile_dir() {
         let profile = Profile::from_dir("/data/nitium");
-        assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.json"));
+        assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.ctmt"));
         assert_eq!(profile.bookmarks_path(), Path::new("/data/nitium/bookmark.ctmt"));
-        assert_eq!(profile.history_path(), Path::new("/data/nitium/history.json"));
+        assert_eq!(profile.history_path(), Path::new("/data/nitium/history.db"));
         assert_eq!(profile.session_path(), Path::new("/data/nitium/session.db"));
         assert_eq!(profile.engine_dir(), Path::new("/data/nitium/engine"));
     }

@@ -1,14 +1,16 @@
-//! User settings (`settings.json`) and search presets for the Nitium browser.
+//! User settings (`settings.ctmt`) and search presets for the Nitium browser.
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use cotomet::{Member, Scalar, Scope, Value};
 use thiserror::Error;
 
+const FILE_HEADER: &str = "::kind(nitium.settings, version: \"0.1.0\")";
+
 /// Search engine preset containing a display name and a query template containing `%s`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchPreset {
     pub name: &'static str,
     pub url_template: &'static str,
@@ -111,8 +113,7 @@ pub const ACCENT_COLOR_PRESETS: &[(&str, &str)] = &[
 ];
 
 /// Persistent user configuration for Nitium.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Page opened at startup when there is nothing to restore.
     pub home_url: String,
@@ -169,33 +170,148 @@ fn is_valid_hex_color(value: &str) -> bool {
         && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn text_value(value: &str) -> Value {
+    Value::Scalar(Scalar::Text(value.to_string()))
+}
+
+fn bool_value(value: bool) -> Value {
+    Value::Scalar(Scalar::Bool(value))
+}
+
+fn assign_str(slot: &mut String, value: Option<&Value>) {
+    if let Some(s) = value.and_then(Value::as_str) {
+        *slot = s.to_string();
+    }
+}
+
+fn assign_bool(slot: &mut bool, value: Option<&Value>) {
+    if let Some(b) = value.and_then(Value::as_bool) {
+        *slot = b;
+    }
+}
+
+fn lookup_nested<'a>(root: &'a Scope, section: &str, key: &str) -> Option<&'a Value> {
+    if let Some(scope) = root.get_scope(section) {
+        return scope.get_value(key);
+    }
+    root.get_value(section)
+        .and_then(Value::as_tuple)
+        .and_then(|tuple| tuple.get_value(key))
+}
+
+fn sibling_tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
 impl Settings {
     /// Loads settings from a file path, returning defaults if the file does not exist or is invalid.
     pub fn load_from_path(path: &Path) -> Self {
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(_) => return Self::default(),
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
         };
-
-        serde_json::from_str::<Settings>(&content)
-            .map(Self::sanitized)
-            .unwrap_or_default()
+        let Ok(doc) = cotomet::parse_document(&content) else {
+            return Self::default();
+        };
+        Self::from_scope(&doc.body)
     }
 
-    /// Saves settings atomically to the given file path.
+    /// Saves settings atomically to the given file path, preserving comments and formatting
+    /// on untouched entries when an existing valid `.ctmt` file is present.
     pub fn save_to_path(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
 
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let scope = self.to_scope();
+        let rendered = if let Ok(existing) = fs::read_to_string(path)
+            && let Ok(mut doc) = cotomet::edit::Document::parse(&existing)
+            && doc.apply_scope(&scope).is_ok()
+        {
+            let mut text = doc.as_str().to_string();
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text
+        } else {
+            format!("{FILE_HEADER}\n\n{}\n", cotomet::print_scope(&scope))
+        };
 
-        // Write to temporary sibling file and rename for atomicity.
-        let tmp_path = path.with_extension("tmp");
-        fs::write(&tmp_path, json.as_bytes())?;
+        // Write to a sibling temporary file and rename for atomicity.
+        let tmp_path = sibling_tmp_path(path);
+        fs::write(&tmp_path, rendered.as_bytes())?;
         fs::rename(&tmp_path, path)?;
         Ok(())
+    }
+
+    fn from_scope(body: &Scope) -> Self {
+        let mut settings = Self::default();
+        assign_str(&mut settings.home_url, body.get_value("home_url"));
+        assign_str(&mut settings.search_url, body.get_value("search_url"));
+        assign_bool(&mut settings.restore_session, body.get_value("restore_session"));
+
+        assign_str(&mut settings.theme_scheme, lookup_nested(body, "theme", "scheme"));
+        assign_str(&mut settings.theme_variant, lookup_nested(body, "theme", "variant"));
+        assign_str(&mut settings.accent_color, lookup_nested(body, "theme", "accent_color"));
+        assign_str(&mut settings.corner_radius, lookup_nested(body, "theme", "corner_radius"));
+        assign_str(&mut settings.border_width, lookup_nested(body, "theme", "border_width"));
+        assign_str(&mut settings.ui_scale, lookup_nested(body, "theme", "ui_scale"));
+        assign_str(
+            &mut settings.animation_speed,
+            lookup_nested(body, "theme", "animation_speed"),
+        );
+
+        assign_bool(
+            &mut settings.remote_debugging,
+            lookup_nested(body, "developer", "remote_debugging"),
+        );
+
+        settings.sanitized()
+    }
+
+    fn to_scope(&self) -> Scope {
+        let theme = Scope::from_entries([
+            ("scheme".to_string(), Member::Value(text_value(&self.theme_scheme))),
+            ("variant".to_string(), Member::Value(text_value(&self.theme_variant))),
+            (
+                "accent_color".to_string(),
+                Member::Value(text_value(&self.accent_color)),
+            ),
+            (
+                "corner_radius".to_string(),
+                Member::Value(text_value(&self.corner_radius)),
+            ),
+            (
+                "border_width".to_string(),
+                Member::Value(text_value(&self.border_width)),
+            ),
+            ("ui_scale".to_string(), Member::Value(text_value(&self.ui_scale))),
+            (
+                "animation_speed".to_string(),
+                Member::Value(text_value(&self.animation_speed)),
+            ),
+        ]);
+        let developer = Scope::from_entries([(
+            "remote_debugging".to_string(),
+            Member::Value(bool_value(self.remote_debugging)),
+        )]);
+
+        Scope::from_entries([
+            ("home_url".to_string(), Member::Value(text_value(&self.home_url))),
+            (
+                "search_url".to_string(),
+                Member::Value(text_value(&self.search_url)),
+            ),
+            (
+                "restore_session".to_string(),
+                Member::Value(bool_value(self.restore_session)),
+            ),
+            ("theme".to_string(), Member::Scope(theme)),
+            ("developer".to_string(), Member::Scope(developer)),
+        ])
     }
 
     /// Resets all appearance fields to their default values while keeping
@@ -349,9 +465,10 @@ mod tests {
 
     #[test]
     fn round_trip_persistence() {
-        let temp_dir = std::env::temp_dir().join(format!("nitium-test-settings-{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("nitium-test-settings-roundtrip-{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp_dir);
-        let path = temp_dir.join("settings.json");
+        let path = temp_dir.join("settings.ctmt");
 
         let settings = Settings {
             home_url: "https://example.com".into(),
@@ -370,6 +487,95 @@ mod tests {
         settings.save_to_path(&path).expect("save");
         let loaded = Settings::load_from_path(&path);
         assert_eq!(loaded, settings);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn fresh_save_writes_header_and_scope_blocks() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nitium-test-settings-format-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let path = temp_dir.join("settings.ctmt");
+
+        let settings = Settings::default();
+        settings.save_to_path(&path).expect("save");
+
+        let raw = fs::read_to_string(&path).expect("read");
+        assert!(raw.starts_with("::kind(nitium.settings, version: \"0.1.0\")\n\n"), "{raw}");
+        assert!(raw.contains("theme {\n"), "{raw}");
+        assert!(raw.contains("developer {\n"), "{raw}");
+        assert_eq!(Settings::load_from_path(&path), settings);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn save_preserves_comments_and_header() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nitium-test-settings-comments-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("settings.ctmt");
+
+        let hand_edited = r##"::kind(nitium.settings, version: "0.1.0")
+
+// General startup settings
+home_url: "https://example.org" // keep this comment
+search_url: "https://duckduckgo.com/?q=%s"
+restore_session: true
+
+// Appearance preferences
+theme {
+  scheme: origiri
+  variant: dark
+  accent_color: default
+  corner_radius: small
+  border_width: default
+  ui_scale: "1.0"
+  animation_speed: normal
+}
+
+developer {
+  remote_debugging: false
+}
+"##;
+        fs::write(&path, hand_edited).expect("write");
+
+        let mut settings = Settings::load_from_path(&path);
+        assert_eq!(settings.home_url, "https://example.org");
+        settings.theme_scheme = "catppuccin".into();
+        settings.save_to_path(&path).expect("save");
+
+        let updated = fs::read_to_string(&path).expect("read");
+        assert!(updated.contains("::kind(nitium.settings, version: \"0.1.0\")"), "{updated}");
+        assert!(updated.contains("// General startup settings"), "{updated}");
+        assert!(updated.contains("// keep this comment"), "{updated}");
+        assert!(updated.contains("// Appearance preferences"), "{updated}");
+        assert!(updated.contains("scheme: catppuccin"), "{updated}");
+        assert_eq!(Settings::load_from_path(&path), settings);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn dotted_keys_and_partial_files_load_cleanly() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nitium-test-settings-dotted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("mkdir");
+        let path = temp_dir.join("settings.ctmt");
+
+        fs::write(
+            &path,
+            "theme.scheme: tokyonight\ndeveloper.remote_debugging: true\n",
+        )
+        .expect("write");
+
+        let loaded = Settings::load_from_path(&path);
+        assert_eq!(loaded.theme_scheme, "tokyonight");
+        assert!(loaded.remote_debugging);
+        assert_eq!(loaded.home_url, Settings::default().home_url);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

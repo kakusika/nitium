@@ -1566,10 +1566,25 @@ name = "cotomet"
 version = "0.6.1"
 source = "git+https://github.com/tomet-lang/tomet.git#61a1d6dd4b9f8eb8247e78186cbc8fb4b2d7a25e"
 dependencies = [
+ "cotomet-edit",
  "cotomet-print",
  "tomet-ast",
  "tomet-ast-parser",
  "tomet-scalar",
+]
+
+[[package]]
+name = "cotomet-edit"
+version = "0.6.1"
+source = "git+https://github.com/tomet-lang/tomet.git#61a1d6dd4b9f8eb8247e78186cbc8fb4b2d7a25e"
+dependencies = [
+ "cotomet-print",
+ "tomet-ast",
+ "tomet-ast-parser",
+ "tomet-cst",
+ "tomet-cst-parser",
+ "tomet-scalar",
+ "tomet-spelling",
 ]
 
 [[package]]
@@ -6257,8 +6272,6 @@ dependencies = [
  "directories",
  "nitium-settings",
  "rusqlite",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -6291,8 +6304,7 @@ dependencies = [
 name = "nitium-settings"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
+ "cotomet",
  "thiserror 2.0.21",
 ]
 
