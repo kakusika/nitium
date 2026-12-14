@@ -153,6 +153,7 @@ impl BrowserApp {
             }
         }
         self.for_each_peer(BrowserApp::refresh_bookmarks_from_peer);
+        self.sync_bookmark_bar_all();
     }
 
     pub(super) fn open_bookmark_popover(&self) {

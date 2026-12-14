@@ -380,9 +380,10 @@ impl BrowserApp {
             BrowserEvent::MediaState {
                 tab,
                 playing,
+                has_media,
                 title,
             } => {
-                self.handle_media_state(tab, playing, title);
+                self.handle_media_state(tab, playing, has_media, title);
             }
             BrowserEvent::Dialog { owner, dialog } => self.queue_dialog(owner, dialog),
             BrowserEvent::ContextMenu { tab, menu } => self.open_menu(tab, menu),

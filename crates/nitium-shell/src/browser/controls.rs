@@ -17,6 +17,22 @@ use crate::MenuRow;
 
 use super::BrowserApp;
 
+/// Actions selectable from the hamburger application menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppMenuAction {
+    NewTab,
+    NewWindow,
+    ToggleSidePane,
+    ToggleBookmarkBar,
+    Bookmarks,
+    History,
+    Downloads,
+    Notes,
+    LivePages,
+    Settings,
+    Quit,
+}
+
 /// The popup menu currently shown, with what is needed to answer it.
 pub(super) enum Popup {
     /// Legacy/Servo menu backed by engine-provided entry indices.
@@ -33,6 +49,18 @@ pub(super) enum Popup {
         tab: TabId,
         commands: Vec<Option<MenuCommand>>,
     },
+    /// Bookmark bar folder dropdown / popout menu.
+    BookmarkBarFolder {
+        urls: Vec<Option<String>>,
+    },
+    /// Bookmark bar quick source switcher menu.
+    BookmarkBarSource {
+        source_ids: Vec<String>,
+    },
+    /// Application hamburger menu (New tab, New window, pages, Quit).
+    AppMenu {
+        actions: Vec<Option<AppMenuAction>>,
+    },
     Select {
         select: PageSelect,
         /// Identifiers of the options chosen so far (a multi-select is applied on close).
@@ -44,7 +72,10 @@ impl Popup {
     pub(super) fn control_id(&self) -> Option<ControlId> {
         match self {
             Popup::Menu(menu) | Popup::CustomPageMenu { menu, .. } => Some(menu.control_id()),
-            Popup::TabMenu { .. } => None,
+            Popup::TabMenu { .. }
+            | Popup::BookmarkBarFolder { .. }
+            | Popup::BookmarkBarSource { .. }
+            | Popup::AppMenu { .. } => None,
             Popup::Select { select, .. } => Some(select.control_id()),
         }
     }
@@ -661,6 +692,47 @@ impl BrowserApp {
                     _ => {}
                 }
             }
+            Some(Popup::BookmarkBarFolder { urls }) => {
+                self.hide_popup();
+                if let Some(Some(url)) = urls.get(index) {
+                    self.open_bookmark_bar_item(url, true);
+                }
+            }
+            Some(Popup::BookmarkBarSource { source_ids }) => {
+                self.hide_popup();
+                if let Some(id) = source_ids.get(index) {
+                    self.set_bookmark_bar_source(id);
+                }
+            }
+            Some(Popup::AppMenu { actions }) => {
+                self.hide_popup();
+                match actions.get(index).copied().flatten() {
+                    Some(AppMenuAction::NewTab) => self.new_tab(),
+                    Some(AppMenuAction::NewWindow) => self.host.open_new_window(Vec::new()),
+                    Some(AppMenuAction::ToggleSidePane) => self.toggle_sidebar(),
+                    Some(AppMenuAction::ToggleBookmarkBar) => self.toggle_bookmark_bar(),
+                    Some(AppMenuAction::Bookmarks) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::Bookmarks);
+                    }
+                    Some(AppMenuAction::History) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::History);
+                    }
+                    Some(AppMenuAction::Downloads) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::Downloads);
+                    }
+                    Some(AppMenuAction::Notes) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::Notes);
+                    }
+                    Some(AppMenuAction::LivePages) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::Live);
+                    }
+                    Some(AppMenuAction::Settings) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::Settings);
+                    }
+                    Some(AppMenuAction::Quit) => self.quit_app(),
+                    None => {}
+                }
+            }
             Some(Popup::Select { select, mut chosen }) => {
                 let choice = select.choices().get(index).cloned();
                 match choice {
@@ -715,6 +787,129 @@ impl BrowserApp {
         if let Some(browser) = self.controls() {
             browser.set_menu_visible(false);
         }
+    }
+
+    /// Opens the main application hamburger menu at window coordinates `(x, y)`.
+    pub(super) fn open_app_menu(&self, x: f32, y: f32) {
+        let side_pane_open = self.browser().is_some_and(|b| b.get_sidebar_open());
+        let bookmark_bar_visible = self.settings.borrow().bookmark_bar_visible;
+
+        let mut rows = Vec::new();
+        let mut actions = Vec::new();
+
+        let push_item = |rows: &mut Vec<MenuRow>,
+                         actions: &mut Vec<Option<AppMenuAction>>,
+                         label: &str,
+                         icon: &str,
+                         action: AppMenuAction| {
+            rows.push(MenuRow {
+                label: label.into(),
+                icon: icon.into(),
+                enabled: true,
+                separator: false,
+                checked: false,
+                heading: false,
+                indented: false,
+            });
+            actions.push(Some(action));
+        };
+        let push_sep = |rows: &mut Vec<MenuRow>, actions: &mut Vec<Option<AppMenuAction>>| {
+            rows.push(MenuRow {
+                label: SharedString::new(),
+                icon: SharedString::new(),
+                enabled: false,
+                separator: true,
+                checked: false,
+                heading: false,
+                indented: false,
+            });
+            actions.push(None);
+        };
+
+        push_item(&mut rows, &mut actions, "New tab", "plus", AppMenuAction::NewTab);
+        push_item(
+            &mut rows,
+            &mut actions,
+            "New window",
+            "app-window",
+            AppMenuAction::NewWindow,
+        );
+        push_sep(&mut rows, &mut actions);
+        push_item(
+            &mut rows,
+            &mut actions,
+            if side_pane_open {
+                "Hide side pane"
+            } else {
+                "Show side pane"
+            },
+            "sidebar",
+            AppMenuAction::ToggleSidePane,
+        );
+        push_item(
+            &mut rows,
+            &mut actions,
+            if bookmark_bar_visible {
+                "Hide bookmark bar"
+            } else {
+                "Show bookmark bar"
+            },
+            "bookmark",
+            AppMenuAction::ToggleBookmarkBar,
+        );
+        push_sep(&mut rows, &mut actions);
+        push_item(
+            &mut rows,
+            &mut actions,
+            "Bookmarks",
+            "bookmark",
+            AppMenuAction::Bookmarks,
+        );
+        push_item(
+            &mut rows,
+            &mut actions,
+            "History",
+            "history",
+            AppMenuAction::History,
+        );
+        push_item(
+            &mut rows,
+            &mut actions,
+            "Downloads",
+            "download",
+            AppMenuAction::Downloads,
+        );
+        push_item(&mut rows, &mut actions, "Notes", "pencil", AppMenuAction::Notes);
+        push_item(
+            &mut rows,
+            &mut actions,
+            "Live Pages",
+            "activity",
+            AppMenuAction::LivePages,
+        );
+        push_item(
+            &mut rows,
+            &mut actions,
+            "Settings",
+            "settings",
+            AppMenuAction::Settings,
+        );
+        push_sep(&mut rows, &mut actions);
+        push_item(&mut rows, &mut actions, "Quit Nitium", "x", AppMenuAction::Quit);
+
+        self.show_popup(rows, x, y, 220.0, true, Popup::AppMenu { actions });
+    }
+
+    /// Saves all open window and workspace sessions and exits the application cleanly.
+    pub(super) fn quit_app(&self) {
+        self.save_open_windows();
+        let active_ws = self.active_workspace_id();
+        self.save_workspace_session(&active_ws);
+        self.for_each_peer(|peer| {
+            let ws = peer.active_workspace_id();
+            peer.save_workspace_session(&ws);
+        });
+        let _ = slint::quit_event_loop();
     }
 
     pub(super) fn focus_page(&self) {

@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -67,6 +67,13 @@ export global BrowserLogic {
     callback workspace-search-changed(string);
     callback workspace-search-accept(string);
     callback toggle-sidebar();
+    in property <bool> bookmark-bar-visible: true;
+    in property <string> bookmark-bar-source-label: "Bookmarks";
+    in property <[BookmarkBarItem]> bookmark-bar-items;
+    callback toggle-bookmark-bar();
+    callback open-bookmark-bar-item(string, bool);
+    callback open-bookmark-bar-folder(string, length, length);
+    callback open-bookmark-bar-source-menu(length, length);
     callback navigate(string);
     callback back();
     callback forward();
@@ -91,6 +98,7 @@ export global BrowserLogic {
     callback toggle-mute-tab(int);
     callback create-note();
     callback new-window();
+    callback open-app-menu(length, length);
 }
 
 /// Engine-driven page overlays: JavaScript/permission/auth dialogs, `<input type=color>`,
@@ -158,6 +166,9 @@ export global SettingsLogic {
     in property <string> settings-ui-scale: "1.0";
     in property <string> settings-animation-speed: "normal";
     in property <string> settings-tab-bar-layout: "horizontal";
+    in-out property <bool> settings-bookmark-bar-visible: true;
+    in property <string> settings-bookmark-bar-source: "bookmarks";
+    in property <[BookmarkBarSourceOption]> bookmark-bar-sources;
     in-out property <string> settings-download-dir: "";
     /// Let Firefox DevTools connect (applied at the next start).
     in-out property <bool> settings-remote-debugging: false;
@@ -176,6 +187,8 @@ export global SettingsLogic {
     callback set-ui-scale(string);
     callback set-animation-speed(string);
     callback set-tab-bar-layout(string);
+    callback set-bookmark-bar-visible(bool);
+    callback set-bookmark-bar-source(string);
     callback set-download-dir(string);
     callback browse-download-dir();
     callback reset-appearance();
@@ -300,10 +313,13 @@ export global LibraryLogic {
     in property <[SuggestionInfo]> start-suggestions;
 
     // Live Pages (`nitium://live`) & Media Controller
+    in-out property <bool> media-popover-open: false;
+    in property <int> media-playing-count: 0;
     in property <[LivePageItem]> live-pages-list;
     in property <[LivePageItem]> live-media-list;
     in property <int> live-pages-count: 0;
     in-out property <string> live-pages-filter: "";
+    callback toggle-media-popover();
     callback filter-live-pages(string);
     callback refresh-live-pages();
     callback jump-to-live-page(string, int);

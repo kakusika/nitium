@@ -62,6 +62,14 @@ fn from_scope(body: &Scope) -> Settings {
         &mut settings.tab_bar_layout,
         lookup_nested(body, "layout", "tab_bar"),
     );
+    assign_bool(
+        &mut settings.bookmark_bar_visible,
+        lookup_nested(body, "layout", "bookmark_bar"),
+    );
+    assign_str(
+        &mut settings.bookmark_bar_source,
+        lookup_nested(body, "layout", "bookmark_bar_source"),
+    );
 
     assign_str(
         &mut settings.bookmarks_view_mode,
@@ -111,10 +119,20 @@ fn to_scope(settings: &Settings) -> Scope {
             Member::Value(text_value(&settings.animation_speed)),
         ),
     ]);
-    let layout = Scope::from_entries([(
-        "tab_bar".to_string(),
-        Member::Value(text_value(&settings.tab_bar_layout)),
-    )]);
+    let layout = Scope::from_entries([
+        (
+            "tab_bar".to_string(),
+            Member::Value(text_value(&settings.tab_bar_layout)),
+        ),
+        (
+            "bookmark_bar".to_string(),
+            Member::Value(bool_value(settings.bookmark_bar_visible)),
+        ),
+        (
+            "bookmark_bar_source".to_string(),
+            Member::Value(text_value(&settings.bookmark_bar_source)),
+        ),
+    ]);
     let bookmarks = Scope::from_entries([
         (
             "view_mode".to_string(),
@@ -232,6 +250,8 @@ mod tests {
             ui_scale: "1.2".into(),
             animation_speed: "fast".into(),
             tab_bar_layout: "vertical".into(),
+            bookmark_bar_visible: false,
+            bookmark_bar_source: "workspace:current".into(),
             bookmarks_view_mode: "masonry".into(),
             bookmarks_card_size: "small".into(),
             bookmarks_show_thumbnails: false,

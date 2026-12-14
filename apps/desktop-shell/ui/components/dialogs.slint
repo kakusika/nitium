@@ -195,6 +195,7 @@ export component ColorDialog inherits ModalDialog {
 /// Maps canonical menu icon names from `nitium-core::menus` to `TablerIcons`.
 export global MenuIconMap {
     public pure function resolve(name: string) -> image {
+        if name == "activity" { return TablerIcons.activity; }
         if name == "app-window" { return TablerIcons.app-window; }
         if name == "arrow-left" { return TablerIcons.arrow-left; }
         if name == "arrow-right" { return TablerIcons.arrow-right; }
@@ -204,6 +205,7 @@ export global MenuIconMap {
         if name == "copy-plus" { return TablerIcons.copy-plus; }
         if name == "download" { return TablerIcons.download; }
         if name == "external-link" { return TablerIcons.external-link; }
+        if name == "history" { return TablerIcons.history; }
         if name == "link" { return TablerIcons.link; }
         if name == "pencil" { return TablerIcons.pencil; }
         if name == "photo" { return TablerIcons.photo; }
@@ -214,6 +216,8 @@ export global MenuIconMap {
         if name == "scissors" { return TablerIcons.scissors; }
         if name == "search" { return TablerIcons.search; }
         if name == "select-all" { return TablerIcons.select-all; }
+        if name == "settings" { return TablerIcons.settings; }
+        if name == "sidebar" { return TablerIcons.layout-sidebar-left-collapse; }
         if name == "trash" { return TablerIcons.trash; }
         if name == "x" { return TablerIcons.x; }
         return TablerIcons.check;

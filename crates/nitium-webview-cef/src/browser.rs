@@ -260,9 +260,15 @@ impl InProcessState {
                 HostEvent::MediaState {
                     tab,
                     playing,
+                    has_media,
                     title,
                 } => {
-                    (self.on_event)(BrowserEvent::MediaState { tab, playing, title });
+                    (self.on_event)(BrowserEvent::MediaState {
+                        tab,
+                        playing,
+                        has_media,
+                        title,
+                    });
                 }
             }
         }

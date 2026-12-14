@@ -64,6 +64,7 @@ pub enum Shortcut {
     NewNote,
     /// Toggle the vertical sidebar (Cmd/Ctrl+B).
     ToggleSidebar,
+    ToggleBookmarkBar,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -177,6 +178,7 @@ pub fn resolve(text: &str, mods: Modifiers) -> Option<Shortcut> {
         ('m', true) => Some(Shortcut::Notes),
         ('n', true) => Some(Shortcut::NewNote),
         ('b', false) => Some(Shortcut::ToggleSidebar),
+        ('b', true) => Some(Shortcut::ToggleBookmarkBar),
         _ => None,
     }
 }
@@ -247,7 +249,8 @@ mod tests {
         fn toggle_sidebar() {
             assert_eq!(resolve("b", CTRL), Some(Shortcut::ToggleSidebar));
             assert_eq!(resolve("B", CTRL), Some(Shortcut::ToggleSidebar));
-            assert_eq!(resolve("b", ctrl_shift()), None);
+            assert_eq!(resolve("b", ctrl_shift()), Some(Shortcut::ToggleBookmarkBar));
+            assert_eq!(resolve("B", ctrl_shift()), Some(Shortcut::ToggleBookmarkBar));
             assert_eq!(
                 resolve(
                     "b",

@@ -467,6 +467,7 @@ pub(crate) enum HostEvent {
     MediaState {
         tab: TabId,
         playing: bool,
+        has_media: bool,
         title: Option<String>,
     },
 }

@@ -28,6 +28,8 @@ pub struct TabEntry {
     pub note: Option<String>,
     /// Whether this tab is currently playing audio/video.
     pub audible: bool,
+    /// Whether this tab currently has a playable `<video>`/`<audio>` element (even if paused).
+    pub has_media: bool,
     /// Whether audio output for this tab is muted.
     pub muted: bool,
     /// Optional MediaSession title reported by active media playback.
@@ -49,6 +51,7 @@ impl TabEntry {
             custom_title: None,
             note: None,
             audible: false,
+            has_media: false,
             muted: false,
             media_title: None,
         }
@@ -68,6 +71,7 @@ impl TabEntry {
             custom_title: None,
             note: None,
             audible: false,
+            has_media: false,
             muted: false,
             media_title: None,
         }
@@ -331,6 +335,7 @@ impl TabList {
         tab.can_go_back = false;
         tab.can_go_forward = false;
         tab.audible = false;
+        tab.has_media = false;
         tab.muted = false;
         tab.media_title = None;
         Some(index)
@@ -350,6 +355,7 @@ impl TabList {
         tab.can_go_back = false;
         tab.can_go_forward = false;
         tab.audible = false;
+        tab.has_media = false;
         tab.muted = false;
         tab.media_title = None;
         Some(index)

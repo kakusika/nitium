@@ -24,8 +24,10 @@ import { TabVisuals, BrowserTab, SidebarTab, SidebarFolderRow } from "components
 import { BrowserBar, FindBar } from "components/bars.slint";
 import { PageDialog, ColorDialog, MenuLayer } from "components/dialogs.slint";
 import { WorkspaceMenu, TabEditPopover, BookmarkPopover } from "components/menus.slint";
+import { HorizontalBookmarkBar, VerticalBookmarkBar } from "components/bookmark_bar.slint";
 import { PasswordsButton, PasswordsPopover } from "components/passwords.slint";
 import { DownloadsButton, DownloadsPopover } from "components/downloads.slint";
+import { MediaButton, MediaPopover } from "components/media.slint";
 import {
     LibraryNavButtons,
     NavButtons,
@@ -167,6 +169,10 @@ export component AppWindow inherits Window {
                 LibraryLogic.downloads-popover-open = false;
                 return accept;
             }
+            if LibraryLogic.media-popover-open && event.text == Key.Escape {
+                LibraryLogic.media-popover-open = false;
+                return accept;
+            }
             if PasswordsLogic.popover-open && event.text == Key.Escape {
                 PasswordsLogic.popover-open = false;
                 return accept;
@@ -190,15 +196,41 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
 
-            // Vertical mode left sidebar (Arc/Zen style).
+            // Vertical mode far-left bookmark bar (to the left of the vertical tab sidebar).
             Rectangle {
-                visible: root.vertical-mode && BrowserLogic.sidebar-open;
+                horizontal-stretch: 0;
+                width: (root.vertical-mode && BrowserLogic.bookmark-bar-visible) ? 40px : 0px;
+                visible: self.width > 0.5px;
+                clip: true;
+
+                animate width {
+                    duration: Tokens.anim-short * 1ms;
+                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                }
+
+                VerticalBookmarkBar {
+                    x: parent.width - 40px;
+                    width: 40px;
+                    height: 100%;
+                }
+            }
+
+            // Vertical mode left side pane (Arc/Zen style) with smooth drawer slide animation.
+            Rectangle {
+                horizontal-stretch: 0;
                 width: (root.vertical-mode && BrowserLogic.sidebar-open) ? root.sidebar-width : 0px;
+                visible: self.width > 0.5px;
                 background: Tokens.layer;
                 clip: true;
 
+                animate width {
+                    duration: sidebar-resize-handle.pressed ? 0ms : Tokens.anim-short * 1ms;
+                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                }
+
                 VerticalLayout {
-                    width: 100%;
+                    x: parent.width - root.sidebar-width;
+                    width: root.sidebar-width;
                     height: 100%;
                     padding-left: Tokens.spacing-small;
                     padding-right: Tokens.spacing-small + max(1px, Tokens.border-width);
@@ -206,17 +238,10 @@ export component AppWindow inherits Window {
                     padding-bottom: Tokens.spacing-small;
                     spacing: Tokens.spacing-small;
 
-                    // 1. Top nav row: sidebar collapse, Back, Forward, Reload, Bookmark star.
+                    // 1. Top nav row: Back, Forward, Reload, Bookmark star, Passwords, Downloads.
                     HorizontalLayout {
                         vertical-stretch: 0;
                         spacing: 2px;
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.layout-sidebar-left-collapse;
-                            accessible-label: "Collapse sidebar";
-                            clicked => { BrowserLogic.toggle-sidebar(); }
-                        }
 
                         NavButtons {
                             ground: Ground.surface;
@@ -246,7 +271,34 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // 2. Compact address bar.
+                    // 2. Utility row (Bookmarks, History, Notes, Live, Media, Settings) above address bar.
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 2px;
+
+                        LibraryNavButtons {
+                            ground: Ground.surface;
+                        }
+
+                        sidebar-media-button := MediaButton {
+                            ground: Ground.surface;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.settings;
+                            selected: BrowserLogic.active-page == "settings";
+                            accessible-label: "Settings";
+                            clicked => { BrowserLogic.open-settings(); }
+                        }
+                    }
+
+                    // 3. Compact address bar.
                     FocusScope {
                         vertical-stretch: 0;
                         height: Tokens.control-height;
@@ -627,33 +679,6 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-
-                    // 6. Bottom utility row: Separator + Bookmarks, History, Settings.
-                    Separator {
-                        ground: Ground.surface;
-                    }
-
-                    HorizontalLayout {
-                        vertical-stretch: 0;
-                        spacing: 2px;
-
-                        LibraryNavButtons {
-                            ground: Ground.surface;
-                        }
-
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.settings;
-                            selected: BrowserLogic.active-page == "settings";
-                            accessible-label: "Settings";
-                            clicked => { BrowserLogic.open-settings(); }
-                        }
-                    }
                 }
 
                 // Drag resize handle & 1px right border.
@@ -815,6 +840,10 @@ export component AppWindow inherits Window {
                             ground: Ground.surface;
                         }
 
+                        toolbar-media-button := MediaButton {
+                            ground: Ground.surface;
+                        }
+
                         LibraryNavButtons {
                             ground: Ground.surface;
                         }
@@ -834,6 +863,24 @@ export component AppWindow inherits Window {
                         border-radius: 0px;
                         ground: Ground.surface;
                         indeterminate: true;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 0;
+                    height: (!root.vertical-mode && BrowserLogic.bookmark-bar-visible) ? 32px : 0px;
+                    visible: self.height > 0.5px;
+                    clip: true;
+
+                    animate height {
+                        duration: Tokens.anim-short * 1ms;
+                        easing: cubic-bezier(0.22, 1, 0.36, 1);
+                    }
+
+                    HorizontalBookmarkBar {
+                        y: parent.height - 32px;
+                        width: 100%;
+                        height: 32px;
                     }
                 }
 
@@ -914,7 +961,7 @@ export component AppWindow inherits Window {
                         indeterminate: true;
                     }
 
-                    if root.vertical-mode && !BrowserLogic.sidebar-open: Raised {
+                    if root.vertical-mode && !BrowserLogic.sidebar-open && !BrowserLogic.bookmark-bar-visible: Raised {
                         x: Tokens.spacing-small;
                         y: Tokens.spacing-small;
                         width: Tokens.control-height;
@@ -1002,6 +1049,18 @@ export component AppWindow inherits Window {
             ? (sidebar-downloads-button.absolute-position.y + sidebar-downloads-button.height)
             : (toolbar-downloads-button.absolute-position.y + toolbar-downloads-button.height)) + 4px;
         close => { LibraryLogic.downloads-popover-open = false; }
+    }
+
+    if LibraryLogic.media-popover-open: MediaPopover {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        anchor-x: root.vertical-mode ? sidebar-media-button.absolute-position.x : toolbar-media-button.absolute-position.x;
+        anchor-y: (root.vertical-mode
+            ? (sidebar-media-button.absolute-position.y + sidebar-media-button.height)
+            : (toolbar-media-button.absolute-position.y + toolbar-media-button.height)) + 4px;
+        close => { LibraryLogic.media-popover-open = false; }
     }
 
     if root.dragging-tab || root.dragging-folder: TabDragGhost {

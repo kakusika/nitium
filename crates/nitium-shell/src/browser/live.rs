@@ -71,6 +71,7 @@ impl BrowserApp {
         let mut all_live = Vec::new();
         let mut media_items = Vec::new();
         let mut total_count = 0i32;
+        let mut playing_count = 0i32;
 
         for (ws_id, ws_name) in &ws_meta {
             let Some(list) = shared.list(ws_id) else {
@@ -81,6 +82,9 @@ impl BrowserApp {
                     continue;
                 }
                 total_count += 1;
+                if entry.audible {
+                    playing_count += 1;
+                }
                 let visible = visible_tabs.contains(&entry.id);
                 let display_title = entry
                     .custom_title
@@ -114,7 +118,7 @@ impl BrowserApp {
                     favicon: favicon.unwrap_or_default(),
                 };
 
-                if entry.audible || entry.muted {
+                if entry.audible || entry.has_media || entry.muted {
                     media_items.push(item.clone());
                 }
 
@@ -138,9 +142,24 @@ impl BrowserApp {
                 .then_with(|| b.pinned.cmp(&a.pinned))
         });
 
+        // Sort media items: actively playing first, then paused/muted.
+        media_items.sort_by(|a, b| b.audible.cmp(&a.audible).then_with(|| b.visible.cmp(&a.visible)));
+
         library.set_live_pages_count(total_count);
+        library.set_media_playing_count(playing_count);
         library.set_live_pages_list(ModelRc::new(VecModel::from(all_live)));
         library.set_live_media_list(ModelRc::new(VecModel::from(media_items)));
+    }
+
+    pub(super) fn toggle_media_popover(&self) {
+        let Some(library) = self.library() else {
+            return;
+        };
+        let next = !library.get_media_popover_open();
+        library.set_media_popover_open(next);
+        if next {
+            self.refresh_live_pages();
+        }
     }
 
     pub(super) fn refresh_live_pages(&self) {
@@ -153,14 +172,34 @@ impl BrowserApp {
     }
 
     pub(super) fn refresh_live_pages_if_open(&self) {
-        if let Some(browser) = self.browser()
-            && browser.get_active_page() == InternalPage::Live.id()
-        {
-            let filter = self
-                .library()
-                .map(|l| l.get_live_pages_filter().to_string())
-                .unwrap_or_default();
+        let Some(library) = self.library() else {
+            return;
+        };
+        let live_open = self
+            .browser()
+            .is_some_and(|b| b.get_active_page() == InternalPage::Live.id());
+        let popover_open = library.get_media_popover_open();
+        if live_open || popover_open {
+            let filter = library.get_live_pages_filter().to_string();
             self.populate_live_pages(&filter);
+        } else {
+            // Keep the toolbar playing-indicator dot accurate even when closed.
+            let playing = {
+                let shared = self.shared_tabs.borrow();
+                let mut count = 0i32;
+                for ws in self.workspaces.borrow().list() {
+                    if let Some(list) = shared.list(&ws.id) {
+                        for entry in list.entries() {
+                            if entry.loaded && entry.audible && !input::is_internal_url(&entry.url)
+                            {
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+                count
+            };
+            library.set_media_playing_count(playing);
         }
     }
 
@@ -169,9 +208,16 @@ impl BrowserApp {
         self.for_each_peer(BrowserApp::refresh_live_pages_if_open);
     }
 
-    pub(super) fn handle_media_state(&self, tab: TabId, playing: bool, title: Option<String>) {
+    pub(super) fn handle_media_state(
+        &self,
+        tab: TabId,
+        playing: bool,
+        has_media: bool,
+        title: Option<String>,
+    ) {
         self.update_row(tab, |entry| {
             entry.audible = playing;
+            entry.has_media = has_media || playing;
             entry.media_title = title;
         });
         self.refresh_live_pages_all();

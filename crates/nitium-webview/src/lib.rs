@@ -99,10 +99,11 @@ pub enum BrowserEvent {
     },
     /// A download was cancelled.
     DownloadCancelled { tab: TabId, id: u32 },
-    /// Media playback state reported for `tab` (e.g. playing `<video>`/`<audio>` and optional MediaSession title).
+    /// Media playback state reported for `tab` (e.g. playing or paused `<video>`/`<audio>` and optional MediaSession title).
     MediaState {
         tab: TabId,
         playing: bool,
+        has_media: bool,
         title: Option<String>,
     },
 }

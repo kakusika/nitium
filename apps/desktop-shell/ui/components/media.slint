@@ -1,0 +1,243 @@
+import {
+    IconButton,
+    Raised,
+    Separator,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import {
+    Tokens,
+    Ground,
+    LivePageItem,
+    BrowserLogic,
+    LibraryLogic,
+} from "@nitium_shell";
+
+/// Toolbar / sidebar button for the Media Controller popover, with an accent indicator dot
+/// when any tab is actively playing media.
+export component MediaButton inherits Rectangle {
+    in property <Ground> ground: Ground.surface;
+
+    width: Tokens.control-height;
+    height: Tokens.control-height;
+
+    IconButton {
+        width: 100%;
+        height: 100%;
+        ground: root.ground;
+        icon: TablerIcons.volume;
+        selected: LibraryLogic.media-popover-open;
+        accessible-label: "Media Controller";
+        clicked => { LibraryLogic.toggle-media-popover(); }
+    }
+
+    if LibraryLogic.media-playing-count > 0: Rectangle {
+        x: parent.width - 9px;
+        y: 5px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Tokens.accent;
+    }
+}
+
+/// One media tab row inside the Media Controller popover (supports playing, paused, and muted states).
+component MediaPopoverRow inherits Wash {
+    in property <LivePageItem> item;
+    callback jump-requested();
+
+    ground: Ground.raised;
+    border-radius: Tokens.corner-radius;
+    height: 52px;
+    highlighted: row-touch.has-hover
+        || play-btn.highlighted
+        || mute-btn.highlighted
+        || jump-btn.highlighted;
+
+    row-touch := TouchArea {}
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        // Favicon or media fallback icon
+        VerticalLayout {
+            alignment: center;
+            width: 18px;
+            if root.item.has-favicon: Image {
+                width: 16px;
+                height: 16px;
+                source: root.item.favicon;
+                image-fit: contain;
+            }
+            if !root.item.has-favicon: Icon {
+                width: 16px;
+                height: 16px;
+                source: TablerIcons.volume;
+                colorize: root.item.audible ? Tokens.accent : Tokens.on(Ground.raised).text-secondary;
+            }
+        }
+
+        // Media title + state / workspace subtitle
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.item.media-title;
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-small;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: (root.item.audible ? "Playing" : "Paused")
+                    + (root.item.muted ? " (Muted)" : "")
+                    + " · "
+                    + root.item.workspace-name;
+                color: root.item.audible ? Tokens.accent : Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small - 1px;
+                overflow: elide;
+            }
+        }
+
+        // Play / Pause
+        VerticalLayout {
+            alignment: center;
+            play-btn := IconButton {
+                ground: Ground.raised;
+                size: 26px;
+                icon-size: 14px;
+                icon: root.item.audible ? TablerIcons.player-pause : TablerIcons.player-play;
+                accessible-label: root.item.audible ? "Pause media" : "Play media";
+                clicked => { LibraryLogic.toggle-media-live-page(root.item.tab-id); }
+            }
+        }
+
+        // Mute / Unmute
+        VerticalLayout {
+            alignment: center;
+            mute-btn := IconButton {
+                ground: Ground.raised;
+                size: 26px;
+                icon-size: 14px;
+                icon: root.item.muted ? TablerIcons.volume-off : TablerIcons.volume;
+                accessible-label: root.item.muted ? "Unmute" : "Mute";
+                clicked => { LibraryLogic.toggle-mute-live-page(root.item.tab-id); }
+            }
+        }
+
+        // Jump to tab
+        VerticalLayout {
+            alignment: center;
+            jump-btn := IconButton {
+                ground: Ground.raised;
+                size: 26px;
+                icon-size: 14px;
+                icon: TablerIcons.external-link;
+                accessible-label: "Jump to page";
+                clicked => {
+                    root.jump-requested();
+                    LibraryLogic.jump-to-live-page(root.item.workspace-id, root.item.tab-id);
+                }
+            }
+        }
+    }
+}
+
+/// Anchored Media Controller popover listing all playing and paused media tabs across workspaces.
+export component MediaPopover inherits Rectangle {
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    callback close();
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close(); }
+    }
+
+    Raised {
+        width: 360px;
+        height: min(420px, panel.preferred-height);
+        x: max(Tokens.spacing-medium, min(root.anchor-x, root.width - self.width - Tokens.spacing-medium));
+        y: max(Tokens.spacing-medium, min(root.anchor-y, root.height - self.height - Tokens.spacing-medium));
+        clip: true;
+
+        TouchArea {}
+
+        panel := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Media Controller";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-normal;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    size: 26px;
+                    icon-size: 14px;
+                    icon: TablerIcons.refresh;
+                    accessible-label: "Refresh media list";
+                    clicked => { LibraryLogic.refresh-live-pages(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    size: 26px;
+                    icon-size: 14px;
+                    icon: TablerIcons.activity;
+                    accessible-label: "Open Live Pages";
+                    clicked => {
+                        root.close();
+                        BrowserLogic.open-live-pages();
+                    }
+                }
+            }
+
+            Separator { ground: Ground.raised; }
+
+            if LibraryLogic.live-media-list.length == 0: Rectangle {
+                height: 72px;
+                Text {
+                    text: "No media tabs loaded.";
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if LibraryLogic.live-media-list.length > 0: list := Flickable {
+                vertical-stretch: 1;
+                height: min(320px, list-col.preferred-height);
+                content-height: list-col.preferred-height;
+                content-width: self.width;
+
+                list-col := VerticalLayout {
+                    width: list.width;
+                    spacing: 2px;
+                    alignment: start;
+
+                    for item in LibraryLogic.live-media-list: MediaPopoverRow {
+                        item: item;
+                        jump-requested => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+}

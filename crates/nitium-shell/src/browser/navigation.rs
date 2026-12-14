@@ -230,6 +230,7 @@ impl BrowserApp {
             Shortcut::PreviousWorkspace => self.switch_workspace_relative(-1),
             Shortcut::NextWorkspace => self.switch_workspace_relative(1),
             Shortcut::ToggleSidebar => self.toggle_sidebar(),
+            Shortcut::ToggleBookmarkBar => self.toggle_bookmark_bar(),
             Shortcut::SelectTab(index) => self.select_index(index),
             Shortcut::SelectLastTab => {
                 let last = self.with_active_list(|list| list.last_id());

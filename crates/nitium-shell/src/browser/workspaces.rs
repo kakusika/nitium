@@ -122,6 +122,7 @@ impl BrowserApp {
     pub(super) fn save_workspace_and_sync_peers(&self, id: &str) {
         self.save_workspace_file(id);
         self.sync_peers_for_workspace(id);
+        self.sync_bookmark_bar_all();
     }
 
     pub(super) fn touch_workspace_mru(&self, id: &str) {
@@ -246,6 +247,7 @@ impl BrowserApp {
 
         self.activate_current_workspace_tab();
         self.sync_workspaces_local();
+        self.sync_bookmark_bar_local();
         self.save_open_windows();
     }
 

@@ -404,6 +404,33 @@ export component SettingsPage inherits Rectangle {
                                 synced-id: SettingsLogic.settings-tab-bar-layout;
                                 selected(id) => { SettingsLogic.set-tab-bar-layout(id); }
                             }
+
+                            Separator {
+                                ground: Ground.surface;
+                            }
+
+                            ToggleSwitch {
+                                text: "Show bookmark bar (Ctrl+Shift+B)";
+                                checked <=> SettingsLogic.settings-bookmark-bar-visible;
+                                toggled(checked) => { SettingsLogic.set-bookmark-bar-visible(checked); }
+                            }
+
+                            if SettingsLogic.settings-bookmark-bar-visible: FieldLabel {
+                                text: "Bookmark bar source (renders an existing collection or workspace tree)";
+                                wrap: word-wrap;
+                            }
+
+                            if SettingsLogic.settings-bookmark-bar-visible: VerticalLayout {
+                                spacing: Tokens.spacing-small;
+
+                                for src in SettingsLogic.bookmark-bar-sources: ActionButton {
+                                    text: src.label;
+                                    emphasis: SettingsLogic.settings-bookmark-bar-source == src.id
+                                        ? ButtonEmphasis.primary
+                                        : ButtonEmphasis.normal;
+                                    clicked => { SettingsLogic.set-bookmark-bar-source(src.id); }
+                                }
+                            }
                         }
 
                         if root.active-category == 0 && content-pane.width >= 760px: HorizontalLayout {

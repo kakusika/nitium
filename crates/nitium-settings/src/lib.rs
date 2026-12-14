@@ -40,6 +40,11 @@ pub struct Settings {
     pub animation_speed: String,
     /// Tab bar layout preset (`"horizontal"`, `"vertical"`).
     pub tab_bar_layout: String,
+    /// Whether the adaptive bookmark bar is shown.
+    pub bookmark_bar_visible: bool,
+    /// Which existing tree the bookmark bar renders:
+    /// `"bookmarks"`, `"collection:<path>"`, `"workspace:current"`, or `"workspace:<id>"`.
+    pub bookmark_bar_source: String,
     /// Bookmarks page view mode (`"grid"`, `"masonry"`, `"list"`).
     pub bookmarks_view_mode: String,
     /// Bookmarks page card size (`"small"`, `"medium"`, `"large"`).
@@ -67,6 +72,8 @@ impl Default for Settings {
             ui_scale: "1.0".to_string(),
             animation_speed: "normal".to_string(),
             tab_bar_layout: "horizontal".to_string(),
+            bookmark_bar_visible: true,
+            bookmark_bar_source: "bookmarks".to_string(),
             bookmarks_view_mode: "grid".to_string(),
             bookmarks_card_size: "medium".to_string(),
             bookmarks_show_thumbnails: true,
@@ -150,6 +157,8 @@ mod tests {
             ui_scale: "1.5".into(),
             animation_speed: "none".into(),
             tab_bar_layout: "vertical".into(),
+            bookmark_bar_visible: false,
+            bookmark_bar_source: "workspace:current".into(),
             bookmarks_view_mode: "masonry".into(),
             bookmarks_card_size: "large".into(),
             bookmarks_show_thumbnails: false,
@@ -191,6 +200,8 @@ mod tests {
             ui_scale: "3.0".into(),
             animation_speed: "instant".into(),
             tab_bar_layout: "diagonal".into(),
+            bookmark_bar_visible: true,
+            bookmark_bar_source: "bookmarks".into(),
             bookmarks_view_mode: "carousel".into(),
             bookmarks_card_size: "giant".into(),
             bookmarks_show_thumbnails: true,

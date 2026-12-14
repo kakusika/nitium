@@ -184,3 +184,19 @@ export struct LivePageItem {
     has-favicon: bool,
     favicon: image,
 }
+
+/// One entry on the adaptive bookmark bar (either a folder or a bookmark link).
+export struct BookmarkBarItem {
+    is-folder: bool,
+    folder-path: string,
+    label: string,
+    url: string,
+    has-favicon: bool,
+    favicon: image,
+}
+
+/// One selectable source option for the bookmark bar (Settings and quick switcher).
+export struct BookmarkBarSourceOption {
+    id: string,
+    label: string,
+}

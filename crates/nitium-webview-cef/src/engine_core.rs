@@ -902,11 +902,12 @@ impl CefEngineCore {
                             }
                         } else if self.media_req_ids.remove(&id) {
                             if let Ok(json) = result
-                                && let Some((playing, title)) = parse_media_state(&json)
+                                && let Some((playing, has_media, title)) = parse_media_state(&json)
                             {
                                 tab_events.push(HostEvent::MediaState {
                                     tab: tab_id,
                                     playing,
+                                    has_media,
                                     title,
                                 });
                             }
@@ -1064,8 +1065,9 @@ impl CefEngineCore {
 const MEDIA_PROBE_JS: &str = r#"(() => {
   const els = Array.from(document.querySelectorAll('video, audio'));
   const playing = els.some(m => !m.paused && !m.ended && m.readyState > 0);
+  const hasMedia = playing || els.some(m => m.readyState > 0 || !!(m.currentSrc || m.src));
   const title = (navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title) || '';
-  return JSON.stringify({ playing, title });
+  return JSON.stringify({ playing, hasMedia, title });
 })()"#;
 
 const MEDIA_TOGGLE_JS: &str = r#"(() => {
@@ -1081,22 +1083,27 @@ const MEDIA_TOGGLE_JS: &str = r#"(() => {
     if (p && p.catch) p.catch(() => {});
     playing = true;
   }
+  const hasMedia = playing || els.some(m => m.readyState > 0 || !!(m.currentSrc || m.src));
   const title = (navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title) || '';
-  return JSON.stringify({ playing, title });
+  return JSON.stringify({ playing, hasMedia, title });
 })()"#;
 
-fn parse_media_state(raw: &str) -> Option<(bool, Option<String>)> {
+fn parse_media_state(raw: &str) -> Option<(bool, bool, Option<String>)> {
     // CDP Runtime.evaluate returns a JSON-encoded string when JS returns JSON.stringify(...).
     let inner: String = serde_json::from_str(raw).ok()?;
     let val: serde_json::Value = serde_json::from_str(&inner).ok()?;
     let playing = val.get("playing")?.as_bool()?;
+    let has_media = val
+        .get("hasMedia")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(playing);
     let title = val
         .get("title")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    Some((playing, title))
+    Some((playing, has_media, title))
 }
 
 /// Chromium switches that trim unused browser-chrome background services and

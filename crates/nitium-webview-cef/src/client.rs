@@ -324,9 +324,18 @@ impl ClientUiState {
                 HostEvent::MediaState {
                     tab,
                     playing,
+                    has_media,
                     title,
                 } => {
-                    self.dispatch_to_tab(tab, BrowserEvent::MediaState { tab, playing, title });
+                    self.dispatch_to_tab(
+                        tab,
+                        BrowserEvent::MediaState {
+                            tab,
+                            playing,
+                            has_media,
+                            title,
+                        },
+                    );
                 }
             }
         }

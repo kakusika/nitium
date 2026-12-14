@@ -1,6 +1,7 @@
 //! Browser application state: the tab list, the address bar and the glue between
 //! the Slint UI, the [`WebEngine`] and the persistent stores of `nitium-core`.
 
+mod bookmark_bar;
 mod controls;
 mod downloads;
 mod engine;
@@ -594,6 +595,7 @@ impl BrowserApp {
         this.sync_workspaces();
         this.sync_settings_ui();
         this.sync_menu_editor_ui();
+        this.sync_bookmark_bar_local();
         this.sync_downloads_ui();
         this.init_passwords_ui();
         this.init_image_viewer_ui();
@@ -838,6 +840,7 @@ impl BrowserApp {
         this.sync_workspaces();
         this.sync_settings_ui();
         this.sync_menu_editor_ui();
+        this.sync_bookmark_bar_local();
         this.sync_downloads_ui_local();
         this.init_passwords_ui();
         this.init_image_viewer_ui();
@@ -1094,6 +1097,14 @@ impl BrowserApp {
             on_workspace_search_changed(|query| this.workspace_search_changed(query.as_str())),
             on_workspace_search_accept(|query| this.workspace_search_accept(query.as_str())),
             on_toggle_sidebar(|| this.toggle_sidebar()),
+            on_toggle_bookmark_bar(|| this.toggle_bookmark_bar()),
+            on_open_bookmark_bar_item(|url, new_tab| {
+                this.open_bookmark_bar_item(url.as_str(), new_tab)
+            }),
+            on_open_bookmark_bar_folder(|path, x, y| {
+                this.open_bookmark_bar_folder(path.as_str(), x, y)
+            }),
+            on_open_bookmark_bar_source_menu(|x, y| this.open_bookmark_bar_source_menu(x, y)),
 
             // Navigation, shortcuts, zoom & find
             on_navigate(|text| this.navigate(text.as_str())),
@@ -1119,6 +1130,7 @@ impl BrowserApp {
             on_toggle_mute_tab(|id| this.toggle_mute_tab(id as TabId)),
             on_create_note(|| this.create_and_open_note()),
             on_new_window(|| this.host.open_new_window(Vec::new())),
+            on_open_app_menu(|x, y| this.open_app_menu(x, y)),
         });
     }
 
@@ -1157,6 +1169,8 @@ impl BrowserApp {
             on_set_ui_scale(|scale| this.set_ui_scale(scale.as_str())),
             on_set_animation_speed(|speed| this.set_animation_speed(speed.as_str())),
             on_set_tab_bar_layout(|layout| this.set_tab_bar_layout(layout.as_str())),
+            on_set_bookmark_bar_visible(|visible| this.set_bookmark_bar_visible(visible)),
+            on_set_bookmark_bar_source(|source| this.set_bookmark_bar_source(source.as_str())),
             on_set_download_dir(|dir| this.set_download_dir(dir.as_str())),
             on_browse_download_dir(|| this.browse_download_dir()),
             on_reset_appearance(|| this.reset_appearance()),
@@ -1239,6 +1253,7 @@ impl BrowserApp {
             on_edit_note_body(|body| this.edit_active_note(None, Some(body.to_string()))),
             on_delete_active_note(|| this.delete_active_note()),
             on_filter_start_suggestions(|q| this.filter_start_suggestions(q.as_str())),
+            on_toggle_media_popover(|| this.toggle_media_popover()),
             on_filter_live_pages(|query| this.filter_live_pages(query.as_str())),
             on_refresh_live_pages(|| this.refresh_live_pages()),
             on_jump_to_live_page(|ws_id, tab_id| {

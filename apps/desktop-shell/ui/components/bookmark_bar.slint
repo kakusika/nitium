@@ -1,0 +1,350 @@
+import { IconButton, Separator, Wash } from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, BrowserLogic, BookmarkBarItem } from "@nitium_shell";
+
+/// One clickable pill on the horizontal bookmark bar (either a folder or a bookmark link).
+component HorizontalBookmarkChip inherits Wash {
+    in property <BookmarkBarItem> item;
+
+    ground: Ground.surface;
+    height: 24px;
+    border-radius: Tokens.corner-radius;
+    highlighted: touch.has-hover;
+    width: min(170px, content.preferred-width + 14px);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up {
+                if root.item.is-folder {
+                    if event.button == PointerEventButton.left {
+                        BrowserLogic.open-bookmark-bar-folder(
+                            root.item.folder-path,
+                            root.absolute-position.x,
+                            root.absolute-position.y + root.height + 2px,
+                        );
+                    }
+                } else if event.button == PointerEventButton.middle || event.button == PointerEventButton.left {
+                    BrowserLogic.open-bookmark-bar-item(root.item.url, true);
+                }
+            }
+        }
+    }
+
+    content := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.item.is-folder: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.folder;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        if !root.item.is-folder && root.item.has-favicon: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: root.item.favicon;
+                image-fit: contain;
+            }
+        }
+
+        if !root.item.is-folder && !root.item.has-favicon: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.world;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.item.label;
+            color: touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small - 1px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.item.is-folder: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 11px;
+                height: 11px;
+                source: TablerIcons.chevron-down;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+    }
+}
+
+/// Horizontal bookmark bar placed below the address bar in Horizontal tab layout.
+export component HorizontalBookmarkBar inherits Rectangle {
+    height: 32px;
+    background: Tokens.surface;
+    clip: true;
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: 4px;
+        alignment: start;
+
+        // Quick source switcher button
+        source-btn := Wash {
+            ground: Ground.surface;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            width: source-inner.preferred-width + 12px;
+            border-radius: Tokens.corner-radius;
+            highlighted: source-touch.has-hover;
+
+            source-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    BrowserLogic.open-bookmark-bar-source-menu(
+                        source-btn.absolute-position.x,
+                        source-btn.absolute-position.y + source-btn.height + 2px,
+                    );
+                }
+            }
+
+            source-inner := HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 4px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        width: 13px;
+                        height: 13px;
+                        source: TablerIcons.bookmark;
+                        colorize: Tokens.accent;
+                    }
+                }
+
+                Text {
+                    text: BrowserLogic.bookmark-bar-source-label;
+                    color: Tokens.on(Ground.surface).text-secondary;
+                    font-size: Tokens.font-size-small - 1px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        width: 11px;
+                        height: 11px;
+                        source: TablerIcons.chevron-down;
+                        colorize: Tokens.on(Ground.surface).text-secondary;
+                    }
+                }
+            }
+        }
+
+        // Subtle vertical divider
+        Rectangle {
+            width: max(1px, Tokens.border-width);
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            background: Tokens.on(Ground.surface).divider;
+        }
+
+        // Scrollable horizontal strip of items
+        Flickable {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            height: parent.height;
+            content-width: strip.preferred-width;
+
+            strip := HorizontalLayout {
+                height: parent.height;
+                spacing: 2px;
+                alignment: start;
+
+                if BrowserLogic.bookmark-bar-items.length == 0: Text {
+                    text: "No items in this source — click source label to switch";
+                    color: Tokens.on(Ground.surface).text-disabled;
+                    font-size: Tokens.font-size-small - 1px;
+                    vertical-alignment: center;
+                }
+
+                for item in BrowserLogic.bookmark-bar-items: VerticalLayout {
+                    alignment: center;
+                    HorizontalBookmarkChip {
+                        item: item;
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom hairline
+    Rectangle {
+        y: parent.height - self.height;
+        height: max(1px, Tokens.border-width);
+        background: Tokens.on(Ground.surface).divider;
+    }
+}
+
+/// One clickable icon tile on the vertical bookmark bar (left-edge rail in Vertical tab mode).
+component VerticalBookmarkTile inherits Wash {
+    in property <BookmarkBarItem> item;
+
+    ground: Ground.surface;
+    width: 30px;
+    height: 30px;
+    border-radius: Tokens.corner-radius;
+    highlighted: touch.has-hover;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up {
+                if root.item.is-folder {
+                    if event.button == PointerEventButton.left {
+                        BrowserLogic.open-bookmark-bar-folder(
+                            root.item.folder-path,
+                            root.absolute-position.x + root.width + 6px,
+                            root.absolute-position.y,
+                        );
+                    }
+                } else if event.button == PointerEventButton.middle || event.button == PointerEventButton.left {
+                    BrowserLogic.open-bookmark-bar-item(root.item.url, true);
+                }
+            }
+        }
+    }
+
+    if root.item.is-folder: Icon {
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: TablerIcons.folder;
+        colorize: touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+    }
+
+    if !root.item.is-folder && root.item.has-favicon: Image {
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.item.favicon;
+        image-fit: contain;
+    }
+
+    if !root.item.is-folder && !root.item.has-favicon: Icon {
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: TablerIcons.world;
+        colorize: touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+    }
+}
+
+/// Slim vertical bookmark bar placed on the far-left edge (left of the vertical tab sidebar).
+export component VerticalBookmarkBar inherits Rectangle {
+    width: 40px;
+    background: Tokens.surface;
+    clip: true;
+
+    // Right hairline separating from the vertical tab sidebar
+    Rectangle {
+        x: parent.width - self.width;
+        width: max(1px, Tokens.border-width);
+        height: 100%;
+        background: Tokens.on(Ground.surface).divider;
+    }
+
+    VerticalLayout {
+        padding-top: Tokens.spacing-small;
+        padding-bottom: Tokens.spacing-small;
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 4px;
+        alignment: start;
+
+        // Top application hamburger menu button
+        hamburger-btn := IconButton {
+            ground: Ground.surface;
+            size: 30px;
+            icon-size: 16px;
+            icon: TablerIcons.menu-2;
+            accessible-label: "Menu";
+            clicked => {
+                BrowserLogic.open-app-menu(
+                    hamburger-btn.absolute-position.x + hamburger-btn.width + 6px,
+                    hamburger-btn.absolute-position.y,
+                );
+            }
+        }
+
+        // Side pane (vertical tab sidebar) collapse / expand toggle
+        IconButton {
+            ground: Ground.surface;
+            size: 30px;
+            icon-size: 16px;
+            icon: BrowserLogic.sidebar-open
+                ? TablerIcons.layout-sidebar-left-collapse
+                : TablerIcons.layout-sidebar-left-expand;
+            selected: BrowserLogic.sidebar-open;
+            accessible-label: BrowserLogic.sidebar-open ? "Collapse side pane" : "Expand side pane";
+            clicked => { BrowserLogic.toggle-sidebar(); }
+        }
+
+        Separator {
+            ground: Ground.surface;
+        }
+
+        // Quick source switcher button
+        v-source-btn := IconButton {
+            ground: Ground.surface;
+            size: 30px;
+            icon-size: 15px;
+            icon: TablerIcons.bookmark;
+            accessible-label: "Bookmark bar source";
+            clicked => {
+                BrowserLogic.open-bookmark-bar-source-menu(
+                    v-source-btn.absolute-position.x + v-source-btn.width + 6px,
+                    v-source-btn.absolute-position.y,
+                );
+            }
+        }
+
+        Separator {
+            ground: Ground.surface;
+        }
+
+        Flickable {
+            vertical-stretch: 1;
+            min-height: 0px;
+            width: parent.width - 10px;
+            content-height: v-strip.preferred-height;
+
+            v-strip := VerticalLayout {
+                spacing: 4px;
+                alignment: start;
+
+                for item in BrowserLogic.bookmark-bar-items: VerticalBookmarkTile {
+                    item: item;
+                }
+            }
+        }
+    }
+}
