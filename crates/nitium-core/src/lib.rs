@@ -9,6 +9,7 @@ pub mod find;
 pub mod history;
 pub mod ime;
 pub mod input;
+pub mod notes;
 pub mod profile;
 pub mod session;
 pub mod settings;

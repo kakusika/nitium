@@ -182,7 +182,7 @@ impl TabList {
             self.tabs.insert(to, tab);
             Some(PinOutcome::Unpinned { from, to })
         } else {
-            if !input::is_web_url(&self.tabs[from].url) {
+            if !input::is_pinnable_url(&self.tabs[from].url) {
                 return None;
             }
             let home_url = input::without_fragment(&self.tabs[from].url).to_string();
@@ -221,6 +221,37 @@ impl TabList {
             .iter()
             .find(|t| input::InternalPage::from_url(&t.url) == Some(page))
             .map(|t| t.id)
+    }
+
+    /// Returns the `TabId` of the first open tab showing `url`, if any.
+    pub fn find_by_url(&self, url: &str) -> Option<TabId> {
+        let target = url.trim().trim_end_matches('/');
+        self.tabs
+            .iter()
+            .find(|t| t.url.trim().trim_end_matches('/').eq_ignore_ascii_case(target))
+            .map(|t| t.id)
+    }
+
+    /// Converts tab `id` in place into an unloaded note tab (`nitium://note/<id>`).
+    pub fn convert_to_note(
+        &mut self,
+        id: TabId,
+        new_id: Option<TabId>,
+        url: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Option<(usize, &TabEntry)> {
+        let index = self.index_of(id)?;
+        let tab = &mut self.tabs[index];
+        if let Some(nid) = new_id {
+            tab.id = nid;
+        }
+        tab.url = url.into();
+        tab.title = title.into();
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        tab.loaded = false;
+        Some((index, &self.tabs[index]))
     }
 
     /// Converts tab `id` in place into an unloaded internal page tab.

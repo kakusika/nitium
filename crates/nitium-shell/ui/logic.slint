@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, MenuRow } from "types.slint";
+import { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, MenuRow }
+export { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow }
 
 /// Browser state owned by the application (tabs, address bar) and the user
 /// intents the UI raises. The Rust side implements every callback.
@@ -105,11 +105,13 @@ export global BrowserLogic {
     /// Opens the dialog for the question now in `dialog-*` (again, if one was just answered).
     callback show-dialog();
 
-    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`).
+    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"note"`).
     in property <string> active-page: "";
     callback open-settings();
     callback open-bookmarks();
     callback open-history();
+    callback open-notes();
+    callback create-note();
 
     // Settings page (live auto-saved state kept in sync by Rust).
     in property <bool> settings-system-scheme-available: false;
@@ -163,4 +165,21 @@ export global BrowserLogic {
     callback open-history-new-tab(string);
     callback remove-history-item(string);
     callback clear-all-history();
+
+    // Notes list page (`nitium://notes`)
+    in property <[NoteItem]> notes-list;
+    in-out property <string> notes-filter: "";
+    callback filter-notes(string);
+    callback open-note(string);
+    callback open-note-new-tab(string);
+    callback delete-note(string);
+
+    // Note editor page (`nitium://note/<id>`)
+    in property <string> active-note-id: "";
+    in-out property <string> active-note-title: "";
+    in-out property <string> active-note-body: "";
+    in property <string> active-note-status: "";
+    callback edit-note-title(string);
+    callback edit-note-body(string);
+    callback delete-active-note();
 }

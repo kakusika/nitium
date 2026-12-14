@@ -25,6 +25,7 @@ pub enum InternalPage {
     Settings,
     Bookmarks,
     History,
+    Notes,
 }
 
 impl InternalPage {
@@ -34,6 +35,7 @@ impl InternalPage {
             Self::Settings => "nitium://settings",
             Self::Bookmarks => "nitium://bookmarks",
             Self::History => "nitium://history",
+            Self::Notes => "nitium://notes",
         }
     }
 
@@ -43,25 +45,51 @@ impl InternalPage {
             Self::Settings => "Settings",
             Self::Bookmarks => "Bookmarks",
             Self::History => "History",
+            Self::Notes => "Notes",
         }
     }
 
-    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`).
+    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`).
     pub fn id(self) -> &'static str {
         match self {
             Self::Settings => "settings",
             Self::Bookmarks => "bookmarks",
             Self::History => "history",
+            Self::Notes => "notes",
         }
     }
 
     /// Parses a `nitium://` URL (case-insensitive, ignoring trailing slashes).
     pub fn from_url(url: &str) -> Option<Self> {
         let normalized = url.trim().trim_end_matches('/');
-        [Self::Settings, Self::Bookmarks, Self::History]
+        [Self::Settings, Self::Bookmarks, Self::History, Self::Notes]
             .into_iter()
             .find(|page| normalized.eq_ignore_ascii_case(page.url()))
     }
+}
+
+/// Canonical URL for an individual note (`nitium://note/<id>`).
+pub fn note_url(id: &str) -> String {
+    format!("nitium://note/{id}")
+}
+
+/// Extracts `<id>` from a `nitium://note/<id>` URL if valid.
+pub fn parse_note_id(url: &str) -> Option<&str> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("nitium://note/")
+        .or_else(|| trimmed.strip_prefix("NITIUM://note/"))?;
+    crate::notes::is_valid_note_id(rest).then_some(rest)
+}
+
+/// Returns `true` if `url` is a built-in page (either a fixed [`InternalPage`] or a `nitium://note/<id>`).
+pub fn is_internal_url(url: &str) -> bool {
+    InternalPage::from_url(url).is_some() || parse_note_id(url).is_some()
+}
+
+/// Returns `true` if `url` may be pinned to a workspace (regular web URLs and individual notes).
+pub fn is_pinnable_url(url: &str) -> bool {
+    is_web_url(url) || parse_note_id(url).is_some()
 }
 
 /// Resolves address bar input to an absolute URL.

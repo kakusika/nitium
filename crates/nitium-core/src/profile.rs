@@ -59,6 +59,14 @@ impl Profile {
         self.workspaces_dir().join(format!("{id}.tmt"))
     }
 
+    pub fn notes_dir(&self) -> PathBuf {
+        self.dir.join("notes")
+    }
+
+    pub fn note_path(&self, id: &str) -> PathBuf {
+        self.notes_dir().join(format!("{id}.tmt"))
+    }
+
     /// Directory for the web engine's own data (cookies, local storage, cache).
     pub fn engine_dir(&self) -> PathBuf {
         self.dir.join("engine")

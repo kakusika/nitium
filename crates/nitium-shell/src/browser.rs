@@ -17,6 +17,7 @@ use nitium_core::find::{self, FindCommand};
 use nitium_core::history::History;
 use nitium_core::ime::{ImeAction, ImeState};
 use nitium_core::input::{self, BLANK_URL, InternalPage};
+use nitium_core::notes::{self, NotesStore};
 use nitium_core::profile::Profile;
 use nitium_core::session::{Session, SessionTab};
 use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt};
@@ -30,11 +31,13 @@ use slint::{Global, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     BookmarkItem, BrowserEvent, BrowserLogic, DialogOwner, EngineConfig, EngineFactory,
-    HistoryItem, MenuRow, SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic, WorkspaceInfo,
+    HistoryItem, MenuRow, NoteItem, SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic,
+    WorkspaceInfo,
 };
 
 const MAX_SUGGESTIONS: usize = 8;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+const NOTE_AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How long to wait after an input-method preedit is cleared for a commit to follow.
 const IME_SETTLE_DELAY: Duration = Duration::from_millis(40);
 
@@ -192,6 +195,9 @@ pub struct BrowserApp {
     settings: RefCell<Settings>,
     bookmarks: RefCell<Bookmarks>,
     history: RefCell<History>,
+    notes: RefCell<NotesStore>,
+    dirty_notes: RefCell<HashSet<String>>,
+    note_autosave: slint::Timer,
     autosave: slint::Timer,
     ime: RefCell<ImeState>,
     /// Questions waiting for the user, oldest first.
@@ -378,6 +384,7 @@ impl BrowserApp {
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let history = profile.as_ref().map(History::open).unwrap_or_default();
+        let notes = profile.as_ref().map(NotesStore::load).unwrap_or_default();
         let workspaces = profile.as_ref().map(Workspaces::load).unwrap_or_default();
         let active_workspace_id = workspaces.active_id().to_string();
         let pinned_urls = workspaces.active().pinned_urls();
@@ -419,6 +426,9 @@ impl BrowserApp {
             settings: RefCell::new(settings),
             bookmarks: RefCell::new(bookmarks),
             history: RefCell::new(history),
+            notes: RefCell::new(notes),
+            dirty_notes: RefCell::new(HashSet::new()),
+            note_autosave: slint::Timer::default(),
             autosave: slint::Timer::default(),
             ime: RefCell::new(ImeState::default()),
             dialogs: RefCell::new(Vec::new()),
@@ -696,6 +706,42 @@ impl BrowserApp {
             let this = this.clone();
             browser.on_clear_all_history(move || this.clear_all_history());
         }
+        {
+            let this = this.clone();
+            browser.on_open_notes(move || this.open_internal_page(InternalPage::Notes));
+        }
+        {
+            let this = this.clone();
+            browser.on_create_note(move || this.create_and_open_note());
+        }
+        {
+            let this = this.clone();
+            browser.on_filter_notes(move |query| this.populate_notes(query.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_open_note(move |id| this.open_note_by_id(id.as_str(), false));
+        }
+        {
+            let this = this.clone();
+            browser.on_open_note_new_tab(move |id| this.open_note_by_id(id.as_str(), true));
+        }
+        {
+            let this = this.clone();
+            browser.on_delete_note(move |id| this.delete_note_by_id(id.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_edit_note_title(move |title| this.edit_active_note(Some(title.to_string()), None));
+        }
+        {
+            let this = this.clone();
+            browser.on_edit_note_body(move |body| this.edit_active_note(None, Some(body.to_string())));
+        }
+        {
+            let this = this.clone();
+            browser.on_delete_active_note(move || this.delete_active_note());
+        }
 
         {
             let this = this.clone();
@@ -839,6 +885,26 @@ impl BrowserApp {
                         let lazy_id = self.next_lazy_id();
                         self.push_lazy_tab_row(lazy_id, page.url(), page.title());
                         active_tab_id = Some(lazy_id);
+                    } else if let Some(note_id) = input::parse_note_id(&tab.url) {
+                        let lazy_id = self.next_lazy_id();
+                        let title = self
+                            .notes
+                            .borrow()
+                            .get(note_id)
+                            .map(|n| n.display_title().to_string())
+                            .unwrap_or_else(|| {
+                                if tab.title.is_empty() {
+                                    notes::UNTITLED_NOTE_TITLE.to_string()
+                                } else {
+                                    tab.title.clone()
+                                }
+                            });
+                        if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                            self.push_lazy_pinned_tab_row(lazy_id, &tab.url, &title, home_url);
+                        } else {
+                            self.push_lazy_tab_row(lazy_id, &tab.url, &title);
+                        }
+                        active_tab_id = Some(lazy_id);
                     } else {
                         let live_id = self
                             .engine
@@ -877,6 +943,7 @@ impl BrowserApp {
     /// Writes the open-tabs session to the profile. Called periodically and
     /// on exit; history and bookmarks are saved the moment they change.
     pub fn save_all(&self) {
+        self.flush_dirty_notes();
         self.save_session();
     }
 
@@ -1036,6 +1103,24 @@ impl BrowserApp {
             }
             return;
         }
+        if let Some(note_id) = input::parse_note_id(url) {
+            let note_url = input::note_url(note_id);
+            let title = self
+                .notes
+                .borrow_mut()
+                .get_or_create(note_id, self.profile.as_ref(), unix_now())
+                .map(|n| n.display_title().to_string())
+                .unwrap_or_else(|| notes::UNTITLED_NOTE_TITLE.to_string());
+            let id = self.next_lazy_id();
+            self.push_lazy_tab_row(id, &note_url, &title);
+            self.sync_workspaces();
+            if activate {
+                self.select_tab(id);
+            } else {
+                self.save_session();
+            }
+            return;
+        }
         let Some(tab) = self.engine.borrow().as_ref().map(|e| e.open_tab(url, false)) else {
             return;
         };
@@ -1067,6 +1152,7 @@ impl BrowserApp {
                 InternalPage::Settings => browser.set_settings_status(SharedString::new()),
                 InternalPage::Bookmarks => browser.set_bookmarks_filter(SharedString::new()),
                 InternalPage::History => browser.set_history_filter(SharedString::new()),
+                InternalPage::Notes => browser.set_notes_filter(SharedString::new()),
             }
         }
     }
@@ -1132,7 +1218,7 @@ impl BrowserApp {
             return;
         };
         let active_changed = !entry.active;
-        if InternalPage::from_url(&entry.url).is_some() {
+        if input::is_internal_url(&entry.url) {
             self.show_tab(tab, false);
             if active_changed {
                 self.save_session();
@@ -1174,6 +1260,7 @@ impl BrowserApp {
     /// Brings `tab` to the front. A blank tab gets the address bar's focus only when
     /// `address_if_blank` (tabs the user opened); any other tab focuses the page.
     fn show_tab(&self, tab: TabId, address_if_blank: bool) {
+        self.flush_dirty_notes();
         // Per-page state of the tab being left must not leak into the next one.
         self.close_find();
         self.dismiss_popup();
@@ -1195,11 +1282,14 @@ impl BrowserApp {
             }
             last.insert(tab, now);
         }
-        let internal_page = self
-            .tab_list
-            .borrow()
-            .get(tab)
-            .and_then(|e| InternalPage::from_url(&e.url));
+        let (internal_page, note_id) = {
+            let list = self.tab_list.borrow();
+            let url = list.get(tab).map(|e| e.url.as_str()).unwrap_or("");
+            (
+                InternalPage::from_url(url),
+                input::parse_note_id(url).map(str::to_string),
+            )
+        };
 
         for i in 0..self.tabs.row_count() {
             let mut row = self.tabs.row_data(i).expect("row in range");
@@ -1224,6 +1314,10 @@ impl BrowserApp {
                         let filter = browser.get_history_filter();
                         self.populate_history(filter.as_str());
                     }
+                    InternalPage::Notes => {
+                        let filter = browser.get_notes_filter();
+                        self.populate_notes(filter.as_str());
+                    }
                 }
             }
             self.sync_active(true);
@@ -1231,6 +1325,13 @@ impl BrowserApp {
             if let Some(browser) = self.browser() {
                 browser.invoke_focus_content();
             }
+            return;
+        }
+
+        if let Some(note_id) = note_id {
+            self.sync_note_editor_ui(&note_id);
+            self.sync_active(true);
+            self.refresh_dialog();
             return;
         }
 
@@ -1561,7 +1662,7 @@ impl BrowserApp {
                 .tab_list
                 .borrow()
                 .get(target_id)
-                .is_some_and(|e| !e.loaded && InternalPage::from_url(&e.url).is_none());
+                .is_some_and(|e| !e.loaded && !input::is_internal_url(&e.url));
             if needs_load {
                 self.select_tab(target_id);
             } else {
@@ -1805,6 +1906,34 @@ impl BrowserApp {
             return;
         }
 
+        if let Some(note_id) = input::parse_note_id(&url) {
+            let note_url = input::note_url(note_id);
+            let title = self
+                .notes
+                .borrow_mut()
+                .get_or_create(note_id, self.profile.as_ref(), unix_now())
+                .map(|n| n.display_title().to_string())
+                .unwrap_or_else(|| notes::UNTITLED_NOTE_TITLE.to_string());
+            let new_id = if entry.loaded {
+                self.discard_tab_controls(entry.id);
+                self.with_engine(|engine| engine.close_tab(entry.id));
+                Some(self.next_lazy_id())
+            } else {
+                None
+            };
+            let updated = {
+                let mut list = self.tab_list.borrow_mut();
+                list.convert_to_note(entry.id, new_id, &note_url, &title)
+                    .map(|(index, e)| (index, to_tab_info(e), e.id))
+            };
+            if let Some((index, row, target_id)) = updated {
+                self.tabs.set_row_data(index, row);
+                self.show_tab(target_id, false);
+                self.save_session();
+            }
+            return;
+        }
+
         if !entry.loaded {
             let live_id = self
                 .engine
@@ -1977,6 +2106,8 @@ impl BrowserApp {
             Shortcut::Settings => self.open_internal_page(InternalPage::Settings),
             Shortcut::Bookmarks => self.open_internal_page(InternalPage::Bookmarks),
             Shortcut::History => self.open_internal_page(InternalPage::History),
+            Shortcut::Notes => self.open_internal_page(InternalPage::Notes),
+            Shortcut::NewNote => self.create_and_open_note(),
         }
         true
     }
@@ -2548,7 +2679,7 @@ impl BrowserApp {
         self.tab_list
             .borrow()
             .active()
-            .is_some_and(|e| InternalPage::from_url(&e.url).is_some())
+            .is_some_and(|e| input::is_internal_url(&e.url))
     }
 
     fn with_engine(&self, f: impl FnOnce(&dyn WebEngine)) {
@@ -2605,7 +2736,7 @@ impl BrowserApp {
         let Some(browser) = self.browser() else {
             return;
         };
-        let is_internal = InternalPage::from_url(&entry.url).is_some();
+        let is_internal = input::is_internal_url(&entry.url);
         browser.set_active_tab_pinned(entry.is_pinned());
         browser.set_can_go_back(!is_internal && entry.can_go_back);
         browser.set_can_go_forward(!is_internal && entry.can_go_forward);
@@ -2908,6 +3039,179 @@ impl BrowserApp {
         if let Some(browser) = self.browser() {
             let filter = browser.get_history_filter();
             self.populate_history(filter.as_str());
+        }
+    }
+
+    // -- Notes (`nitium://notes` & `nitium://note/<id>`) ---------------------
+
+    fn populate_notes(&self, query: &str) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let store = self.notes.borrow();
+        let items: Vec<NoteItem> = store
+            .search(query)
+            .into_iter()
+            .map(|note| NoteItem {
+                id: note.id.clone().into(),
+                title: note.display_title().into(),
+                preview: note.preview().into(),
+                date_label: notes::format_display_date(note.updated_at).into(),
+            })
+            .collect();
+        browser.set_notes_list(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn sync_note_editor_ui(&self, note_id: &str) {
+        let note = self
+            .notes
+            .borrow_mut()
+            .get_or_create(note_id, self.profile.as_ref(), unix_now());
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        browser.set_active_page("note".into());
+        if let Some(note) = note {
+            browser.set_active_note_id(note.id.into());
+            browser.set_active_note_title(note.title.into());
+            browser.set_active_note_body(note.body.into());
+            browser.set_active_note_status("Saved".into());
+        }
+    }
+
+    fn create_and_open_note(&self) {
+        let note = self
+            .notes
+            .borrow_mut()
+            .create(self.profile.as_ref(), unix_now());
+        let url = input::note_url(&note.id);
+        self.open_tab(&url, true);
+    }
+
+    fn open_note_by_id(&self, note_id: &str, in_new_tab: bool) {
+        if !notes::is_valid_note_id(note_id) {
+            return;
+        }
+        let url = input::note_url(note_id);
+        if in_new_tab {
+            self.open_tab(&url, true);
+        } else if let Some(existing_id) = self.tab_list.borrow().find_by_url(&url) {
+            self.select_tab(existing_id);
+        } else {
+            self.navigate(&url);
+        }
+    }
+
+    fn edit_active_note(&self, title: Option<String>, body: Option<String>) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let note_id = browser.get_active_note_id().to_string();
+        if note_id.is_empty() {
+            return;
+        }
+        let updated_display_title = {
+            let mut store = self.notes.borrow_mut();
+            store
+                .update(&note_id, title, body, unix_now())
+                .map(|n| n.display_title().to_string())
+        };
+        let Some(display_title) = updated_display_title else {
+            return;
+        };
+
+        // Keep open tabs displaying this note in sync with its updated title.
+        let note_url = input::note_url(&note_id);
+        {
+            let mut list = self.tab_list.borrow_mut();
+            let matching: Vec<TabId> = list
+                .entries()
+                .iter()
+                .filter(|e| e.url.eq_ignore_ascii_case(&note_url))
+                .map(|e| e.id)
+                .collect();
+            for tab_id in matching {
+                if let Some((idx, entry)) = list.update(tab_id, |e| e.title = display_title.clone())
+                {
+                    self.tabs.set_row_data(idx, to_tab_info(entry));
+                }
+            }
+        }
+        self.sync_active(false);
+
+        self.dirty_notes.borrow_mut().insert(note_id);
+        browser.set_active_note_status("Saving…".into());
+        let weak = self.weak_self.clone();
+        self.note_autosave
+            .start(slint::TimerMode::SingleShot, NOTE_AUTOSAVE_DEBOUNCE, move || {
+                if let Some(this) = weak.upgrade() {
+                    this.flush_dirty_notes();
+                }
+            });
+    }
+
+    fn flush_dirty_notes(&self) {
+        let dirty: Vec<String> = self.dirty_notes.borrow_mut().drain().collect();
+        if dirty.is_empty() {
+            return;
+        }
+        if let Some(profile) = self.profile.as_ref() {
+            let store = self.notes.borrow();
+            for id in &dirty {
+                if let Err(err) = store.save_note(profile, id) {
+                    eprintln!("nitium: cannot save note {id}: {err}");
+                }
+            }
+        }
+        if let Some(browser) = self.browser() {
+            if browser.get_active_page() == "note" {
+                browser.set_active_note_status("Saved".into());
+            } else if browser.get_active_page() == InternalPage::Notes.id() {
+                let filter = browser.get_notes_filter();
+                self.populate_notes(filter.as_str());
+            }
+        }
+    }
+
+    fn delete_active_note(&self) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let note_id = browser.get_active_note_id().to_string();
+        if !note_id.is_empty() {
+            self.delete_note_by_id(&note_id);
+        }
+    }
+
+    fn delete_note_by_id(&self, note_id: &str) {
+        self.dirty_notes.borrow_mut().remove(note_id);
+        self.notes
+            .borrow_mut()
+            .delete(self.profile.as_ref(), note_id);
+        let note_url = input::note_url(note_id);
+
+        // Close any tabs showing the deleted note (falling back to Notes list if it was the active tab).
+        let matching_tabs: Vec<TabId> = self
+            .tab_list
+            .borrow()
+            .entries()
+            .iter()
+            .filter(|e| e.url.eq_ignore_ascii_case(&note_url))
+            .map(|e| e.id)
+            .collect();
+        for tab_id in matching_tabs {
+            let is_only = self.tab_list.borrow().len() <= 1;
+            if is_only {
+                self.navigate(InternalPage::Notes.url());
+            } else {
+                self.close_tab(tab_id);
+            }
+        }
+        if let Some(browser) = self.browser()
+            && browser.get_active_page() == InternalPage::Notes.id()
+        {
+            let filter = browser.get_notes_filter();
+            self.populate_notes(filter.as_str());
         }
     }
 

@@ -29,6 +29,8 @@ import {
 } from "@nitium_shell";
 import { BookmarksPage } from "pages/bookmarks.slint";
 import { HistoryPage } from "pages/history.slint";
+import { NotesPage } from "pages/notes.slint";
+import { NoteEditorPage } from "pages/note-editor.slint";
 import { SettingsPage } from "pages/settings.slint";
 
 // -- Tab strip ------------------------------------------------------------------
@@ -39,6 +41,7 @@ global TabVisuals {
         if info.url == "nitium://settings" { return TablerIcons.settings; }
         if info.url == "nitium://bookmarks" { return TablerIcons.bookmark; }
         if info.url == "nitium://history" { return TablerIcons.history; }
+        if info.url == "nitium://notes" { return TablerIcons.pencil; }
         return TablerIcons.world;
     }
 
@@ -1186,6 +1189,14 @@ export component AppWindow inherits Window {
                             clicked => { BrowserLogic.open-history(); }
                         }
 
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.pencil;
+                            selected: BrowserLogic.active-page == "notes" || BrowserLogic.active-page == "note";
+                            accessible-label: "Notes";
+                            clicked => { BrowserLogic.open-notes(); }
+                        }
+
                         Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
@@ -1426,6 +1437,14 @@ export component AppWindow inherits Window {
 
                         IconButton {
                             ground: Ground.surface;
+                            icon: TablerIcons.pencil;
+                            selected: BrowserLogic.active-page == "notes" || BrowserLogic.active-page == "note";
+                            accessible-label: "Notes";
+                            clicked => { BrowserLogic.open-notes(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
                             icon: TablerIcons.settings;
                             selected: BrowserLogic.active-page == "settings";
                             accessible-label: "Settings";
@@ -1475,6 +1494,16 @@ export component AppWindow inherits Window {
                     }
 
                     if BrowserLogic.active-page == "settings": SettingsPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if BrowserLogic.active-page == "notes": NotesPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if BrowserLogic.active-page == "note": NoteEditorPage {
                         width: 100%;
                         height: 100%;
                     }

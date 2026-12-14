@@ -7,7 +7,7 @@ use std::io;
 
 use tomet_ast::{Block, Document, Element, Inline, PlainValue, Tuple, Value};
 
-use crate::input::{is_web_url, without_fragment};
+use crate::input::{is_pinnable_url, without_fragment};
 use crate::profile::Profile;
 use crate::session::DEFAULT_WORKSPACE_ID;
 use crate::storage;
@@ -54,7 +54,7 @@ impl Workspace {
     /// if it is a web URL and not already present anywhere in `pinned_urls()`.
     pub fn add_pinned(&mut self, url: &str) -> bool {
         let url = without_fragment(url);
-        if !is_web_url(url) {
+        if !is_pinnable_url(url) {
             return false;
         }
         if self.pinned_urls().iter().any(|existing| existing == url) {
@@ -602,7 +602,7 @@ fn parse_element(el: &Element) -> Option<WorkspaceNode> {
     if el.name.is_bare_named("bookmark") {
         let raw_url = args.and_then(|t| positional_string(t, 0))?;
         let url = without_fragment(&raw_url);
-        if !is_web_url(url) {
+        if !is_pinnable_url(url) {
             return None;
         }
         let (icon, color) = parse_icon_color(args);
