@@ -9,6 +9,7 @@ members = [
   "crates/nitium-settings",
   "crates/nitium-shell",
   "crates/nitium-webview",
+  "crates/nitium-webview-cef",
 ]
 default-members = ["apps/desktop"]
 
@@ -26,8 +27,9 @@ nitium-desktop-shell = { path = "apps/desktop-shell" }
 nitium-settings = { path = "crates/nitium-settings" }
 nitium-shell = { path = "crates/nitium-shell" }
 nitium-webview = { path = "crates/nitium-webview" }
+nitium-webview-cef = { path = "crates/nitium-webview-cef" }
 
-#= Origiri Frameworks
+# --- Origiri Frameworks ---
 origiri = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-build = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-config = { git = "https://github.com/kakusika/origiri-frameworks.git" }
@@ -37,14 +39,13 @@ origiri-panes = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-theme = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-viewport = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 origiri-windows = { git = "https://github.com/kakusika/origiri-frameworks.git" }
-
-#= Tomet
+# --- Tomet ---
 cotomet = { git = "https://github.com/tomet-lang/tomet.git", default-features = false, features = ["edit"] }
 tomet-ast = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-ast-parser = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-spelling = { git = "https://github.com/tomet-lang/tomet.git" }
 
-#= Servo & Webview
+# --- Servo & Webview ---
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,
 # which `nitium-webview` installs. `media-gstreamer` is enabled by `nitium-webview`'s
 # feature of the same name, for the desktop app only.
@@ -62,13 +63,13 @@ servo = { version = "0.9", default-features = false, features = [
 ] }
 servo-allocator = { version = "0.9", features = ["use-jemalloc"] }
 surfman = "0.14"
+welding = { version = "0.15.1", features = ["cef-runtime", "cpu-paint-fallback"] }
 glow = "0.17"
 gl = "0.14"
 gleam = "0.15"
 ash = "0.38"
 gl_generator = "0.14"
-
-#= Slint
+# --- Slint ---
 slint = { version = "1.19", default-features = false, features = [
   "backend-winit-wayland",
   "compat-1-2",
@@ -81,10 +82,11 @@ slint = { version = "1.19", default-features = false, features = [
 slint-build = "1.19"
 i-slint-backend-android-activity = { version = "=1.19.1", default-features = false }
 
-#= Crates.io
+# --- Crates.io ---
 anyhow = "1.0"
 directories = "6.0"
 dirs = "5.0"
+dpi = "0.1"
 euclid = "0.22"
 image = { version = "0.25", default-features = false, features = [
   "gif",

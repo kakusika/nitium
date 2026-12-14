@@ -9,10 +9,17 @@ publish.workspace = true
 name = "nitium"
 path = "src/main.rs"
 
+[features]
+default = ["cef"]
+cef = ["dep:nitium-webview-cef"]
+servo = ["dep:nitium-webview", "dep:servo-allocator"]
+
 [dependencies]
 nitium-desktop-shell = { workspace = true }
-nitium-webview = { workspace = true }
-servo-allocator = { workspace = true }
+nitium-webview = { workspace = true, optional = true }
+nitium-webview-cef = { workspace = true, optional = true }
+# --- Crates.io ---
+servo-allocator = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nitium-webview = { workspace = true, features = ["media-gstreamer"] }
+nitium-webview = { workspace = true, optional = true, features = ["media-gstreamer"] }

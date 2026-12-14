@@ -1,0 +1,15 @@
+[package]
+name = "nitium-webview-cef"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+nitium-core = { workspace = true }
+nitium-shell = { workspace = true }
+# --- Crates.io ---
+dpi = { workspace = true }
+log = { workspace = true }
+slint = { workspace = true }
+welding = { workspace = true }

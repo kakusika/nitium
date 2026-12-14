@@ -45,6 +45,28 @@ let
     gst-libav
     pkgs.libnice
   ];
+  # Shared libraries dynamically loaded by CEF (`libcef.so`) on Linux.
+  cefRuntimeLibraries = with pkgs; [
+    alsa-lib
+    at-spi2-atk
+    at-spi2-core
+    atk
+    cairo
+    cups
+    expat
+    libpulseaudio
+    nspr
+    nss
+    pango
+    systemdLibs
+    libx11
+    libxcomposite
+    libxdamage
+    libxext
+    libxfixes
+    libxrandr
+    libxcb
+  ];
 in
 mkShell {
   hardeningDisable = [ "fortify" ];
@@ -85,6 +107,7 @@ mkShell {
     stdenv.cc.cc.lib # Skia's prebuilt binary links against libstdc++
     #== Graphics
     libGL
+    libgbm
     mesa
     vulkan-loader
     vulkan-validation-layers
@@ -111,6 +134,8 @@ mkShell {
       pkgs.wayland
       pkgs.libxkbcommon
       pkgs.glib
+      pkgs.libgbm
+      pkgs.libglvnd
     ]
     ++ gstreamerLibraries
   );
@@ -126,6 +151,7 @@ mkShell {
         pkgs.freetype
         pkgs.mesa
         pkgs.libGL
+        pkgs.libgbm
         pkgs.vulkan-loader
         pkgs.stdenv.cc.cc.lib
         pkgs.glib
@@ -133,6 +159,7 @@ mkShell {
         pkgs.dbus
       ]
       ++ gstreamerLibraries
+      ++ cefRuntimeLibraries
     )
     + ":/run/opengl-driver/lib";
 
@@ -141,6 +168,13 @@ mkShell {
     export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
     export ANDROID_AVD_HOME="$HOME/.android/avd"
     export ANDROID_BUILD_TOOLS_VERSION="34.0.0"
+    export CEF_PATH="''${CEF_PATH:-$PWD/.cache/cef}"
+    for _cef_dir in "$CEF_PATH" "$CEF_PATH"/*/cef_linux_*; do
+      if [ -f "$_cef_dir/libcef.so" ]; then
+        export LD_LIBRARY_PATH="$_cef_dir:$LD_LIBRARY_PATH"
+        break
+      fi
+    done
 
     echo "🧪 Rust Nitium"
   '';

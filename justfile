@@ -4,9 +4,13 @@ default:
 
 #[ Application ]
 
-# Run the Nitium browser application.
+# Run the Nitium browser application (default engine: CEF).
 run *args:
     cargo run -p nitium-desktop -- {{args}}
+
+# Run the Nitium browser application with the Servo engine.
+run-servo *args:
+    cargo run -p nitium-desktop --no-default-features --features servo -- {{args}}
 
 # Type-check UI shells and core logic without building Servo.
 check-fast:
@@ -37,8 +41,8 @@ dist-linux:
 
 # The MSVC toolchain through cargo-xwin (the dev shell provides both); the MSVC SDK it downloads is cached
 # under `target/`, next to the build.
-# Build the Windows release binary and ANGLE runtime DLLs into `dist/windows/`.
-dist-windows: (_xwin-cargo "build --release --target x86_64-pc-windows-msvc -p nitium-desktop")
+# Build the Windows release binary and ANGLE runtime DLLs into `dist/windows/` (Servo).
+dist-windows: (_xwin-cargo "build --release --target x86_64-pc-windows-msvc -p nitium-desktop --no-default-features --features servo")
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p dist/windows
@@ -49,8 +53,8 @@ dist-windows: (_xwin-cargo "build --release --target x86_64-pc-windows-msvc -p n
     mozangle_out="$(dirname "$egl_dll")"
     cp -f "$mozangle_out/libEGL.dll" "$mozangle_out/libGLESv2.dll" dist/windows/
 
-# Type-check the Windows desktop build via cargo-xwin.
-check-windows: (_xwin-cargo "check --target x86_64-pc-windows-msvc -p nitium-desktop")
+# Type-check the Windows desktop build via cargo-xwin (Servo).
+check-windows: (_xwin-cargo "check --target x86_64-pc-windows-msvc -p nitium-desktop --no-default-features --features servo")
 
 [private]
 _xwin-cargo args:

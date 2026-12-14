@@ -6,6 +6,9 @@
 
 #= Project-specific
 
+# Local caches (e.g. CEF binaries under `.cache/cef`)
+.cache/
+
 # Android: `build/` below already covers Gradle's own output dirs.
 .gradle/
 local.properties
