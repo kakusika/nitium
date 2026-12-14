@@ -1,10 +1,13 @@
-//! GPU format-conversion blit (`Bgra8Unorm` -> `Rgba8Unorm`) for Slint's `wgpu` image import.
+//! GPU format-conversion blit (`Bgra8UnormSrgb` -> `Rgba8UnormSrgb`) and popup overlay
+//! compositing for Slint's `wgpu` image import.
 //!
 //! Slint's `Image::try_from(wgpu::Texture)` only accepts `Rgba8Unorm` / `Rgba8UnormSrgb`,
-//! whereas CEF OSR frames are typically `Bgra8Unorm`. A single fullscreen triangle pass lets
-//! the GPU sampler perform the channel swizzle with zero CPU overhead.
+//! whereas CEF OSR frames are typically `Bgra8UnormSrgb`. A single fullscreen triangle pass
+//! performs the channel swizzle on the GPU, and optionally composites an active CEF popup
+//! widget (`<select>` dropdown, date picker, etc.) on top with alpha blending.
 
 use welding::wgpu;
+use welding::PopupRect;
 
 const BLIT_WGSL: &str = r#"
 struct VsOut {
@@ -31,8 +34,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+pub(crate) struct PopupOverlay<'a> {
+    pub view: &'a wgpu::TextureView,
+    pub rect: PopupRect,
+}
+
 pub(crate) struct RgbaBlitter {
-    pipeline: wgpu::RenderPipeline,
+    base_pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
@@ -72,31 +81,39 @@ impl RgbaBlitter {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("nitium_cef_blit_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_pipeline = |label: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let base_pipeline = make_pipeline("nitium_cef_blit_pipeline", None);
+        let overlay_pipeline = make_pipeline(
+            "nitium_cef_overlay_pipeline",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nitium_cef_blit_sampler"),
@@ -106,29 +123,40 @@ impl RgbaBlitter {
         });
 
         Self {
-            pipeline,
+            base_pipeline,
+            overlay_pipeline,
             bind_group_layout,
             sampler,
         }
     }
 
-    /// Ensures `src` is in `Rgba8Unorm` format for Slint, blitting on the GPU if needed.
-    pub fn to_rgba8(
+    fn make_bind_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("nitium_cef_blit_bg"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    /// Blits `src_view` into a fresh `Rgba8UnormSrgb` texture for Slint, optionally
+    /// compositing a CEF popup widget overlay on top.
+    pub fn composite_to_rgba8(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        src: wgpu::Texture,
         src_view: &wgpu::TextureView,
         size: wgpu::Extent3d,
-        format: wgpu::TextureFormat,
+        popup: Option<PopupOverlay<'_>>,
     ) -> wgpu::Texture {
-        if matches!(
-            format,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
-        ) {
-            return src;
-        }
-
         let dst = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("nitium_cef_rgba8_frame"),
             size,
@@ -141,20 +169,8 @@ impl RgbaBlitter {
         });
         let dst_view = dst.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("nitium_cef_blit_bg"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(src_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        let base_bg = self.make_bind_group(device, src_view);
+        let overlay_bg = popup.as_ref().map(|p| self.make_bind_group(device, p.view));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("nitium_cef_blit_encoder"),
@@ -176,9 +192,24 @@ impl RgbaBlitter {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_pipeline(&self.base_pipeline);
+            pass.set_bind_group(0, &base_bg, &[]);
             pass.draw(0..3, 0..1);
+
+            if let (Some(popup), Some(bg)) = (popup, overlay_bg.as_ref()) {
+                let x = popup.rect.x.max(0) as f32;
+                let y = popup.rect.y.max(0) as f32;
+                let max_w = (size.width as f32 - x).max(0.0);
+                let max_h = (size.height as f32 - y).max(0.0);
+                let w = (popup.rect.width as f32).min(max_w);
+                let h = (popup.rect.height as f32).min(max_h);
+                if w >= 1.0 && h >= 1.0 {
+                    pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                    pass.set_pipeline(&self.overlay_pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+            }
         }
         queue.submit(std::iter::once(encoder.finish()));
 

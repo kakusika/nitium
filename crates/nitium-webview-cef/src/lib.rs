@@ -3,6 +3,7 @@
 
 mod blit;
 mod browser;
+mod controls;
 mod input;
 
 use std::path::{Path, PathBuf};

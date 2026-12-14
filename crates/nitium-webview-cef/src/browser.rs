@@ -2,34 +2,61 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dpi::PhysicalSize;
-use nitium_shell::{BrowserEvent, EngineConfig, ImeAction, TabId, WebEngine};
+use nitium_core::controls::{ControlId, DeviceRect};
+use nitium_shell::{BrowserEvent, DialogOwner, EngineConfig, ImeAction, TabId, WebEngine};
 use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 use slint::{Timer, TimerMode};
 use welding::{
     CefRuntime, CefRuntimeConfig, CefSurfaceConfig, CefSurfaceEvent, CefSurfaceProducer,
-    FrameTransfer, HostWgpuContext, NavigationEvent, PlatformCefConfig, PlatformCefProducer,
-    WebRequestId,
+    FrameTransfer, HostWgpuContext, ImportedTexture, NavigationEvent, PlatformCefConfig,
+    PlatformCefProducer, PopupSurface, WebRequestId,
 };
 
-use crate::blit::RgbaBlitter;
+use crate::blit::{PopupOverlay, RgbaBlitter};
+use crate::controls::{
+    ContextMenuInfo, build_auth_dialog, build_context_menu, build_permission_dialog,
+};
 use crate::input::{MouseButtonState, cursor_to_css, key_to_cef, pointer_to_cef, scroll_to_cef};
 use crate::{resolve_cef_path, resolve_sandbox_mode};
 
 /// Pump interval for CEF's external message loop (~120 Hz for smooth video playback).
 const PUMP_INTERVAL: Duration = Duration::from_millis(8);
 
-struct CefTab {
-    producer: PlatformCefProducer,
+/// Probes whether the focused DOM element (traversing open Shadow DOM roots) is an editable
+/// text field, returning `[x, y, width, height]` in CSS pixels or `null`.
+const IME_FOCUS_PROBE_JS: &str = r#"(() => {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+    el = el.shadowRoot.activeElement;
+  }
+  if (!el) return null;
+  const tag = el.tagName;
+  const nonText = ['button','submit','reset','checkbox','radio','range','color','file','image','hidden'];
+  const editable = el.isContentEditable || tag === 'TEXTAREA' || (tag === 'INPUT' && !nonText.includes((el.type || 'text').toLowerCase()));
+  if (!editable) return null;
+  const r = el.getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height];
+})()"#;
+
+pub(crate) struct CefTab {
+    pub(crate) producer: PlatformCefProducer,
     can_go_back: bool,
     can_go_forward: bool,
     received_first_frame: bool,
+    last_frame: Option<ImportedTexture>,
+    cached_popup: Option<PopupSurface>,
+    last_ime_rect: Option<DeviceRect>,
+    /// Countdown ticks before sending an IME focus probe so CEF finishes processing the input.
+    ime_probe_delay: u8,
+    pending_ime_probe: Option<WebRequestId>,
 }
 
-struct CefState {
+pub(crate) struct CefState {
     runtime: CefRuntime,
     host_ctx: HostWgpuContext,
     blitter: RgbaBlitter,
@@ -37,8 +64,12 @@ struct CefState {
     closing_tabs: Vec<PlatformCefProducer>,
     active: Option<TabId>,
     next_tab_id: TabId,
+    next_control_id: u64,
+    next_cdp_id: u64,
     viewport_size: PhysicalSize<u32>,
     scale_factor: f32,
+    dark_mode: bool,
+    download_dir: Option<PathBuf>,
     buttons: MouseButtonState,
     next_request_id: u64,
     pending_scripts: HashMap<WebRequestId, Box<dyn FnOnce(Option<String>)>>,
@@ -50,7 +81,91 @@ struct PumpOutput {
 }
 
 impl CefState {
-    fn pump(&mut self) -> PumpOutput {
+    pub(crate) fn tab_mut(&mut self, tab: TabId) -> Option<&mut CefTab> {
+        self.tabs.get_mut(&tab)
+    }
+
+    fn next_control_id(&mut self) -> ControlId {
+        let id = ControlId(self.next_control_id);
+        self.next_control_id += 1;
+        id
+    }
+
+    fn apply_theme_to_tab(&mut self, tab_id: TabId) {
+        let cdp_id = self.next_cdp_id;
+        self.next_cdp_id += 1;
+        let scheme = if self.dark_mode { "dark" } else { "light" };
+        let msg = format!(
+            r#"{{"id":{cdp_id},"method":"Emulation.setEmulatedMedia","params":{{"features":[{{"name":"prefers-color-scheme","value":"{scheme}"}}]}}}}"#
+        );
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            let _ = tab.producer.send_devtools_message(&msg);
+        }
+    }
+
+    fn create_tab_internal(&mut self, url: &str, visible: bool) -> Result<TabId, String> {
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+
+        let surface = CefSurfaceConfig {
+            initial_url: url.to_string(),
+            initial_size: self.viewport_size,
+            scale_factor: self.scale_factor,
+            prefer_accelerated: matches!(
+                resolve_frame_transfer(),
+                FrameTransfer::PreferGpu | FrameTransfer::GpuOnly
+            ),
+            devtools_protocol: true,
+            handle_permission_requests: true,
+            handle_auth_challenges: true,
+            download_dir: self.download_dir.clone(),
+            ..CefSurfaceConfig::default()
+        };
+        let mut producer = create_producer(&self.runtime, surface)
+            .map_err(|err| format!("failed to create tab {tab_id}: {err}"))?;
+        let _ = producer.set_visible(visible);
+
+        self.tabs.insert(
+            tab_id,
+            CefTab {
+                producer,
+                can_go_back: false,
+                can_go_forward: false,
+                received_first_frame: false,
+                last_frame: None,
+                cached_popup: None,
+                last_ime_rect: None,
+                ime_probe_delay: 0,
+                pending_ime_probe: None,
+            },
+        );
+        self.apply_theme_to_tab(tab_id);
+        Ok(tab_id)
+    }
+
+    /// Opens a new tab initiated by page content (`window.open`, `target="_blank"`, or context
+    /// menu) and returns the [`BrowserEvent`]s to notify `BrowserApp`.
+    pub(crate) fn open_background_tab_for_page(&mut self, url: &str) -> Vec<BrowserEvent> {
+        match self.create_tab_internal(url, false) {
+            Ok(new_id) => vec![
+                BrowserEvent::TabOpened { tab: new_id },
+                BrowserEvent::Url {
+                    tab: new_id,
+                    url: url.to_string(),
+                },
+            ],
+            Err(err) => {
+                eprintln!("nitium-webview-cef: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn pump(
+        &mut self,
+        self_weak: &Weak<RefCell<CefState>>,
+        on_event_weak: &Weak<dyn Fn(BrowserEvent)>,
+    ) -> PumpOutput {
         self.runtime.do_message_loop_work();
 
         // Drain closing tabs once CEF confirms shutdown.
@@ -58,12 +173,17 @@ impl CefState {
 
         let mut events = Vec::new();
         let mut scripts = Vec::new();
+        let mut new_window_urls = Vec::new();
+        let mut context_menus = Vec::new();
         let tab_ids: Vec<TabId> = self.tabs.keys().copied().collect();
 
         for tab_id in tab_ids {
             let Some(tab) = self.tabs.get_mut(&tab_id) else {
                 continue;
             };
+
+            // Drain CDP replies/events to keep the bounded queue clear.
+            while tab.producer.poll_devtools_message().is_some() {}
 
             while let Some(ev) = tab.producer.poll_web_event() {
                 match ev {
@@ -86,14 +206,122 @@ impl CefState {
                                 tab: tab_id,
                                 loading: false,
                             });
+                            if Some(tab_id) == self.active {
+                                tab.ime_probe_delay = 3;
+                            }
                         }
                         NavigationEvent::NewWindowRequested { url, .. } => {
-                            log::info!("nitium-webview-cef: new window requested: {url}");
+                            if !url.is_empty() {
+                                new_window_urls.push(url);
+                            }
+                        }
+                        NavigationEvent::ContextMenuRequested {
+                            targets,
+                            link_url,
+                            selection_text,
+                            ..
+                        } => {
+                            context_menus.push((
+                                tab_id,
+                                ContextMenuInfo {
+                                    targets,
+                                    link_url,
+                                    selection_text,
+                                    can_go_back: tab.producer.can_go_back(),
+                                    can_go_forward: tab.producer.can_go_forward(),
+                                },
+                            ));
+                        }
+                        NavigationEvent::PermissionRequested {
+                            id,
+                            origin,
+                            permissions,
+                            ..
+                        } => {
+                            let dialog = build_permission_dialog(
+                                tab_id,
+                                id,
+                                origin,
+                                &permissions,
+                                Weak::clone(self_weak),
+                            );
+                            events.push(BrowserEvent::Dialog {
+                                owner: DialogOwner::Tab(tab_id),
+                                dialog,
+                            });
+                        }
+                        NavigationEvent::AuthChallenged {
+                            id,
+                            host,
+                            port,
+                            realm,
+                            is_proxy,
+                            ..
+                        } => {
+                            let dialog = build_auth_dialog(
+                                tab_id,
+                                id,
+                                host,
+                                port,
+                                realm,
+                                is_proxy,
+                                Weak::clone(self_weak),
+                            );
+                            events.push(BrowserEvent::Dialog {
+                                owner: DialogOwner::Tab(tab_id),
+                                dialog,
+                            });
+                        }
+                        NavigationEvent::DownloadStarted {
+                            suggested_filename,
+                            destination_path,
+                            ..
+                        } => {
+                            eprintln!(
+                                "nitium-webview-cef: download started: {suggested_filename} -> {}",
+                                destination_path.display()
+                            );
+                        }
+                        NavigationEvent::DownloadFinished {
+                            destination_path,
+                            error,
+                            ..
+                        } => {
+                            if let Some(err) = error {
+                                eprintln!(
+                                    "nitium-webview-cef: download failed ({}): {err}",
+                                    destination_path.display()
+                                );
+                            } else {
+                                eprintln!(
+                                    "nitium-webview-cef: download finished: {}",
+                                    destination_path.display()
+                                );
+                            }
+                        }
+                        NavigationEvent::DownloadCancelled {
+                            destination_path, ..
+                        } => {
+                            eprintln!(
+                                "nitium-webview-cef: download cancelled: {}",
+                                destination_path.display()
+                            );
                         }
                         _ => {}
                     },
                     CefSurfaceEvent::ScriptCompleted { id, result } => {
-                        if let Some(cb) = self.pending_scripts.remove(&id) {
+                        if tab.pending_ime_probe == Some(id) {
+                            tab.pending_ime_probe = None;
+                            if Some(tab_id) == self.active {
+                                let field = result
+                                    .ok()
+                                    .and_then(|json| parse_ime_probe_rect(&json, self.scale_factor));
+                                if tab.last_ime_rect != field {
+                                    tab.last_ime_rect = field;
+                                    events.push(BrowserEvent::InputMethod { tab: tab_id, field });
+                                }
+                            }
+                        } else if let Some(cb) = self.pending_scripts.remove(&id) {
                             scripts.push((cb, result.ok()));
                         }
                     }
@@ -124,38 +352,127 @@ impl CefState {
                     });
                 }
 
+                // Trigger scheduled IME focus probe once CEF has processed the recent click/key.
+                if tab.ime_probe_delay > 0 {
+                    tab.ime_probe_delay -= 1;
+                    if tab.ime_probe_delay == 0 && tab.pending_ime_probe.is_none() {
+                        let req_id = WebRequestId::new(self.next_request_id);
+                        self.next_request_id += 1;
+                        if tab
+                            .producer
+                            .request_script_result(req_id, IME_FOCUS_PROBE_JS)
+                            .is_ok()
+                        {
+                            tab.pending_ime_probe = Some(req_id);
+                        }
+                    }
+                }
+
+                // IME composition bounds -> BrowserEvent::InputMethod
+                if let Some(ime) = tab.producer.poll_ime_composition() {
+                    let rect = DeviceRect {
+                        x: ime.bounds.x as f32,
+                        y: ime.bounds.y as f32,
+                        width: ime.bounds.width.max(1) as f32,
+                        height: ime.bounds.height.max(1) as f32,
+                    };
+                    if tab.last_ime_rect != Some(rect) {
+                        tab.last_ime_rect = Some(rect);
+                        events.push(BrowserEvent::InputMethod {
+                            tab: tab_id,
+                            field: Some(rect),
+                        });
+                    }
+                }
+
+                // Track main frame and popup widget surface (`<select>`, date pickers, etc.).
+                let mut needs_composite = false;
+
                 match tab.producer.acquire_frame(&self.host_ctx) {
                     Ok(Some(imported)) => {
-                        let rgba_tex = self.blitter.to_rgba8(
-                            &self.host_ctx.device,
-                            &self.host_ctx.queue,
-                            imported.texture,
-                            &imported.view,
-                            imported.size,
-                            imported.format,
-                        );
-                        match slint::Image::try_from(rgba_tex) {
-                            Ok(image) => {
-                                if !tab.received_first_frame {
-                                    tab.received_first_frame = true;
-                                    eprintln!(
-                                        "nitium-webview-cef: tab {tab_id} first frame ({}x{}, {:?})",
-                                        imported.size.width, imported.size.height, imported.format
-                                    );
-                                }
-                                events.push(BrowserEvent::Frame(image));
-                            }
-                            Err(err) => {
-                                eprintln!("nitium-webview-cef: failed to wrap wgpu texture: {err}");
-                            }
+                        if !tab.received_first_frame {
+                            tab.received_first_frame = true;
+                            eprintln!(
+                                "nitium-webview-cef: tab {tab_id} first frame ({}x{}, {:?})",
+                                imported.size.width, imported.size.height, imported.format
+                            );
                         }
+                        tab.last_frame = Some(imported);
+                        needs_composite = true;
                     }
                     Ok(None) => {}
                     Err(err) => {
                         eprintln!("nitium-webview-cef: acquire_frame error: {err}");
                     }
                 }
+
+                match tab.producer.popup_rect() {
+                    Some(rect) => {
+                        match tab.producer.acquire_popup(&self.host_ctx) {
+                            Ok(Some(popup)) => {
+                                tab.cached_popup = Some(popup);
+                                needs_composite = true;
+                            }
+                            Ok(None) => {
+                                if let Some(cached) = tab.cached_popup.as_mut()
+                                    && cached.rect != rect
+                                {
+                                    cached.rect = rect;
+                                    needs_composite = true;
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("nitium-webview-cef: acquire_popup error: {err}");
+                            }
+                        }
+                    }
+                    None => {
+                        if tab.cached_popup.take().is_some() {
+                            needs_composite = true;
+                        }
+                    }
+                }
+
+                if needs_composite
+                    && let Some(frame) = tab.last_frame.as_ref()
+                {
+                    let popup = tab.cached_popup.as_ref().map(|p| PopupOverlay {
+                        view: &p.texture.view,
+                        rect: p.rect,
+                    });
+                    let rgba_tex = self.blitter.composite_to_rgba8(
+                        &self.host_ctx.device,
+                        &self.host_ctx.queue,
+                        &frame.view,
+                        frame.size,
+                        popup,
+                    );
+                    match slint::Image::try_from(rgba_tex) {
+                        Ok(image) => events.push(BrowserEvent::Frame(image)),
+                        Err(err) => {
+                            eprintln!("nitium-webview-cef: failed to wrap wgpu texture: {err}");
+                        }
+                    }
+                }
             }
+        }
+
+        // Open tabs requested by page content (`target="_blank"` / `window.open`).
+        for url in new_window_urls {
+            events.extend(self.open_background_tab_for_page(&url));
+        }
+
+        // Construct context menus after releasing tab borrows.
+        for (tab_id, info) in context_menus {
+            let control = self.next_control_id();
+            let menu = build_context_menu(
+                tab_id,
+                control,
+                info,
+                Weak::clone(self_weak),
+                Weak::clone(on_event_weak),
+            );
+            events.push(BrowserEvent::ContextMenu { tab: tab_id, menu });
         }
 
         PumpOutput { events, scripts }
@@ -170,6 +487,7 @@ impl CefState {
 /// Multi-tab web browser powered by CEF via `welding`.
 pub struct CefBrowser {
     state: Rc<RefCell<CefState>>,
+    _on_event: Rc<dyn Fn(BrowserEvent)>,
     _pump_timer: Timer,
 }
 
@@ -184,7 +502,7 @@ impl CefBrowser {
         let mut rt_config = CefRuntimeConfig::new(&cef_path, sandbox);
         let profile_dir = std::env::var("NITIUM_CEF_PROFILE")
             .ok()
-            .map(std::path::PathBuf::from)
+            .map(PathBuf::from)
             .or_else(|| {
                 std::env::current_dir()
                     .ok()
@@ -194,8 +512,7 @@ impl CefBrowser {
             let _ = std::fs::create_dir_all(&dir);
             rt_config.cache_path = Some(dir);
         }
-        // Allow autoplay with sound once user interacts (standard browser behavior) and
-        // keep GPU acceleration active.
+
         let runtime = CefRuntime::initialize(rt_config)
             .map_err(|err| format!("CEF initialization failed: {err}"))?;
 
@@ -203,6 +520,15 @@ impl CefBrowser {
         let host_ctx = HostWgpuContext::new(config.device, config.queue);
         let physical_width = (config.viewport_width * config.scale_factor).max(1.0) as u32;
         let physical_height = (config.viewport_height * config.scale_factor).max(1.0) as u32;
+
+        let download_dir = dirs::download_dir().or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|cwd| cwd.join(".cache").join("downloads"))
+        });
+        if let Some(dir) = download_dir.as_ref() {
+            let _ = std::fs::create_dir_all(dir);
+        }
 
         let state = Rc::new(RefCell::new(CefState {
             runtime,
@@ -212,8 +538,12 @@ impl CefBrowser {
             closing_tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            next_control_id: 1,
+            next_cdp_id: 1,
             viewport_size: PhysicalSize::new(physical_width, physical_height),
             scale_factor: config.scale_factor,
+            dark_mode: config.dark_mode,
+            download_dir,
             buttons: MouseButtonState::default(),
             next_request_id: 1,
             pending_scripts: HashMap::new(),
@@ -223,7 +553,8 @@ impl CefBrowser {
         let pump_timer = Timer::default();
         {
             let weak = Rc::downgrade(&state);
-            let on_event = Rc::clone(&on_event);
+            let on_event_weak = Rc::downgrade(&on_event);
+            let on_event_cb = Rc::clone(&on_event);
             pump_timer.start(TimerMode::Repeated, PUMP_INTERVAL, move || {
                 let output = {
                     let Some(state) = weak.upgrade() else {
@@ -232,7 +563,7 @@ impl CefBrowser {
                     let Ok(mut s) = state.try_borrow_mut() else {
                         return;
                     };
-                    s.pump()
+                    s.pump(&weak, &on_event_weak)
                 };
                 // Deliver callbacks after releasing the RefCell borrow so the UI can freely
                 // re-enter WebEngine methods from its event handler.
@@ -240,13 +571,14 @@ impl CefBrowser {
                     cb(result);
                 }
                 for event in output.events {
-                    (on_event)(event);
+                    (on_event_cb)(event);
                 }
             });
         }
 
         Ok(Self {
             state,
+            _on_event: on_event,
             _pump_timer: pump_timer,
         })
     }
@@ -276,27 +608,16 @@ impl Drop for CefBrowser {
 impl WebEngine for CefBrowser {
     fn open_tab(&self, url: &str, activate: bool) -> TabId {
         let mut state = self.state.borrow_mut();
-        let tab_id = state.next_tab_id;
-        state.next_tab_id += 1;
-
-        let surface = CefSurfaceConfig {
-            initial_url: url.to_string(),
-            initial_size: state.viewport_size,
-            scale_factor: state.scale_factor,
-            prefer_accelerated: matches!(resolve_frame_transfer(), FrameTransfer::PreferGpu | FrameTransfer::GpuOnly),
-            ..CefSurfaceConfig::default()
-        };
-        let producer_result = create_producer(&state.runtime, surface);
-        let mut producer = match producer_result {
-            Ok(p) => p,
+        let should_activate = activate || state.active.is_none();
+        let tab_id = match state.create_tab_internal(url, should_activate) {
+            Ok(id) => id,
             Err(err) => {
-                eprintln!("nitium-webview-cef: failed to create tab {tab_id}: {err}");
-                return tab_id;
+                eprintln!("nitium-webview-cef: {err}");
+                let id = state.next_tab_id;
+                state.next_tab_id += 1;
+                return id;
             }
         };
-
-        let should_activate = activate || state.active.is_none();
-        let _ = producer.set_visible(should_activate);
 
         if should_activate {
             if let Some(prev) = state.active_tab_mut() {
@@ -305,15 +626,6 @@ impl WebEngine for CefBrowser {
             state.active = Some(tab_id);
         }
 
-        state.tabs.insert(
-            tab_id,
-            CefTab {
-                producer,
-                can_go_back: false,
-                can_go_forward: false,
-                received_first_frame: false,
-            },
-        );
         tab_id
     }
 
@@ -344,6 +656,8 @@ impl WebEngine for CefBrowser {
             let _ = next.producer.resize(size);
             let _ = next.producer.set_visible(true);
             let _ = next.producer.request_repaint();
+            next.last_ime_rect = None;
+            next.ime_probe_delay = 2;
         }
     }
 
@@ -375,8 +689,16 @@ impl WebEngine for CefBrowser {
         }
     }
 
-    fn set_theme(&self, _dark_mode: bool) {
-        // Phase 2: forward preferred color scheme via CDP Emulation.setEmulatedMedia.
+    fn set_theme(&self, dark_mode: bool) {
+        let mut state = self.state.borrow_mut();
+        if state.dark_mode == dark_mode {
+            return;
+        }
+        state.dark_mode = dark_mode;
+        let tab_ids: Vec<TabId> = state.tabs.keys().copied().collect();
+        for tab_id in tab_ids {
+            state.apply_theme_to_tab(tab_id);
+        }
     }
 
     fn resize(&self, physical_width: f32, physical_height: f32, scale_factor: f32) {
@@ -409,7 +731,12 @@ impl WebEngine for CefBrowser {
         let cef_event = pointer_to_cef(event, x, y, &mut buttons);
         state.buttons = buttons;
         if let (Some(cef_event), Some(tab)) = (cef_event, state.active_tab_mut()) {
+            let is_click_release = matches!(cef_event.action, welding::MouseAction::Released);
             let _ = tab.producer.send_mouse_input(cef_event);
+            if is_click_release {
+                // Probe focus after CEF finishes dispatching the click (~32ms).
+                tab.ime_probe_delay = 4;
+            }
         }
     }
 
@@ -417,9 +744,16 @@ impl WebEngine for CefBrowser {
         let mut state = self.state.borrow_mut();
         let buttons = state.buttons;
         let cef_events = key_to_cef(event, is_pressed, &buttons);
+        let may_move_focus = is_pressed
+            && cef_events
+                .first()
+                .is_some_and(|e| matches!(e.windows_key_code, 0x09 | 0x0D | 0x1B));
         if let Some(tab) = state.active_tab_mut() {
             for ev in cef_events {
                 let _ = tab.producer.send_keyboard_input(ev);
+            }
+            if may_move_focus {
+                tab.ime_probe_delay = 4;
             }
         }
     }
@@ -519,5 +853,44 @@ fn create_producer(
     #[cfg(not(target_os = "linux"))]
     {
         PlatformCefProducer::new_with_transfer(runtime, PlatformCefConfig { surface }, transfer)
+    }
+}
+
+/// Parses the `[x,y,w,h]` JSON array returned by [`IME_FOCUS_PROBE_JS`] into physical pixels.
+fn parse_ime_probe_rect(json: &str, scale_factor: f32) -> Option<DeviceRect> {
+    let trimmed = json.trim();
+    if trimmed == "null" {
+        return None;
+    }
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
+    let mut parts = inner.split(',').map(|s| s.trim().parse::<f32>().ok());
+    let x = parts.next()??;
+    let y = parts.next()??;
+    let w = parts.next()??;
+    let h = parts.next()??;
+    Some(DeviceRect {
+        x: x * scale_factor,
+        y: y * scale_factor,
+        width: (w * scale_factor).max(1.0),
+        height: (h * scale_factor).max(1.0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ime_probe_rect_handles_null_and_bounds() {
+        assert_eq!(parse_ime_probe_rect("null", 2.0), None);
+        assert_eq!(
+            parse_ime_probe_rect("[10.5, 20, 100, 24]", 2.0),
+            Some(DeviceRect {
+                x: 21.0,
+                y: 40.0,
+                width: 200.0,
+                height: 48.0,
+            })
+        );
     }
 }

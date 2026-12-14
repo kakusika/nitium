@@ -9,6 +9,7 @@ publish.workspace = true
 nitium-core = { workspace = true }
 nitium-shell = { workspace = true }
 # --- Crates.io ---
+dirs = { workspace = true }
 dpi = { workspace = true }
 log = { workspace = true }
 slint = { workspace = true }
