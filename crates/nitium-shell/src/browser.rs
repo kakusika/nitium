@@ -444,7 +444,21 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
+            browser.on_rename_workspace(move |id, name| {
+                this.rename_workspace(id.as_str(), name.as_str())
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_move_workspace(move |id, delta| this.move_workspace(id.as_str(), delta));
+        }
+        {
+            let this = this.clone();
             browser.on_remove_workspace(move |id| this.remove_workspace(id.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_toggle_sidebar(move || this.toggle_sidebar());
         }
         {
             let this = this.clone();
@@ -583,6 +597,10 @@ impl BrowserApp {
         {
             let this = this.clone();
             browser.on_set_animation_speed(move |speed| this.set_animation_speed(speed.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_set_tab_bar_layout(move |layout| this.set_tab_bar_layout(layout.as_str()));
         }
         {
             let this = this.clone();
@@ -1556,6 +1574,26 @@ impl BrowserApp {
         }
     }
 
+    fn rename_workspace(&self, id: &str, name: &str) {
+        if self.workspaces.borrow_mut().rename(id, name) {
+            self.save_workspace_file(id);
+            self.sync_workspaces();
+        }
+    }
+
+    fn move_workspace(&self, id: &str, delta: i32) {
+        if self.workspaces.borrow_mut().move_by(id, delta as isize) {
+            self.save_workspaces_order();
+            self.sync_workspaces();
+        }
+    }
+
+    fn toggle_sidebar(&self) {
+        if let Some(browser) = self.browser() {
+            browser.set_sidebar_open(!browser.get_sidebar_open());
+        }
+    }
+
     fn select_relative(&self, delta: isize) {
         let next = self.tab_list.borrow().relative_id(delta);
         if let Some(id) = next {
@@ -1776,6 +1814,7 @@ impl BrowserApp {
             Shortcut::TogglePinTab => self.toggle_pin_active_tab(),
             Shortcut::PreviousWorkspace => self.switch_workspace_relative(-1),
             Shortcut::NextWorkspace => self.switch_workspace_relative(1),
+            Shortcut::ToggleSidebar => self.toggle_sidebar(),
             Shortcut::SelectTab(index) => self.select_index(index),
             Shortcut::SelectLastTab => {
                 let last = self.tab_list.borrow().last_id();
@@ -2461,6 +2500,7 @@ impl BrowserApp {
         browser.set_settings_border_width(settings.border_width.as_str().into());
         browser.set_settings_ui_scale(settings.ui_scale.as_str().into());
         browser.set_settings_animation_speed(settings.animation_speed.as_str().into());
+        browser.set_settings_tab_bar_layout(settings.tab_bar_layout.as_str().into());
         browser.set_settings_remote_debugging(settings.remote_debugging);
     }
 
@@ -2576,6 +2616,16 @@ impl BrowserApp {
 
     fn set_animation_speed(&self, speed: &str) {
         self.update_appearance(|s| s.animation_speed = speed.to_string());
+    }
+
+    fn set_tab_bar_layout(&self, layout: &str) {
+        self.settings.borrow_mut().tab_bar_layout = layout.to_string();
+        self.persist_settings("Saved.");
+        if self.settings.borrow().tab_bar_layout == "vertical"
+            && let Some(browser) = self.browser()
+        {
+            browser.set_sidebar_open(true);
+        }
     }
 
     fn reset_appearance(&self) {

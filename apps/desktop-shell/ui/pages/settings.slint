@@ -1,11 +1,11 @@
 import {
     ActionButton,
+    AdaptiveToggleGroup,
     ButtonEmphasis,
     ColorSwatchRow,
     Section,
     Separator,
     TextField,
-    ToggleGroup,
     ToggleSwitch,
     VerticalTabBar,
 } from "@origiri/widgets.slint";
@@ -22,9 +22,9 @@ component FieldLabel inherits Text {
     font-size: Tokens.font-size-small;
 }
 
-/// A ToggleGroup kept synchronized with a read-only external property even after
-/// user interaction writes to `selected-id`.
-component SyncedToggleGroup inherits ToggleGroup {
+/// An AdaptiveToggleGroup kept synchronized with a read-only external property
+/// even after user interaction writes to `selected-id`.
+component SyncedToggleGroup inherits AdaptiveToggleGroup {
     in property <string> synced-id;
     selected-id: root.synced-id;
     changed synced-id => { root.selected-id = self.synced-id; }
@@ -386,6 +386,24 @@ export component SettingsPage inherits Rectangle {
                                         picked(index) => { BrowserLogic.set-accent-color(root.accent-hexes[index]); }
                                     }
                                 }
+                            }
+                        }
+
+                        if root.active-category == 0: Section {
+                            title: "Layout";
+                            collapsible: true;
+
+                            FieldLabel {
+                                text: "Tab bar";
+                            }
+
+                            SyncedToggleGroup {
+                                items: [
+                                    { id: "horizontal", label: "Horizontal" },
+                                    { id: "vertical", label: "Vertical" },
+                                ];
+                                synced-id: BrowserLogic.settings-tab-bar-layout;
+                                selected(id) => { BrowserLogic.set-tab-bar-layout(id); }
                             }
                         }
 

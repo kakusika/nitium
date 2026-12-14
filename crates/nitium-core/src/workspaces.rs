@@ -358,6 +358,21 @@ impl Workspaces {
         }
     }
 
+    /// Moves workspace `id` by `delta` positions (clamped to list bounds).
+    /// Returns `true` if the workspace order changed.
+    pub fn move_by(&mut self, id: &str, delta: isize) -> bool {
+        let Some(index) = self.items.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        let target = (index as isize + delta).clamp(0, (self.items.len() - 1) as isize) as usize;
+        if target == index {
+            return false;
+        }
+        let item = self.items.remove(index);
+        self.items.insert(target, item);
+        true
+    }
+
     /// Returns the workspace ID at `(active + delta) mod len` when multiple workspaces exist.
     pub fn relative_id(&self, delta: isize) -> Option<&str> {
         if self.items.len() <= 1 {
@@ -1043,5 +1058,39 @@ mod tests {
         assert!(!ws.remove_pinned("https://example.com/missing"));
         assert!(ws.remove_pinned("https://example.com/a#different"));
         assert_eq!(ws.pinned_urls(), vec!["https://example.com/b"]);
+    }
+
+    #[test]
+    fn move_by_reorders_with_bounds_clamping_and_unknown_id() {
+        let mut ws = Workspaces::new();
+        assert!(!ws.move_by(DEFAULT_WORKSPACE_ID, 1));
+        assert!(!ws.move_by("missing", 1));
+
+        let b = ws.create("Beta").id.clone();
+        let c = ws.create("Gamma").id.clone();
+        fn ids(ws: &Workspaces) -> Vec<&str> {
+            ws.list().iter().map(|w| w.id.as_str()).collect()
+        }
+        assert_eq!(ids(&ws), vec![DEFAULT_WORKSPACE_ID, b.as_str(), c.as_str()]);
+
+        // Zero delta or already at edge returns false.
+        assert!(!ws.move_by(&b, 0));
+        assert!(!ws.move_by(DEFAULT_WORKSPACE_ID, -1));
+        assert!(!ws.move_by(&c, 1));
+        assert!(!ws.move_by("missing", -1));
+
+        // Move down and up.
+        assert!(ws.move_by(DEFAULT_WORKSPACE_ID, 1));
+        assert_eq!(ids(&ws), vec![b.as_str(), DEFAULT_WORKSPACE_ID, c.as_str()]);
+
+        assert!(ws.move_by(&c, -1));
+        assert_eq!(ids(&ws), vec![b.as_str(), c.as_str(), DEFAULT_WORKSPACE_ID]);
+
+        // Clamp large deltas to list bounds.
+        assert!(ws.move_by(DEFAULT_WORKSPACE_ID, -10));
+        assert_eq!(ids(&ws), vec![DEFAULT_WORKSPACE_ID, b.as_str(), c.as_str()]);
+
+        assert!(ws.move_by(DEFAULT_WORKSPACE_ID, 10));
+        assert_eq!(ids(&ws), vec![b.as_str(), c.as_str(), DEFAULT_WORKSPACE_ID]);
     }
 }

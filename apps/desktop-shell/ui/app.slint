@@ -33,6 +33,20 @@ import { SettingsPage } from "pages/settings.slint";
 
 // -- Tab strip ------------------------------------------------------------------
 
+global TabVisuals {
+    public pure function icon(info: TabInfo) -> image {
+        if info.loading { return TablerIcons.refresh; }
+        if info.url == "nitium://settings" { return TablerIcons.settings; }
+        if info.url == "nitium://bookmarks" { return TablerIcons.bookmark; }
+        if info.url == "nitium://history" { return TablerIcons.history; }
+        return TablerIcons.world;
+    }
+
+    public pure function label(info: TabInfo) -> string {
+        return info.title != "" ? info.title : (info.url != "" ? info.url : "New Tab");
+    }
+}
+
 /// One open page in the tab strip, on the window's ground: its loading state and
 /// title, a close button, and the accent underline when it is the active tab.
 /// Middle-click closes (or resets a pinned tab); right-click toggles pin.
@@ -42,15 +56,7 @@ component BrowserTab inherits Wash {
     callback close();
     callback toggle-pin();
 
-    property <string> label: root.info.title != "" ? root.info.title : (root.info.url != "" ? root.info.url : "New Tab");
-
-    pure function tab-icon() -> image {
-        if root.info.loading { return TablerIcons.refresh; }
-        if root.info.url == "nitium://settings" { return TablerIcons.settings; }
-        if root.info.url == "nitium://bookmarks" { return TablerIcons.bookmark; }
-        if root.info.url == "nitium://history" { return TablerIcons.history; }
-        return TablerIcons.world;
-    }
+    property <string> label: TabVisuals.label(root.info);
 
     ground: Ground.background;
     highlighted: !root.info.active && touch.has-hover;
@@ -92,7 +98,7 @@ component BrowserTab inherits Wash {
                 tab: {
                     id: "",
                     title: root.label,
-                    icon: root.tab-icon(),
+                    icon: TabVisuals.icon(root.info),
                     has-icon: true,
                     badge: "",
                 };
@@ -123,7 +129,7 @@ component BrowserTab inherits Wash {
         height: 16px;
         x: round(((parent.width - self.width) / 2) / 1px) * 1px;
         y: round(((parent.height - self.height) / 2) / 1px) * 1px;
-        source: root.tab-icon();
+        source: TabVisuals.icon(root.info);
         colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
     }
 
@@ -132,6 +138,101 @@ component BrowserTab inherits Wash {
         height: 2px;
         border-radius: 1px;
         background: Tokens.accent;
+    }
+}
+
+/// One open page in the vertical sidebar, on the surface ground: icon, title,
+/// pin/close indicator, and a left accent bar when active.
+/// Left-click selects; middle-click closes (or resets pinned); right-click toggles pin.
+component SidebarTab inherits Wash {
+    in property <TabInfo> info;
+    callback select();
+    callback close();
+    callback toggle-pin();
+
+    property <string> label: TabVisuals.label(root.info);
+
+    height: 32px;
+    ground: Ground.surface;
+    selected: root.info.active;
+    highlighted: !root.info.active && touch.has-hover;
+    clip: true;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.info.active;
+    accessible-action-default => { root.select(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && self.has-hover {
+                if event.button == PointerEventButton.left {
+                    root.select();
+                } else if event.button == PointerEventButton.middle {
+                    root.close();
+                } else if event.button == PointerEventButton.right {
+                    root.toggle-pin();
+                }
+            }
+        }
+    }
+
+    if root.info.active: Rectangle {
+        x: 0px;
+        y: 4px;
+        width: 2px;
+        height: parent.height - 8px;
+        border-radius: 1px;
+        background: Tokens.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                source: TabVisuals.icon(root.info);
+                colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.label;
+            color: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.info.pinned: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 12px;
+                height: 12px;
+                source: TablerIcons.pin;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        if !root.info.pinned: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: Tokens.target-min;
+                icon-size: 12px;
+                icon: TablerIcons.x;
+                accessible-label: "Close tab";
+                clicked => { root.close(); }
+            }
+        }
     }
 }
 
@@ -490,29 +591,44 @@ component MenuLayer inherits Rectangle {
     }
 }
 
-/// Dropdown menu for switching, creating, and removing workspaces.
+/// Dropdown menu for switching, creating, renaming, reordering, and removing workspaces.
 component WorkspaceMenu inherits Rectangle {
     in property <length> anchor-x;
     in property <length> anchor-y;
+    in property <length> anchor-width: 0px;
     callback close();
 
-    property <length> row-height: Tokens.target-min + Tokens.spacing-small;
+    property <string> editing-id: "";
+    property <string> editing-name: "";
+
+    property <length> row-height: Tokens.control-height + Tokens.spacing-small;
     property <length> sep-height: Tokens.spacing-small * 2 + Tokens.border-width;
     property <length> content-height: Tokens.spacing-small * 2
         + BrowserLogic.workspaces.length * root.row-height
         + root.sep-height
         + root.row-height;
 
+    function close-menu() {
+        root.editing-id = "";
+        root.editing-name = "";
+        root.close();
+    }
+
+    init => {
+        root.editing-id = "";
+        root.editing-name = "";
+    }
+
     TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                root.close();
+                root.close-menu();
             }
         }
     }
 
     Raised {
-        width: 240px;
+        width: min(max(288px, root.anchor-width), root.width - 8px);
         height: min(root.content-height, root.height - root.anchor-y - 8px);
         x: max(4px, min(root.anchor-x, root.width - self.width - 4px));
         y: root.anchor-y;
@@ -525,25 +641,76 @@ component WorkspaceMenu inherits Rectangle {
             VerticalLayout {
                 padding: Tokens.spacing-small;
 
-                for ws in BrowserLogic.workspaces: Wash {
+                for ws[idx] in BrowserLogic.workspaces: Wash {
                     height: root.row-height;
                     ground: Ground.raised;
                     border-radius: Tokens.corner-radius;
                     selected: ws.active;
-                    highlighted: !ws.active && ws-touch.has-hover;
+                    highlighted: root.editing-id != ws.id && !ws.active && ws-touch.has-hover;
 
                     ws-touch := TouchArea {
+                        enabled: root.editing-id != ws.id;
                         mouse-cursor: pointer;
                         clicked => {
                             BrowserLogic.select-workspace(ws.id);
-                            root.close();
+                            root.close-menu();
                         }
                     }
 
-                    HorizontalLayout {
-                        padding-left: Tokens.spacing-medium;
+                    if root.editing-id == ws.id: HorizontalLayout {
+                        padding-left: Tokens.spacing-small;
                         padding-right: Tokens.spacing-small;
                         spacing: Tokens.spacing-small;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            TextField {
+                                text <=> root.editing-name;
+                                placeholder-text: "Workspace name";
+                                init => {
+                                    self.focus();
+                                    self.select-all();
+                                }
+                                accepted => {
+                                    BrowserLogic.rename-workspace(ws.id, root.editing-name);
+                                    root.editing-id = "";
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                ground: Ground.raised;
+                                size: Tokens.target-min;
+                                icon-size: 12px;
+                                icon: TablerIcons.check;
+                                accessible-label: "Confirm rename";
+                                clicked => {
+                                    BrowserLogic.rename-workspace(ws.id, root.editing-name);
+                                    root.editing-id = "";
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                ground: Ground.raised;
+                                size: Tokens.target-min;
+                                icon-size: 12px;
+                                icon: TablerIcons.x;
+                                accessible-label: "Cancel rename";
+                                clicked => { root.editing-id = ""; }
+                            }
+                        }
+                    }
+
+                    if root.editing-id != ws.id: HorizontalLayout {
+                        padding-left: Tokens.spacing-medium;
+                        padding-right: Tokens.spacing-small;
+                        spacing: 2px;
 
                         Text {
                             horizontal-stretch: 1;
@@ -560,6 +727,47 @@ component WorkspaceMenu inherits Rectangle {
                             color: Tokens.on(Ground.raised).text-secondary;
                             font-size: Tokens.font-size-small;
                             vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                ground: Ground.raised;
+                                size: Tokens.target-min;
+                                icon-size: 12px;
+                                icon: TablerIcons.chevron-up;
+                                enabled: idx > 0;
+                                accessible-label: "Move workspace up";
+                                clicked => { BrowserLogic.move-workspace(ws.id, -1); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                ground: Ground.raised;
+                                size: Tokens.target-min;
+                                icon-size: 12px;
+                                icon: TablerIcons.chevron-down;
+                                enabled: idx + 1 < BrowserLogic.workspaces.length;
+                                accessible-label: "Move workspace down";
+                                clicked => { BrowserLogic.move-workspace(ws.id, 1); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                ground: Ground.raised;
+                                size: Tokens.target-min;
+                                icon-size: 12px;
+                                icon: TablerIcons.pencil;
+                                accessible-label: "Rename workspace";
+                                clicked => {
+                                    root.editing-id = ws.id;
+                                    root.editing-name = ws.name;
+                                }
+                            }
                         }
 
                         if BrowserLogic.workspaces.length > 1: VerticalLayout {
@@ -594,7 +802,7 @@ component WorkspaceMenu inherits Rectangle {
                         mouse-cursor: pointer;
                         clicked => {
                             BrowserLogic.create-workspace("");
-                            root.close();
+                            root.close-menu();
                         }
                     }
 
@@ -637,12 +845,22 @@ export component AppWindow inherits Window {
     min-height: 320px;
     background: Tokens.window-background;
 
+    property <bool> vertical-mode: BrowserLogic.settings-tab-bar-layout == "vertical";
+    property <length> sidebar-width: 248px;
     property <bool> workspace-menu-open: false;
 
     /// Focuses the address bar and selects its text (Ctrl+L).
     public function focus-address() {
-        address.focus();
-        address.select-all();
+        if root.vertical-mode {
+            if !BrowserLogic.sidebar-open {
+                BrowserLogic.sidebar-open = true;
+            }
+            sidebar-address.focus();
+            sidebar-address.select-all();
+        } else {
+            address.focus();
+            address.select-all();
+        }
     }
 
     /// Moves keyboard focus into the page, or keeps it on the shortcut scope on internal pages.
@@ -686,254 +904,619 @@ export component AppWindow inherits Window {
             reject
         }
 
-        VerticalLayout {
-            // Tab strip, on the window's ground.
-            HorizontalLayout {
-                height: 36px;
-                padding-top: Tokens.spacing-small;
-                padding-left: Tokens.spacing-small;
-                padding-right: Tokens.spacing-small;
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
 
-                workspace-button := Wash {
-                    ground: Ground.background;
-                    horizontal-stretch: 0;
-                    selected: root.workspace-menu-open;
-                    highlighted: !root.workspace-menu-open && ws-btn-touch.has-hover;
-                    accessible-role: button;
-                    accessible-label: "Workspace: \{BrowserLogic.active-workspace-name}";
-                    accessible-action-default => { root.workspace-menu-open = !root.workspace-menu-open; }
-
-                    ws-btn-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.workspace-menu-open = !root.workspace-menu-open; }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: Tokens.spacing-medium;
-                        padding-right: Tokens.spacing-small;
-                        spacing: Tokens.spacing-small;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                width: 14px;
-                                height: 14px;
-                                source: TablerIcons.stack-2;
-                                colorize: root.workspace-menu-open ? Tokens.accent : Tokens.on(Ground.background).text-secondary;
-                            }
-                        }
-
-                        Text {
-                            text: BrowserLogic.active-workspace-name;
-                            color: root.workspace-menu-open ? Tokens.accent : Tokens.text-primary;
-                            font-size: Tokens.font-size-small;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            max-width: 140px;
-                            overflow: elide;
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                width: 12px;
-                                height: 12px;
-                                source: TablerIcons.chevron-down;
-                                colorize: Tokens.on(Ground.background).text-secondary;
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    width: Tokens.spacing-small * 2 + Tokens.border-width;
-                    horizontal-stretch: 0;
-
-                    VerticalSeparator {
-                        x: Tokens.spacing-small;
-                        y: 4px;
-                        height: parent.height - 8px;
-                        ground: Ground.background;
-                    }
-                }
-
-                // Pinned tabs stay compact at the leading edge; regular tabs shrink from
-                // their preferred width down to a minimum as more are opened.
-                for tab in BrowserLogic.tabs: BrowserTab {
-                    preferred-width: tab.pinned ? 42px : 200px;
-                    min-width: tab.pinned ? 38px : 72px;
-                    max-width: tab.pinned ? 44px : 220px;
-                    horizontal-stretch: tab.pinned ? 0 : 1;
-                    info: tab;
-                    select => { BrowserLogic.select-tab(tab.id); }
-                    close => { BrowserLogic.close-tab(tab.id); }
-                    toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
-                }
+            // Vertical mode left sidebar (Arc/Zen style).
+            Rectangle {
+                visible: root.vertical-mode && BrowserLogic.sidebar-open;
+                width: (root.vertical-mode && BrowserLogic.sidebar-open) ? root.sidebar-width : 0px;
+                background: Tokens.layer;
+                clip: true;
 
                 VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: TablerIcons.plus;
-                        accessible-label: "New tab";
-                        clicked => { BrowserLogic.new-tab(); }
-                    }
-                }
+                    width: 100%;
+                    height: 100%;
+                    padding-left: Tokens.spacing-small;
+                    padding-right: Tokens.spacing-small + max(1px, Tokens.border-width);
+                    padding-top: Tokens.spacing-small;
+                    padding-bottom: Tokens.spacing-small;
+                    spacing: Tokens.spacing-small;
 
-                Rectangle {
-                    horizontal-stretch: 1000;
-                    min-width: 0px;
-                }
-            }
+                    // 1. Top nav row: sidebar collapse, Back, Forward, Reload, Bookmark star.
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 2px;
 
-            // Toolbar, with the loading bar along its bottom edge.
-            Rectangle {
-                height: toolbar.height;
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.layout-sidebar-left-collapse;
+                            accessible-label: "Collapse sidebar";
+                            clicked => { BrowserLogic.toggle-sidebar(); }
+                        }
 
-                toolbar := BrowserBar {
-                    IconButton {
-                        ground: Ground.surface;
-                        icon: TablerIcons.arrow-left;
-                        enabled: BrowserLogic.can-go-back;
-                        accessible-label: "Back";
-                        clicked => { BrowserLogic.back(); }
-                    }
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.arrow-left;
+                            enabled: BrowserLogic.can-go-back;
+                            accessible-label: "Back";
+                            clicked => { BrowserLogic.back(); }
+                        }
 
-                    IconButton {
-                        ground: Ground.surface;
-                        icon: TablerIcons.arrow-right;
-                        enabled: BrowserLogic.can-go-forward;
-                        accessible-label: "Forward";
-                        clicked => { BrowserLogic.forward(); }
-                    }
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.arrow-right;
+                            enabled: BrowserLogic.can-go-forward;
+                            accessible-label: "Forward";
+                            clicked => { BrowserLogic.forward(); }
+                        }
 
-                    IconButton {
-                        ground: Ground.surface;
-                        icon: TablerIcons.refresh;
-                        accessible-label: "Reload";
-                        clicked => { BrowserLogic.reload(); }
-                    }
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.refresh;
+                            accessible-label: "Reload";
+                            clicked => { BrowserLogic.reload(); }
+                        }
 
-                    address := SearchField {
-                        horizontal-stretch: 1;
-                        min-width: 120px;
-                        placeholder-text: "Search or enter address";
-                        text <=> BrowserLogic.address;
-                        accepted(text) => {
-                            if BrowserLogic.suggestion-index >= 0 && BrowserLogic.suggestion-index < BrowserLogic.suggestions.length {
-                                BrowserLogic.navigate(BrowserLogic.suggestions[BrowserLogic.suggestion-index].url);
-                            } else {
-                                BrowserLogic.navigate(text);
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                        }
+
+                        if BrowserLogic.zoom-percent != 100: VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: "\{BrowserLogic.zoom-percent}%";
+                                accessible-label: "Reset zoom";
+                                clicked => { BrowserLogic.reset-zoom(); }
                             }
                         }
-                        edited(text) => { BrowserLogic.address-edited(text); }
-                        key-pressed(event) => {
-                            if event.text == Key.DownArrow {
-                                BrowserLogic.suggestion-index = min(BrowserLogic.suggestions.length - 1, BrowserLogic.suggestion-index + 1);
-                                return accept;
-                            }
-                            if event.text == Key.UpArrow {
-                                BrowserLogic.suggestion-index = max(-1, BrowserLogic.suggestion-index - 1);
-                                return accept;
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.star;
+                            selected: BrowserLogic.bookmarked;
+                            accessible-label: "Bookmark this page";
+                            clicked => { BrowserLogic.toggle-bookmark(); }
+                        }
+                    }
+
+                    // 2. Compact address bar.
+                    FocusScope {
+                        vertical-stretch: 0;
+                        height: Tokens.control-height;
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if sidebar-address.has-focus {
+                                if event.text == Key.DownArrow {
+                                    BrowserLogic.suggestion-index = min(BrowserLogic.suggestions.length - 1, BrowserLogic.suggestion-index + 1);
+                                    return accept;
+                                }
+                                if event.text == Key.UpArrow {
+                                    BrowserLogic.suggestion-index = max(-1, BrowserLogic.suggestion-index - 1);
+                                    return accept;
+                                }
                             }
                             reject
                         }
-                    }
 
-                    if BrowserLogic.zoom-percent != 100: VerticalLayout {
-                        alignment: center;
-                        ActionButton {
-                            text: "\{BrowserLogic.zoom-percent}%";
-                            accessible-label: "Reset zoom";
-                            clicked => { BrowserLogic.reset-zoom(); }
+                        sidebar-address := TextField {
+                            width: 100%;
+                            enabled: root.vertical-mode && BrowserLogic.sidebar-open;
+                            placeholder-text: "Search or enter address";
+                            text <=> BrowserLogic.address;
+                            edited(text) => { BrowserLogic.address-edited(text); }
+                            accepted => {
+                                if BrowserLogic.suggestion-index >= 0 && BrowserLogic.suggestion-index < BrowserLogic.suggestions.length {
+                                    BrowserLogic.navigate(BrowserLogic.suggestions[BrowserLogic.suggestion-index].url);
+                                } else {
+                                    BrowserLogic.navigate(self.text);
+                                }
+                            }
                         }
                     }
 
-                    IconButton {
+                    // 3. Workspace switcher button.
+                    sidebar-workspace-button := Wash {
+                        vertical-stretch: 0;
+                        height: Tokens.control-height;
                         ground: Ground.surface;
-                        icon: TablerIcons.star;
-                        selected: BrowserLogic.bookmarked;
-                        accessible-label: "Bookmark this page";
-                        clicked => { BrowserLogic.toggle-bookmark(); }
+                        selected: root.workspace-menu-open;
+                        highlighted: !root.workspace-menu-open && sidebar-ws-touch.has-hover;
+                        accessible-role: button;
+                        accessible-label: "Workspace: \{BrowserLogic.active-workspace-name}";
+                        accessible-action-default => { root.workspace-menu-open = !root.workspace-menu-open; }
+
+                        sidebar-ws-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.workspace-menu-open = !root.workspace-menu-open; }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: Tokens.spacing-medium;
+                            padding-right: Tokens.spacing-medium;
+                            spacing: Tokens.spacing-small;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    width: 14px;
+                                    height: 14px;
+                                    source: TablerIcons.stack-2;
+                                    colorize: root.workspace-menu-open ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: BrowserLogic.active-workspace-name;
+                                color: root.workspace-menu-open ? Tokens.accent : Tokens.text-primary;
+                                font-size: Tokens.font-size-small;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: TablerIcons.chevron-down;
+                                    colorize: Tokens.on(Ground.surface).text-secondary;
+                                }
+                            }
+                        }
                     }
 
-                    IconButton {
-                        ground: Ground.surface;
-                        icon: TablerIcons.bookmark;
-                        selected: BrowserLogic.active-page == "bookmarks";
-                        accessible-label: "Bookmarks";
-                        clicked => { BrowserLogic.open-bookmarks(); }
+                    // 4. Pinned tabs section (pinned tabs are always grouped at the front).
+                    if BrowserLogic.tabs.length > 0 && BrowserLogic.tabs[0].pinned: VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 0px;
+
+                        for tab in BrowserLogic.tabs: VerticalLayout {
+                            if tab.pinned: VerticalLayout {
+                                padding-bottom: 2px;
+                                SidebarTab {
+                                    info: tab;
+                                    select => { BrowserLogic.select-tab(tab.id); }
+                                    close => { BrowserLogic.close-tab(tab.id); }
+                                    toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                                }
+                            }
+                        }
                     }
 
-                    IconButton {
+                    if BrowserLogic.tabs.length > 0 && BrowserLogic.tabs[0].pinned: Separator {
                         ground: Ground.surface;
-                        icon: TablerIcons.history;
-                        selected: BrowserLogic.active-page == "history";
-                        accessible-label: "History";
-                        clicked => { BrowserLogic.open-history(); }
                     }
 
-                    IconButton {
+                    // 5. Ephemeral tabs list + New tab row.
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+
+                        sidebar-tabs-scroll := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            content-height: sidebar-tabs-list.preferred-height;
+
+                            sidebar-tabs-list := VerticalLayout {
+                                width: sidebar-tabs-scroll.width;
+                                alignment: start;
+                                spacing: 0px;
+
+                                for tab in BrowserLogic.tabs: VerticalLayout {
+                                    if !tab.pinned: VerticalLayout {
+                                        padding-bottom: 2px;
+                                        SidebarTab {
+                                            info: tab;
+                                            select => { BrowserLogic.select-tab(tab.id); }
+                                            close => { BrowserLogic.close-tab(tab.id); }
+                                            toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                                        }
+                                    }
+                                }
+
+                                Wash {
+                                    height: 32px;
+                                    ground: Ground.surface;
+                                    highlighted: new-tab-touch.has-hover;
+                                    accessible-role: button;
+                                    accessible-label: "New tab";
+                                    accessible-action-default => { BrowserLogic.new-tab(); }
+
+                                    new-tab-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { BrowserLogic.new-tab(); }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: Tokens.spacing-medium;
+                                        padding-right: Tokens.spacing-medium;
+                                        spacing: Tokens.spacing-small;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon {
+                                                width: 16px;
+                                                height: 16px;
+                                                source: TablerIcons.plus;
+                                                colorize: new-tab-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+                                            }
+                                        }
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "New tab";
+                                            color: new-tab-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+                                            font-size: Tokens.font-size-small;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. Bottom utility row: Separator + Bookmarks, History, Settings.
+                    Separator {
                         ground: Ground.surface;
-                        icon: TablerIcons.settings;
-                        selected: BrowserLogic.active-page == "settings";
-                        accessible-label: "Settings";
-                        clicked => { BrowserLogic.open-settings(); }
+                    }
+
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 2px;
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.bookmark;
+                            selected: BrowserLogic.active-page == "bookmarks";
+                            accessible-label: "Bookmarks";
+                            clicked => { BrowserLogic.open-bookmarks(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.history;
+                            selected: BrowserLogic.active-page == "history";
+                            accessible-label: "History";
+                            clicked => { BrowserLogic.open-history(); }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.settings;
+                            selected: BrowserLogic.active-page == "settings";
+                            accessible-label: "Settings";
+                            clicked => { BrowserLogic.open-settings(); }
+                        }
                     }
                 }
 
-                if BrowserLogic.loading: ProgressBar {
-                    y: parent.height - self.height;
-                    height: 2px;
-                    border-radius: 0px;
-                    ground: Ground.surface;
-                    indeterminate: true;
+                // Drag resize handle & 1px right border.
+                sidebar-resize-handle := TouchArea {
+                    x: parent.width - self.width;
+                    y: 0px;
+                    width: 5px;
+                    height: parent.height;
+                    mouse-cursor: ew-resize;
+                    moved => {
+                        if self.pressed {
+                            root.sidebar-width = clamp(root.sidebar-width + (self.mouse-x - self.pressed-x), 180px, 440px);
+                        }
+                    }
+
+                    Rectangle {
+                        x: parent.width - self.width;
+                        y: 0px;
+                        width: max(1px, Tokens.border-width);
+                        height: parent.height;
+                        background: (parent.has-hover || parent.pressed) ? Tokens.accent : Tokens.on(Ground.surface).divider;
+                    }
                 }
             }
 
-            find-bar := FindBar {
-                visible: BrowserLogic.find-open;
-                height: BrowserLogic.find-open ? max(40px, Tokens.control-height + Tokens.spacing-small * 2) : 0px;
-                text <=> BrowserLogic.find-text;
-                status: BrowserLogic.find-status;
-                edited(text) => { BrowserLogic.find-changed(text); }
-                next => { BrowserLogic.find-next(); }
-                previous => { BrowserLogic.find-previous(); }
-                close => { BrowserLogic.find-close(); }
-            }
+            // Main / Right content column.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
 
-            // The web page, or a built-in page in its place.
-            Rectangle {
-                vertical-stretch: 1;
+                // Horizontal mode: Tab strip on the window's ground.
+                Rectangle {
+                    visible: !root.vertical-mode;
+                    height: !root.vertical-mode ? 36px : 0px;
+                    clip: true;
 
-                webview := Webview {
-                    width: 100%;
-                    height: 100%;
-                    visible: BrowserLogic.active-page == "";
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        padding-top: Tokens.spacing-small;
+                        padding-left: Tokens.spacing-small;
+                        padding-right: Tokens.spacing-small;
+
+                        workspace-button := Wash {
+                            ground: Ground.background;
+                            horizontal-stretch: 0;
+                            selected: root.workspace-menu-open;
+                            highlighted: !root.workspace-menu-open && ws-btn-touch.has-hover;
+                            accessible-role: button;
+                            accessible-label: "Workspace: \{BrowserLogic.active-workspace-name}";
+                            accessible-action-default => { root.workspace-menu-open = !root.workspace-menu-open; }
+
+                            ws-btn-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.workspace-menu-open = !root.workspace-menu-open; }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: Tokens.spacing-medium;
+                                padding-right: Tokens.spacing-small;
+                                spacing: Tokens.spacing-small;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        width: 14px;
+                                        height: 14px;
+                                        source: TablerIcons.stack-2;
+                                        colorize: root.workspace-menu-open ? Tokens.accent : Tokens.on(Ground.background).text-secondary;
+                                    }
+                                }
+
+                                Text {
+                                    text: BrowserLogic.active-workspace-name;
+                                    color: root.workspace-menu-open ? Tokens.accent : Tokens.text-primary;
+                                    font-size: Tokens.font-size-small;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    max-width: 140px;
+                                    overflow: elide;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        width: 12px;
+                                        height: 12px;
+                                        source: TablerIcons.chevron-down;
+                                        colorize: Tokens.on(Ground.background).text-secondary;
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: Tokens.spacing-small * 2 + Tokens.border-width;
+                            horizontal-stretch: 0;
+
+                            VerticalSeparator {
+                                x: Tokens.spacing-small;
+                                y: 4px;
+                                height: parent.height - 8px;
+                                ground: Ground.background;
+                            }
+                        }
+
+                        // Pinned tabs stay compact at the leading edge; regular tabs shrink from
+                        // their preferred width down to a minimum as more are opened.
+                        for tab in BrowserLogic.tabs: BrowserTab {
+                            preferred-width: tab.pinned ? 42px : 200px;
+                            min-width: tab.pinned ? 38px : 72px;
+                            max-width: tab.pinned ? 44px : 220px;
+                            horizontal-stretch: tab.pinned ? 0 : 1;
+                            info: tab;
+                            select => { BrowserLogic.select-tab(tab.id); }
+                            close => { BrowserLogic.close-tab(tab.id); }
+                            toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: TablerIcons.plus;
+                                accessible-label: "New tab";
+                                clicked => { BrowserLogic.new-tab(); }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1000;
+                            min-width: 0px;
+                        }
+                    }
                 }
 
-                if BrowserLogic.active-page == "history": HistoryPage {
-                    width: 100%;
-                    height: 100%;
+                // Horizontal mode: Toolbar with the loading bar along its bottom edge.
+                Rectangle {
+                    visible: !root.vertical-mode;
+                    height: !root.vertical-mode ? toolbar.height : 0px;
+                    clip: true;
+
+                    toolbar := BrowserBar {
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.arrow-left;
+                            enabled: BrowserLogic.can-go-back;
+                            accessible-label: "Back";
+                            clicked => { BrowserLogic.back(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.arrow-right;
+                            enabled: BrowserLogic.can-go-forward;
+                            accessible-label: "Forward";
+                            clicked => { BrowserLogic.forward(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.refresh;
+                            accessible-label: "Reload";
+                            clicked => { BrowserLogic.reload(); }
+                        }
+
+                        address := SearchField {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            enabled: !root.vertical-mode;
+                            placeholder-text: "Search or enter address";
+                            text <=> BrowserLogic.address;
+                            accepted(text) => {
+                                if BrowserLogic.suggestion-index >= 0 && BrowserLogic.suggestion-index < BrowserLogic.suggestions.length {
+                                    BrowserLogic.navigate(BrowserLogic.suggestions[BrowserLogic.suggestion-index].url);
+                                } else {
+                                    BrowserLogic.navigate(text);
+                                }
+                            }
+                            edited(text) => { BrowserLogic.address-edited(text); }
+                            key-pressed(event) => {
+                                if event.text == Key.DownArrow {
+                                    BrowserLogic.suggestion-index = min(BrowserLogic.suggestions.length - 1, BrowserLogic.suggestion-index + 1);
+                                    return accept;
+                                }
+                                if event.text == Key.UpArrow {
+                                    BrowserLogic.suggestion-index = max(-1, BrowserLogic.suggestion-index - 1);
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        if BrowserLogic.zoom-percent != 100: VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: "\{BrowserLogic.zoom-percent}%";
+                                accessible-label: "Reset zoom";
+                                clicked => { BrowserLogic.reset-zoom(); }
+                            }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.star;
+                            selected: BrowserLogic.bookmarked;
+                            accessible-label: "Bookmark this page";
+                            clicked => { BrowserLogic.toggle-bookmark(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.bookmark;
+                            selected: BrowserLogic.active-page == "bookmarks";
+                            accessible-label: "Bookmarks";
+                            clicked => { BrowserLogic.open-bookmarks(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.history;
+                            selected: BrowserLogic.active-page == "history";
+                            accessible-label: "History";
+                            clicked => { BrowserLogic.open-history(); }
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.settings;
+                            selected: BrowserLogic.active-page == "settings";
+                            accessible-label: "Settings";
+                            clicked => { BrowserLogic.open-settings(); }
+                        }
+                    }
+
+                    if BrowserLogic.loading: ProgressBar {
+                        y: parent.height - self.height;
+                        height: 2px;
+                        border-radius: 0px;
+                        ground: Ground.surface;
+                        indeterminate: true;
+                    }
                 }
 
-                if BrowserLogic.active-page == "bookmarks": BookmarksPage {
-                    width: 100%;
-                    height: 100%;
+                find-bar := FindBar {
+                    visible: BrowserLogic.find-open;
+                    height: BrowserLogic.find-open ? max(40px, Tokens.control-height + Tokens.spacing-small * 2) : 0px;
+                    text <=> BrowserLogic.find-text;
+                    status: BrowserLogic.find-status;
+                    edited(text) => { BrowserLogic.find-changed(text); }
+                    next => { BrowserLogic.find-next(); }
+                    previous => { BrowserLogic.find-previous(); }
+                    close => { BrowserLogic.find-close(); }
                 }
 
-                if BrowserLogic.active-page == "settings": SettingsPage {
-                    width: 100%;
-                    height: 100%;
+                // The web page, or a built-in page in its place.
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+
+                    webview := Webview {
+                        width: 100%;
+                        height: 100%;
+                        visible: BrowserLogic.active-page == "";
+                    }
+
+                    if BrowserLogic.active-page == "history": HistoryPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if BrowserLogic.active-page == "bookmarks": BookmarksPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if BrowserLogic.active-page == "settings": SettingsPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if root.vertical-mode && BrowserLogic.loading: ProgressBar {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 2px;
+                        border-radius: 0px;
+                        ground: Ground.background;
+                        indeterminate: true;
+                    }
+
+                    if root.vertical-mode && !BrowserLogic.sidebar-open: Raised {
+                        x: Tokens.spacing-small;
+                        y: Tokens.spacing-small;
+                        width: Tokens.control-height;
+                        height: Tokens.control-height;
+                        clip: true;
+
+                        IconButton {
+                            ground: Ground.raised;
+                            icon: TablerIcons.layout-sidebar-left-expand;
+                            accessible-label: "Expand sidebar";
+                            clicked => { BrowserLogic.toggle-sidebar(); }
+                        }
+                    }
                 }
             }
         }
     }
 
     // Address bar suggestions, drawn last so they sit above the page.
-    if address.has-focus && BrowserLogic.suggestions.length > 0: Raised {
-        x: address.absolute-position.x;
-        y: address.absolute-position.y + address.height + 2px;
-        width: address.width;
+    if root.address-has-focus && BrowserLogic.suggestions.length > 0: Raised {
+        x: root.vertical-mode ? sidebar-address.absolute-position.x : address.absolute-position.x;
+        y: (root.vertical-mode
+            ? (sidebar-address.absolute-position.y + sidebar-address.height)
+            : (address.absolute-position.y + address.height)) + 2px;
+        width: root.vertical-mode
+            ? min(max(sidebar-address.width, 360px), root.width - sidebar-address.absolute-position.x - 8px)
+            : address.width;
         height: BrowserLogic.suggestions.length * 34px + Tokens.spacing-small * 2;
 
         VerticalLayout {
@@ -984,8 +1567,11 @@ export component AppWindow inherits Window {
         y: 0px;
         width: 100%;
         height: 100%;
-        anchor-x: workspace-button.absolute-position.x;
-        anchor-y: workspace-button.absolute-position.y + workspace-button.height + 2px;
+        anchor-x: root.vertical-mode ? sidebar-workspace-button.absolute-position.x : workspace-button.absolute-position.x;
+        anchor-y: (root.vertical-mode
+            ? (sidebar-workspace-button.absolute-position.y + sidebar-workspace-button.height)
+            : (workspace-button.absolute-position.y + workspace-button.height)) + 2px;
+        anchor-width: root.vertical-mode ? sidebar-workspace-button.width : workspace-button.width;
         close => { root.workspace-menu-open = false; }
     }
 
@@ -1032,8 +1618,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    changed address-has-focus => { BrowserLogic.address-focused = address.has-focus; }
-    property <bool> address-has-focus: address.has-focus;
+    changed address-has-focus => { BrowserLogic.address-focused = self.address-has-focus; }
+    property <bool> address-has-focus: root.vertical-mode ? sidebar-address.has-focus : address.has-focus;
     changed find-has-focus => { BrowserLogic.find-focused = find-bar.has-focus; }
     property <bool> find-has-focus: find-bar.has-focus;
 }

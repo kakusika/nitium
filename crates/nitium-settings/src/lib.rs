@@ -100,6 +100,12 @@ pub const ANIMATION_SPEED_PRESETS: &[(&str, &str)] = &[
     ("slow", "Slow"),
 ];
 
+/// Tab bar layout presets as `(id, display_name)`.
+pub const TAB_BAR_LAYOUT_PRESETS: &[(&str, &str)] = &[
+    ("horizontal", "Horizontal"),
+    ("vertical", "Vertical"),
+];
+
 /// Accent color presets as `(value, display_name)`.
 pub const ACCENT_COLOR_PRESETS: &[(&str, &str)] = &[
     ("system", "System"),
@@ -137,6 +143,8 @@ pub struct Settings {
     pub ui_scale: String,
     /// Animation speed preset (`"none"`, `"fast"`, `"normal"`, `"slow"`).
     pub animation_speed: String,
+    /// Tab bar layout preset (`"horizontal"`, `"vertical"`).
+    pub tab_bar_layout: String,
     /// Let Firefox DevTools connect to inspect pages; each connection still asks first.
     /// Read when the web engine starts.
     pub remote_debugging: bool,
@@ -155,6 +163,7 @@ impl Default for Settings {
             border_width: "default".to_string(),
             ui_scale: "1.0".to_string(),
             animation_speed: "normal".to_string(),
+            tab_bar_layout: "horizontal".to_string(),
             remote_debugging: false,
         }
     }
@@ -264,6 +273,11 @@ impl Settings {
             lookup_nested(body, "theme", "animation_speed"),
         );
 
+        assign_str(
+            &mut settings.tab_bar_layout,
+            lookup_nested(body, "layout", "tab_bar"),
+        );
+
         assign_bool(
             &mut settings.remote_debugging,
             lookup_nested(body, "developer", "remote_debugging"),
@@ -294,6 +308,10 @@ impl Settings {
                 Member::Value(text_value(&self.animation_speed)),
             ),
         ]);
+        let layout = Scope::from_entries([(
+            "tab_bar".to_string(),
+            Member::Value(text_value(&self.tab_bar_layout)),
+        )]);
         let developer = Scope::from_entries([(
             "remote_debugging".to_string(),
             Member::Value(bool_value(self.remote_debugging)),
@@ -310,6 +328,7 @@ impl Settings {
                 Member::Value(bool_value(self.restore_session)),
             ),
             ("theme".to_string(), Member::Scope(theme)),
+            ("layout".to_string(), Member::Scope(layout)),
             ("developer".to_string(), Member::Scope(developer)),
         ])
     }
@@ -366,6 +385,9 @@ impl Settings {
         }
         if !is_in_presets(ANIMATION_SPEED_PRESETS, &self.animation_speed) {
             self.animation_speed = defaults.animation_speed;
+        }
+        if !is_in_presets(TAB_BAR_LAYOUT_PRESETS, &self.tab_bar_layout) {
+            self.tab_bar_layout = defaults.tab_bar_layout;
         }
         self
     }
@@ -425,6 +447,7 @@ mod tests {
         assert_eq!(settings.border_width, "default");
         assert_eq!(settings.ui_scale, "1.0");
         assert_eq!(settings.animation_speed, "normal");
+        assert_eq!(settings.tab_bar_layout, "horizontal");
         assert!(!settings.remote_debugging, "DevTools stay closed unless asked for");
         assert!(SEARCH_PRESETS.iter().all(|preset| preset.url_template.contains("%s")));
         assert!(THEME_SCHEMES.iter().any(|(id, _)| *id == "system"));
@@ -434,6 +457,7 @@ mod tests {
         assert!(BORDER_WIDTH_PRESETS.iter().any(|(id, _)| *id == "thin"));
         assert!(UI_SCALE_PRESETS.iter().any(|(id, _)| *id == "1.2"));
         assert!(ANIMATION_SPEED_PRESETS.iter().any(|(id, _)| *id == "none"));
+        assert!(TAB_BAR_LAYOUT_PRESETS.iter().any(|(id, _)| *id == "vertical"));
         assert!(ACCENT_COLOR_PRESETS.iter().any(|(id, _)| *id == "system"));
     }
 
@@ -481,6 +505,7 @@ mod tests {
             border_width: "thin".into(),
             ui_scale: "1.2".into(),
             animation_speed: "fast".into(),
+            tab_bar_layout: "vertical".into(),
             remote_debugging: true,
         };
 
@@ -504,6 +529,7 @@ mod tests {
         let raw = fs::read_to_string(&path).expect("read");
         assert!(raw.starts_with("::kind(nitium.settings, version: \"0.1.0\")\n\n"), "{raw}");
         assert!(raw.contains("theme {\n"), "{raw}");
+        assert!(raw.contains("layout {\n"), "{raw}");
         assert!(raw.contains("developer {\n"), "{raw}");
         assert_eq!(Settings::load_from_path(&path), settings);
 
@@ -568,12 +594,13 @@ developer {
 
         fs::write(
             &path,
-            "theme.scheme: tokyonight\ndeveloper.remote_debugging: true\n",
+            "theme.scheme: tokyonight\nlayout.tab_bar: vertical\ndeveloper.remote_debugging: true\n",
         )
         .expect("write");
 
         let loaded = Settings::load_from_path(&path);
         assert_eq!(loaded.theme_scheme, "tokyonight");
+        assert_eq!(loaded.tab_bar_layout, "vertical");
         assert!(loaded.remote_debugging);
         assert_eq!(loaded.home_url, Settings::default().home_url);
 
@@ -593,6 +620,7 @@ developer {
             border_width: "thick".into(),
             ui_scale: "1.5".into(),
             animation_speed: "none".into(),
+            tab_bar_layout: "vertical".into(),
             remote_debugging: true,
         };
 
@@ -602,6 +630,7 @@ developer {
         assert_eq!(settings.home_url, "https://example.com");
         assert_eq!(settings.search_url, "https://duckduckgo.com/?q=%s");
         assert!(!settings.restore_session);
+        assert_eq!(settings.tab_bar_layout, "vertical");
         assert!(settings.remote_debugging);
         assert_eq!(settings.theme_scheme, defaults.theme_scheme);
         assert_eq!(settings.theme_variant, defaults.theme_variant);
@@ -625,6 +654,7 @@ developer {
             border_width: "huge".into(),
             ui_scale: "3.0".into(),
             animation_speed: "instant".into(),
+            tab_bar_layout: "diagonal".into(),
             remote_debugging: false,
         };
         let sanitized = broken.sanitized();

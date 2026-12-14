@@ -54,6 +54,7 @@ mod tests {
             border_width: "thin".into(),
             ui_scale: "1.2".into(),
             animation_speed: "fast".into(),
+            tab_bar_layout: "vertical".into(),
             remote_debugging: true,
         };
         settings.save(&profile).expect("save");
@@ -89,6 +90,7 @@ mod tests {
             border_width: "none".into(),
             ui_scale: "0".into(),
             animation_speed: "".into(),
+            tab_bar_layout: "invalid".into(),
             remote_debugging: false,
         }
         .sanitized();

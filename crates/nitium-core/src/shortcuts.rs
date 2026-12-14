@@ -54,6 +54,8 @@ pub enum Shortcut {
     Bookmarks,
     /// Open history overlay (Ctrl+H).
     History,
+    /// Toggle the vertical sidebar (Cmd/Ctrl+B).
+    ToggleSidebar,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -157,6 +159,7 @@ pub fn resolve(text: &str, mods: Modifiers) -> Option<Shortcut> {
         ('o', true) => Some(Shortcut::Bookmarks),
         ('p', true) => Some(Shortcut::TogglePinTab),
         ('h', false) => Some(Shortcut::History),
+        ('b', false) => Some(Shortcut::ToggleSidebar),
         _ => None,
     }
 }
@@ -221,6 +224,24 @@ mod tests {
             assert_eq!(resolve("O", ctrl_shift()), Some(Shortcut::Bookmarks));
             assert_eq!(resolve("h", CTRL), Some(Shortcut::History));
             assert_eq!(resolve("H", CTRL), Some(Shortcut::History));
+        }
+
+        #[test]
+        fn toggle_sidebar() {
+            assert_eq!(resolve("b", CTRL), Some(Shortcut::ToggleSidebar));
+            assert_eq!(resolve("B", CTRL), Some(Shortcut::ToggleSidebar));
+            assert_eq!(resolve("b", ctrl_shift()), None);
+            assert_eq!(
+                resolve(
+                    "b",
+                    Modifiers {
+                        alt: true,
+                        ..CTRL
+                    }
+                ),
+                None
+            );
+            assert_eq!(resolve("b", Modifiers::default()), None);
         }
 
         #[test]

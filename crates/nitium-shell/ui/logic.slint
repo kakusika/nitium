@@ -9,6 +9,7 @@ export global BrowserLogic {
     in property <[WorkspaceInfo]> workspaces;
     in property <string> active-workspace-id: "default";
     in property <string> active-workspace-name: "Default";
+    in-out property <bool> sidebar-open: true;
     in property <bool> active-tab-pinned: false;
     in property <string> window-title: "Nitium";
     in property <bool> can-go-back;
@@ -85,7 +86,10 @@ export global BrowserLogic {
     callback toggle-pin-active-tab();
     callback select-workspace(string);
     callback create-workspace(string);
+    callback rename-workspace(string, string);
+    callback move-workspace(string, int);
     callback remove-workspace(string);
+    callback toggle-sidebar();
     callback navigate(string);
     callback back();
     callback forward();
@@ -120,6 +124,7 @@ export global BrowserLogic {
     in property <string> settings-border-width: "default";
     in property <string> settings-ui-scale: "1.0";
     in property <string> settings-animation-speed: "normal";
+    in property <string> settings-tab-bar-layout: "horizontal";
     /// Let Firefox DevTools connect (applied at the next start).
     in-out property <bool> settings-remote-debugging: false;
     in property <string> settings-status: "";
@@ -136,6 +141,7 @@ export global BrowserLogic {
     callback set-border-width(string);
     callback set-ui-scale(string);
     callback set-animation-speed(string);
+    callback set-tab-bar-layout(string);
     callback reset-appearance();
     callback clear-history();
     callback clear-bookmarks();
