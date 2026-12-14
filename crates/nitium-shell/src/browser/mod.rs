@@ -1024,10 +1024,38 @@ impl BrowserApp {
             }
         }
 
-        // Convert every remaining live WebView owned by this window back into a lazy tab so it
-        // stays intact in its workspace and reloads transparently when selected in another window.
+        // Handle every remaining live WebView owned by this window:
+        // - Actively playing media tabs (`audible`) are adopted by a surviving window so
+        //   music/video keeps playing seamlessly (controllable via Media Controller / Live Pages).
+        // - All other tabs are unloaded back to lazy placeholders to free renderer memory.
+        let can_transfer = self
+            .engine
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| e.supports_tab_transfer());
+        let survivor = remaining_peers.first();
         let owned_tabs = self.shared_tabs.borrow().tabs_owned_by(self.window_id);
         for (ws_id, old_id) in owned_tabs {
+            let is_audible = self
+                .shared_tabs
+                .borrow()
+                .list(&ws_id)
+                .and_then(|list| list.get(old_id))
+                .is_some_and(|e| e.audible);
+
+            if is_audible
+                && can_transfer
+                && let Some(target) = survivor
+            {
+                target.with_engine(|engine| engine.adopt_tab(old_id));
+                self.shared_tabs
+                    .borrow_mut()
+                    .set_live_owner(old_id, target.window_id);
+                self.discard_tab_controls(old_id);
+                affected_workspaces.insert(ws_id);
+                continue;
+            }
+
             let lazy_id = self.next_lazy_id();
             {
                 let mut shared = self.shared_tabs.borrow_mut();
@@ -1054,6 +1082,9 @@ impl BrowserApp {
                 }
                 peer.sync_workspaces_local();
             }
+        }
+        for peer in &remaining_peers {
+            peer.refresh_live_pages_if_open();
         }
 
         // Persist updated workspaces and the remaining open windows so the closed window stays closed.

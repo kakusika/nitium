@@ -174,6 +174,10 @@ pub trait WebEngine {
     fn supports_tab_transfer(&self) -> bool {
         false
     }
+    /// Transfers ownership of a live background `tab` to this window's engine without
+    /// activating or reloading it (used when a peer window closes while keeping playing
+    /// media tabs alive).
+    fn adopt_tab(&self, _tab: TabId) {}
     /// Mutes or unmutes audio output for `tab`.
     fn set_tab_muted(&self, _tab: TabId, _muted: bool) {}
     /// Toggles play/pause on active `<video>`/`<audio>` elements in `tab`.

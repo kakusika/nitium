@@ -336,6 +336,10 @@ pub(crate) enum HostCommand {
     ToggleTabMedia {
         tab: TabId,
     },
+    AdoptTab {
+        window: u32,
+        tab: TabId,
+    },
     ProbeMediaStates,
     Shutdown,
 }

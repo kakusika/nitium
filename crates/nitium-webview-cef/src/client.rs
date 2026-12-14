@@ -955,6 +955,16 @@ impl WebEngine for CefBrowser {
         true
     }
 
+    fn adopt_tab(&self, tab: TabId) {
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut() {
+            s.tab_to_window.insert(tab, self.window_id);
+        }
+        self.send(HostCommand::AdoptTab {
+            window: self.window_id,
+            tab,
+        });
+    }
+
     fn set_tab_muted(&self, tab: TabId, muted: bool) {
         self.send(HostCommand::SetTabMuted { tab, muted });
     }

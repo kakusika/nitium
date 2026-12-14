@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use nitium_webview::controls::TabId;
@@ -55,6 +55,7 @@ struct CefTab {
     last_ime_rect: Option<[f32; 4]>,
     ime_probe_delay: u8,
     pending_ime_probe: Option<WebRequestId>,
+    last_media_state: Option<(bool, bool, Option<String>)>,
 }
 
 /// Owns the [`CefRuntime`], open tab producers, adblock filters, and CDP/script bookkeeping.
@@ -81,7 +82,8 @@ pub(crate) struct CefEngineCore {
     download_dir: Option<PathBuf>,
     script_req_map: HashMap<WebRequestId, u64>,
     clipboard_req_ids: HashSet<WebRequestId>,
-    media_req_ids: HashSet<WebRequestId>,
+    media_req_ids: HashMap<WebRequestId, bool>,
+    last_media_probe: Instant,
 }
 
 impl CefEngineCore {
@@ -152,7 +154,8 @@ impl CefEngineCore {
             download_dir,
             script_req_map: HashMap::new(),
             clipboard_req_ids: HashSet::new(),
-            media_req_ids: HashSet::new(),
+            media_req_ids: HashMap::new(),
+            last_media_probe: Instant::now(),
         })
     }
 
@@ -254,6 +257,7 @@ impl CefEngineCore {
                 last_ime_rect: None,
                 ime_probe_delay: 0,
                 pending_ime_probe: None,
+                last_media_state: None,
             },
         );
         self.tab_window.insert(tab_id, window);
@@ -695,7 +699,25 @@ impl CefEngineCore {
                         .request_script_result(req_id, MEDIA_TOGGLE_JS)
                         .is_ok()
                     {
-                        self.media_req_ids.insert(req_id);
+                        self.media_req_ids.insert(req_id, true);
+                    }
+                }
+            }
+            HostCommand::AdoptTab { window, tab } => {
+                if self.tabs.contains_key(&tab) {
+                    if let Some(old_window) = self.tab_window.get(&tab).copied()
+                        && old_window != window
+                        && self.active_by_window.get(&old_window) == Some(&tab)
+                    {
+                        self.active_by_window.remove(&old_window);
+                    }
+                    self.tab_window.insert(tab, window);
+                    // Keep the adopted tab hidden in the background so the surviving window's
+                    // currently visible page is untouched while audio continues seamlessly.
+                    if self.active_by_window.get(&window) != Some(&tab)
+                        && let Some(t) = self.tabs.get_mut(&tab)
+                    {
+                        let _ = t.producer.set_visible(false);
                     }
                 }
             }
@@ -707,9 +729,10 @@ impl CefEngineCore {
                         .request_script_result(req_id, MEDIA_PROBE_JS)
                         .is_ok()
                     {
-                        self.media_req_ids.insert(req_id);
+                        self.media_req_ids.insert(req_id, true);
                     }
                 }
+                self.last_media_probe = Instant::now();
             }
             HostCommand::Shutdown => return false,
         }
@@ -721,6 +744,27 @@ impl CefEngineCore {
     pub(crate) fn tick(&mut self, sink: &mut impl EventSink) -> (bool, Option<(u32, u32)>) {
         self.runtime.do_message_loop_work();
         self.closing_tabs.retain(|p| !p.is_closed());
+
+        // Periodically probe live tabs for media playback state so speaker icons,
+        // the Media Controller indicator dot, and window-close tab adoption stay up to date
+        // without requiring a manual refresh. Results are diff-gated so IPC is only emitted
+        // when a tab's media state actually changes.
+        if !self.tabs.is_empty()
+            && self.media_req_ids.is_empty()
+            && self.last_media_probe.elapsed() >= Duration::from_secs(2)
+        {
+            self.last_media_probe = Instant::now();
+            for t in self.tabs.values_mut() {
+                let req_id = WebRequestId::new(self.next_internal_req_id);
+                self.next_internal_req_id += 1;
+                if t.producer
+                    .request_script_result(req_id, MEDIA_PROBE_JS)
+                    .is_ok()
+                {
+                    self.media_req_ids.insert(req_id, false);
+                }
+            }
+        }
 
         let mut new_window_urls: Vec<(u32, String)> = Vec::new();
         let mut cosmetic_injections: Vec<(TabId, String)> = Vec::new();
@@ -739,6 +783,7 @@ impl CefEngineCore {
             while tab.producer.poll_devtools_message().is_some() {}
 
             let mut tab_events = Vec::new();
+            let mut cancel_drags: Vec<(i32, i32)> = Vec::new();
             while let Some(ev) = tab.producer.poll_web_event() {
                 match ev {
                     CefSurfaceEvent::Navigation(nav) => match nav {
@@ -878,6 +923,12 @@ impl CefEngineCore {
                         NavigationEvent::DownloadCancelled { id, .. } => {
                             tab_events.push(HostEvent::DownloadCancelled { tab: tab_id, id });
                         }
+                        NavigationEvent::DragStarted { x, y, .. } => {
+                            // Native OS drag loop is not wired yet; immediately finish the
+                            // drag source with NONE so CEF does not stay stuck in dragging
+                            // state and ignore all subsequent input.
+                            cancel_drags.push((x, y));
+                        }
                         _ => {}
                     },
                     CefSurfaceEvent::ScriptCompleted { id, result } => {
@@ -900,16 +951,21 @@ impl CefEngineCore {
                                     }
                                 }
                             }
-                        } else if self.media_req_ids.remove(&id) {
+                        } else if let Some(force_emit) = self.media_req_ids.remove(&id) {
                             if let Ok(json) = result
-                                && let Some((playing, has_media, title)) = parse_media_state(&json)
+                                && let Some(state) = parse_media_state(&json)
                             {
-                                tab_events.push(HostEvent::MediaState {
-                                    tab: tab_id,
-                                    playing,
-                                    has_media,
-                                    title,
-                                });
+                                let changed = tab.last_media_state.as_ref() != Some(&state);
+                                if force_emit || changed {
+                                    tab.last_media_state = Some(state.clone());
+                                    let (playing, has_media, title) = state;
+                                    tab_events.push(HostEvent::MediaState {
+                                        tab: tab_id,
+                                        playing,
+                                        has_media,
+                                        title,
+                                    });
+                                }
                             }
                         } else if let Some(caller_id) = self.script_req_map.remove(&id) {
                             tab_events.push(HostEvent::ScriptResult {
@@ -935,6 +991,12 @@ impl CefEngineCore {
                     }
                     _ => {}
                 }
+            }
+
+            for (x, y) in cancel_drags {
+                let _ = tab
+                    .producer
+                    .finish_drag_source(x, y, welding::DragOperations::NONE);
             }
 
             let can_go_back = tab.producer.can_go_back();
