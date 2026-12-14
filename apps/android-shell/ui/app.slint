@@ -3,6 +3,7 @@ import { Metrics, Colors, Theme, ThemeColors } from "@origiri-mobile/tokens.slin
 import {
     ActionRow,
     ActionSheet,
+    BubbleChip,
     Card,
     Divider,
     IconButton,
@@ -15,6 +16,7 @@ import {
 } from "@origiri-mobile/widgets.slint";
 import {
     TabInfo,
+    WorkspaceInfo,
     SuggestionInfo,
     BookmarkItem,
     HistoryItem,
@@ -324,6 +326,14 @@ component MobileMenuSheet inherits ActionSheet {
     }
 
     ActionRow {
+        text: BrowserLogic.active-tab-pinned ? "Unpin tab" : "Pin tab";
+        clicked => {
+            root.cancel();
+            BrowserLogic.toggle-pin-active-tab();
+        }
+    }
+
+    ActionRow {
         text: BrowserLogic.bookmarked ? "Remove bookmark" : "Add bookmark";
         clicked => {
             root.cancel();
@@ -370,6 +380,7 @@ component TabCard inherits Rectangle {
     in property <TabInfo> info;
     callback select();
     callback close();
+    callback toggle-pin();
 
     property <string> label: root.info.title != "" ? root.info.title : (root.info.url != "" ? root.info.url : "New Tab");
 
@@ -378,15 +389,15 @@ component TabCard inherits Rectangle {
     accessible-label: root.label;
     accessible-action-default => { root.select(); }
 
-    // Under the card: taps on it (but not on its close button) select the tab.
+    // Under the card: taps on it (but not on its action buttons) select the tab.
     TouchArea {
         clicked => { root.select(); }
     }
 
     card := Card {
         width: 100%;
-        border-width: root.info.active ? 2px : 0px;
-        border-color: Colors.primary;
+        border-width: root.info.active ? 2px : (root.info.pinned ? 1px : 0px);
+        border-color: root.info.active ? Colors.primary : Colors.primary.with-alpha(0.5);
 
         HorizontalLayout {
             spacing: Metrics.spacing-sm;
@@ -397,7 +408,7 @@ component TabCard inherits Rectangle {
                     width: Metrics.icon-md;
                     height: Metrics.icon-md;
                     source: root.info.loading ? TablerIcons.refresh : TablerIcons.world;
-                    colorize: root.info.active ? Colors.primary : Colors.muted;
+                    colorize: root.info.active || root.info.pinned ? Colors.primary : Colors.muted;
                 }
             }
 
@@ -406,12 +417,27 @@ component TabCard inherits Rectangle {
                 alignment: center;
                 spacing: Metrics.spacing-xs;
 
-                Text {
-                    text: root.label;
-                    font-size: Metrics.font-md;
-                    font-weight: root.info.active ? 600 : 400;
-                    color: Colors.foreground;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: Metrics.spacing-xs;
+
+                    if root.info.pinned: VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            width: Metrics.icon-sm;
+                            height: Metrics.icon-sm;
+                            source: TablerIcons.pin;
+                            colorize: Colors.primary;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.label;
+                        font-size: Metrics.font-md;
+                        font-weight: root.info.active ? 600 : 400;
+                        color: Colors.foreground;
+                        overflow: elide;
+                    }
                 }
 
                 Text {
@@ -420,6 +446,13 @@ component TabCard inherits Rectangle {
                     color: Colors.muted;
                     overflow: elide;
                 }
+            }
+
+            IconButton {
+                icon: root.info.pinned ? TablerIcons.pinned-off : TablerIcons.pin;
+                tint: root.info.pinned ? Colors.primary : Colors.muted;
+                accessible-label: root.info.pinned ? "Unpin tab" : "Pin tab";
+                clicked => { root.toggle-pin(); }
             }
 
             IconButton {
@@ -466,6 +499,50 @@ component TabOverview inherits Rectangle {
             }
         }
 
+        Rectangle {
+            height: Metrics.touch + Metrics.spacing-sm;
+            background: Colors.surface;
+
+            Flickable {
+                width: 100%;
+                height: parent.height;
+                content-width: ws-row.preferred-width;
+                content-height: parent.height;
+                mouse-drag-pan-enabled: true;
+
+                ws-row := HorizontalLayout {
+                    height: parent.height;
+                    padding-left: Metrics.gutter;
+                    padding-right: Metrics.gutter;
+                    spacing: Metrics.spacing-sm;
+
+                    for ws in BrowserLogic.workspaces: VerticalLayout {
+                        alignment: center;
+                        BubbleChip {
+                            text: ws.name;
+                            icon: TablerIcons.stack-2;
+                            tint: ws.active ? Colors.primary : Colors.foreground;
+                            clicked => { BrowserLogic.select-workspace(ws.id); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: TablerIcons.plus;
+                            accessible-label: "New workspace";
+                            clicked => { BrowserLogic.create-workspace(""); }
+                        }
+                    }
+                }
+            }
+
+            Divider {
+                y: parent.height - self.height;
+                width: 100%;
+            }
+        }
+
         ScrollView {
             vertical-stretch: 1;
 
@@ -481,6 +558,7 @@ component TabOverview inherits Rectangle {
                         root.close();
                     }
                     close => { BrowserLogic.close-tab(tab.id); }
+                    toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
                 }
             }
         }

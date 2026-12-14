@@ -9,6 +9,8 @@ pub mod keys {
     pub const TAB: &str = "\u{0009}";
     pub const BACKTAB: &str = "\u{0019}";
     pub const ESCAPE: &str = "\u{001b}";
+    pub const UP_ARROW: &str = "\u{f700}";
+    pub const DOWN_ARROW: &str = "\u{f701}";
     pub const LEFT_ARROW: &str = "\u{f702}";
     pub const RIGHT_ARROW: &str = "\u{f703}";
     pub const F3: &str = "\u{f706}";
@@ -37,6 +39,12 @@ pub enum Shortcut {
     Forward,
     NextTab,
     PreviousTab,
+    /// Pin or unpin the active tab (Cmd/Ctrl+Shift+P).
+    TogglePinTab,
+    /// Switch to the previous workspace (Alt+UpArrow).
+    PreviousWorkspace,
+    /// Switch to the next workspace (Alt+DownArrow).
+    NextWorkspace,
     /// Zero-based index of the tab to select (Ctrl+1 .. Ctrl+8).
     SelectTab(usize),
     SelectLastTab,
@@ -74,6 +82,12 @@ pub fn resolve(text: &str, mods: Modifiers) -> Option<Shortcut> {
     // Keys without a command modifier.
     if !command {
         if mods.alt && !mods.shift {
+            if text == keys::UP_ARROW {
+                return Some(Shortcut::PreviousWorkspace);
+            }
+            if text == keys::DOWN_ARROW {
+                return Some(Shortcut::NextWorkspace);
+            }
             if text == keys::LEFT_ARROW {
                 return Some(Shortcut::Back);
             }
@@ -141,6 +155,7 @@ pub fn resolve(text: &str, mods: Modifiers) -> Option<Shortcut> {
         (digit @ '1'..='8', false) => Some(Shortcut::SelectTab(digit as usize - '1' as usize)),
         (',', false) => Some(Shortcut::Settings),
         ('o', true) => Some(Shortcut::Bookmarks),
+        ('p', true) => Some(Shortcut::TogglePinTab),
         ('h', false) => Some(Shortcut::History),
         _ => None,
     }
@@ -175,6 +190,9 @@ mod tests {
             assert_eq!(resolve("w", CTRL), Some(Shortcut::CloseTab));
             assert_eq!(resolve("T", ctrl_shift()), Some(Shortcut::ReopenClosedTab));
             assert_eq!(resolve("t", ctrl_shift()), Some(Shortcut::ReopenClosedTab));
+            assert_eq!(resolve("p", ctrl_shift()), Some(Shortcut::TogglePinTab));
+            assert_eq!(resolve("P", ctrl_shift()), Some(Shortcut::TogglePinTab));
+            assert_eq!(resolve("p", CTRL), None);
         }
 
         #[test]
@@ -247,6 +265,8 @@ mod tests {
             alt: true,
             ..Modifiers::default()
         };
+        assert_eq!(resolve(keys::UP_ARROW, alt), Some(Shortcut::PreviousWorkspace));
+        assert_eq!(resolve(keys::DOWN_ARROW, alt), Some(Shortcut::NextWorkspace));
         assert_eq!(resolve(keys::LEFT_ARROW, alt), Some(Shortcut::Back));
         assert_eq!(resolve(keys::RIGHT_ARROW, alt), Some(Shortcut::Forward));
         assert_eq!(resolve("d", alt), Some(Shortcut::FocusAddress));
@@ -261,6 +281,13 @@ mod tests {
     }
 
     #[test]
+    fn plain_arrows_go_to_the_page() {
+        assert_eq!(resolve(keys::LEFT_ARROW, Modifiers::default()), None);
+        assert_eq!(resolve(keys::UP_ARROW, Modifiers::default()), None);
+        assert_eq!(resolve(keys::DOWN_ARROW, Modifiers::default()), None);
+    }
+
+    #[test]
     fn f3_steps_through_find_results() {
         assert_eq!(
             resolve(keys::F3, Modifiers::default()),
@@ -271,10 +298,5 @@ mod tests {
             ..Modifiers::default()
         };
         assert_eq!(resolve(keys::F3, shift), Some(Shortcut::FindPrevious));
-    }
-
-    #[test]
-    fn plain_arrows_go_to_the_page() {
-        assert_eq!(resolve(keys::LEFT_ARROW, Modifiers::default()), None);
     }
 }

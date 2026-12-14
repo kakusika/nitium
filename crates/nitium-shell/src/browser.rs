@@ -2,6 +2,7 @@
 //! the Slint UI, the [`WebEngine`] and the persistent stores of `nitium-core`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -20,15 +21,16 @@ use nitium_core::profile::Profile;
 use nitium_core::session::{Session, SessionTab};
 use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt};
 use nitium_core::shortcuts::{self, Modifiers, Shortcut};
-use nitium_core::tabs::{CloseOutcome, TabEntry, TabList};
+use nitium_core::tabs::{CloseOutcome, PinOutcome, TabEntry, TabList};
 use nitium_core::unix_now;
+use nitium_core::workspaces::Workspaces;
 use nitium_core::zoom;
 use slint::platform::Key;
 use slint::{Global, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     BookmarkItem, BrowserEvent, BrowserLogic, DialogOwner, EngineConfig, EngineFactory,
-    HistoryItem, MenuRow, SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic,
+    HistoryItem, MenuRow, SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic, WorkspaceInfo,
 };
 
 const MAX_SUGGESTIONS: usize = 8;
@@ -155,6 +157,12 @@ pub struct BrowserApp {
     tab_list: RefCell<TabList>,
     /// Slint view model mirrored from `tab_list`.
     tabs: Rc<VecModel<TabInfo>>,
+    /// Ordered in-memory workspaces and active workspace selection.
+    workspaces: RefCell<Workspaces>,
+    /// Tab lists (including live WebViews) for inactive workspaces.
+    inactive_tabs: RefCell<HashMap<String, TabList>>,
+    /// Slint view model mirrored from `workspaces`.
+    workspaces_model: Rc<VecModel<WorkspaceInfo>>,
     /// Pages to open once the engine is up, and the index of the one to show.
     start_tabs: Vec<SessionTab>,
     start_active: usize,
@@ -304,6 +312,9 @@ impl BrowserApp {
             engine: RefCell::new(None),
             tab_list: RefCell::new(tab_list),
             tabs: Rc::new(VecModel::default()),
+            workspaces: RefCell::new(Workspaces::default()),
+            inactive_tabs: RefCell::new(HashMap::new()),
+            workspaces_model: Rc::new(VecModel::default()),
             start_tabs: startup.tabs,
             start_active: startup.active,
             lazy_id_counter: Cell::new(1_000_000),
@@ -334,8 +345,10 @@ impl BrowserApp {
         }
 
         browser.set_tabs(ModelRc::from(this.tabs.clone()));
+        browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
         browser.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
         browser.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        this.sync_workspaces();
         this.sync_settings_ui();
         {
             let this = this.clone();
@@ -348,6 +361,26 @@ impl BrowserApp {
         {
             let this = this.clone();
             browser.on_select_tab(move |id| this.select_tab(id as TabId));
+        }
+        {
+            let this = this.clone();
+            browser.on_toggle_pin_tab(move |id| this.toggle_pin_tab(id as TabId));
+        }
+        {
+            let this = this.clone();
+            browser.on_toggle_pin_active_tab(move || this.toggle_pin_active_tab());
+        }
+        {
+            let this = this.clone();
+            browser.on_select_workspace(move |id| this.select_workspace(id.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_create_workspace(move |name| this.create_workspace(name.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_remove_workspace(move |id| this.remove_workspace(id.as_str()));
         }
         {
             let this = this.clone();
@@ -692,7 +725,11 @@ impl BrowserApp {
                             .as_ref()
                             .map(|e| e.open_tab(&tab.url, false));
                         if let Some(id) = live_id {
-                            self.push_tab_row(id, &tab.url);
+                            if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                                self.push_pinned_tab_row(id, &tab.url, home_url);
+                            } else {
+                                self.push_tab_row(id, &tab.url);
+                            }
                             if !tab.title.is_empty() {
                                 self.update_row(id, |entry| entry.title = tab.title.clone());
                             }
@@ -701,13 +738,18 @@ impl BrowserApp {
                     }
                 } else {
                     let lazy_id = self.next_lazy_id();
-                    self.push_lazy_tab_row(lazy_id, &tab.url, &tab.title);
+                    if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                        self.push_lazy_pinned_tab_row(lazy_id, &tab.url, &tab.title, home_url);
+                    } else {
+                        self.push_lazy_tab_row(lazy_id, &tab.url, &tab.title);
+                    }
                 }
             }
             if let Some(id) = active_tab_id {
                 self.select_tab(id);
             }
         }
+        self.sync_workspaces();
         trace_startup("first tab opened");
     }
 
@@ -717,14 +759,29 @@ impl BrowserApp {
         self.save_session();
     }
 
-    /// Saves the current open-tabs session to the profile once the engine has started.
+    /// Saves the current workspace's open-tabs session to the profile once the engine has started.
     fn save_session(&self) {
         let Some(profile) = &self.profile else {
             return;
         };
         // Without an engine no tab was ever opened; saving would wipe the last session.
         if self.engine.borrow().is_some() {
-            let session = self.tab_list.borrow().to_session();
+            let workspace_id = self.workspaces.borrow().active_id().to_string();
+            let session = self.tab_list.borrow().to_session_for(&workspace_id);
+            if let Err(err) = session.save(profile) {
+                eprintln!("nitium: cannot save session: {err}");
+            }
+        }
+    }
+
+    fn save_inactive_session(&self, workspace_id: &str) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        if self.engine.borrow().is_some()
+            && let Some(list) = self.inactive_tabs.borrow().get(workspace_id)
+        {
+            let session = list.to_session_for(workspace_id);
             if let Err(err) = session.save(profile) {
                 eprintln!("nitium: cannot save session: {err}");
             }
@@ -745,22 +802,30 @@ impl BrowserApp {
                 // Opened by a page: its URL is not known yet, but it is not for typing into.
                 self.push_tab_row(tab, BLANK_URL);
                 self.show_tab(tab, false);
+                self.sync_workspaces();
                 self.save_session();
             }
             BrowserEvent::TabClosed { tab } => self.close_tab(tab),
             BrowserEvent::Url { tab, url } => {
                 // A different page has no use for the previous page's search results.
-                let (navigated, url_changed) = self
-                    .tab_list
-                    .borrow()
-                    .get(tab)
-                    .map_or((false, false), |entry| {
-                        let navigated = entry.active
-                            && input::without_fragment(&entry.url)
-                                != input::without_fragment(&url);
-                        let changed = entry.url != url;
-                        (navigated, changed)
-                    });
+                let active_info = self.tab_list.borrow().get(tab).map(|entry| {
+                    let navigated = entry.active
+                        && input::without_fragment(&entry.url) != input::without_fragment(&url);
+                    let changed = entry.url != url;
+                    (navigated, changed)
+                });
+                let (navigated, url_changed, inactive_ws_id) = match active_info {
+                    Some((navigated, changed)) => (navigated, changed, None),
+                    None => self
+                        .inactive_tabs
+                        .borrow()
+                        .iter()
+                        .find_map(|(ws_id, list)| {
+                            list.get(tab)
+                                .map(|entry| (false, entry.url != url, Some(ws_id.clone())))
+                        })
+                        .unwrap_or((false, false, None)),
+                };
                 if navigated {
                     self.close_find();
                 }
@@ -768,7 +833,10 @@ impl BrowserApp {
                 let is_web = input::is_web_url(&url);
                 self.update_row(tab, |entry| entry.url = url);
                 if url_changed && is_web {
-                    self.save_session();
+                    match inactive_ws_id {
+                        Some(ws_id) => self.save_inactive_session(&ws_id),
+                        None => self.save_session(),
+                    }
                 }
             }
             BrowserEvent::Title { tab, title } => {
@@ -777,7 +845,13 @@ impl BrowserApp {
                     .tab_list
                     .borrow()
                     .get(tab)
-                    .map(|entry| entry.url.clone());
+                    .map(|entry| entry.url.clone())
+                    .or_else(|| {
+                        self.inactive_tabs
+                            .borrow()
+                            .values()
+                            .find_map(|list| list.get(tab).map(|entry| entry.url.clone()))
+                    });
                 if let Some(url) = current_url {
                     self.history.borrow_mut().set_title(&url, &title);
                 }
@@ -836,6 +910,7 @@ impl BrowserApp {
             } else {
                 let id = self.next_lazy_id();
                 self.push_lazy_tab_row(id, page.url(), page.title());
+                self.sync_workspaces();
                 self.save_session();
             }
             return;
@@ -844,6 +919,7 @@ impl BrowserApp {
             return;
         };
         let is_only_tab = self.push_tab_row(tab, url) == 1;
+        self.sync_workspaces();
         if activate || is_only_tab {
             self.select_tab(tab);
         } else {
@@ -860,6 +936,7 @@ impl BrowserApp {
         self.reset_internal_page_ephemeral_ui(page);
         let id = self.next_lazy_id();
         self.push_lazy_tab_row(id, page.url(), page.title());
+        self.sync_workspaces();
         self.select_tab(id);
     }
 
@@ -893,6 +970,39 @@ impl BrowserApp {
         let entry = list.get(tab).expect("just pushed");
         self.tabs.push(to_tab_info(entry));
         list.len()
+    }
+
+    fn push_pinned_tab_row(&self, tab: TabId, url: &str, home_url: &str) -> usize {
+        let mut list = self.tab_list.borrow_mut();
+        let index = list.push_pinned(tab, url, home_url);
+        let entry = &list.entries()[index];
+        self.tabs.insert(index, to_tab_info(entry));
+        list.len()
+    }
+
+    fn push_lazy_pinned_tab_row(
+        &self,
+        tab: TabId,
+        url: &str,
+        title: &str,
+        home_url: &str,
+    ) -> usize {
+        let mut list = self.tab_list.borrow_mut();
+        let index = list.push_lazy_pinned(tab, url, title, home_url);
+        let entry = &list.entries()[index];
+        self.tabs.insert(index, to_tab_info(entry));
+        list.len()
+    }
+
+    fn rebuild_tabs_model(&self) {
+        let rows: Vec<TabInfo> = self
+            .tab_list
+            .borrow()
+            .entries()
+            .iter()
+            .map(to_tab_info)
+            .collect();
+        self.tabs.set_vec(rows);
     }
 
     fn select_tab(&self, tab: TabId) {
@@ -1028,33 +1138,264 @@ impl BrowserApp {
     }
 
     fn close_tab(&self, tab: TabId) {
-        let is_loaded = self.tab_list.borrow().is_loaded(tab);
-        let Some(index) = self.tab_list.borrow().index_of(tab) else {
+        let snapshot = {
+            let list = self.tab_list.borrow();
+            list.index_of(tab).map(|index| {
+                let entry = &list.entries()[index];
+                (index, entry.loaded, entry.active)
+            })
+        };
+        let Some((index, is_loaded, was_active)) = snapshot else {
+            self.close_inactive_tab(tab);
             return;
         };
         let outcome = self.tab_list.borrow_mut().close(tab);
 
-        self.discard_tab_controls(tab);
-        if is_loaded {
-            self.with_engine(|engine| engine.close_tab(tab));
-        }
-        self.tabs.remove(index);
-
         match outcome {
             CloseOutcome::NotFound => {}
-            CloseOutcome::LastClosed => {
+            CloseOutcome::ResetPinned { id, home_url } => {
+                if is_loaded {
+                    if was_active {
+                        self.close_find();
+                        self.with_engine(|engine| engine.load_url(&home_url));
+                    } else {
+                        let prev_active = self.active_tab_id().filter(|&prev| {
+                            self.tab_list.borrow().get(prev).is_some_and(|e| e.loaded)
+                        });
+                        self.with_engine(|engine| {
+                            engine.activate_tab(id);
+                            engine.load_url(&home_url);
+                            if let Some(prev) = prev_active {
+                                engine.activate_tab(prev);
+                            }
+                        });
+                    }
+                }
+                self.update_row(id, |entry| entry.url = home_url);
+                if was_active {
+                    self.sync_active(true);
+                }
                 self.save_session();
-                let _ = slint::quit_event_loop();
+                self.focus_page();
             }
-            CloseOutcome::StayedActive => {
-                self.save_session();
-                if let Some(browser) = self.browser() {
-                    browser.invoke_focus_content();
+            CloseOutcome::PinnedAtHome(_) => {
+                self.focus_page();
+            }
+            CloseOutcome::LastClosed | CloseOutcome::StayedActive | CloseOutcome::SelectNext(_) => {
+                self.discard_tab_controls(tab);
+                if is_loaded {
+                    self.with_engine(|engine| engine.close_tab(tab));
+                }
+                self.tabs.remove(index);
+                self.sync_workspaces();
+
+                match outcome {
+                    CloseOutcome::LastClosed => {
+                        self.save_session();
+                        let _ = slint::quit_event_loop();
+                    }
+                    CloseOutcome::StayedActive => {
+                        self.save_session();
+                        self.focus_page();
+                    }
+                    CloseOutcome::SelectNext(next_id) => {
+                        self.select_tab(next_id);
+                    }
+                    CloseOutcome::NotFound
+                    | CloseOutcome::ResetPinned { .. }
+                    | CloseOutcome::PinnedAtHome(_) => unreachable!(),
                 }
             }
-            CloseOutcome::SelectNext(next_id) => {
-                self.select_tab(next_id);
+        }
+    }
+
+    fn close_inactive_tab(&self, tab: TabId) {
+        let closed = {
+            let mut inactive = self.inactive_tabs.borrow_mut();
+            let Some((ws_id, list)) = inactive
+                .iter_mut()
+                .find(|(_, list)| list.index_of(tab).is_some())
+                .map(|(id, list)| (id.clone(), list))
+            else {
+                return;
+            };
+            let is_loaded = list.is_loaded(tab);
+            let outcome = list.close(tab);
+            match outcome {
+                CloseOutcome::NotFound | CloseOutcome::PinnedAtHome(_) => None,
+                CloseOutcome::ResetPinned { home_url, .. } => {
+                    if !is_loaded {
+                        list.update(tab, |entry| entry.url = home_url);
+                    }
+                    Some((ws_id, false, false))
+                }
+                CloseOutcome::LastClosed
+                | CloseOutcome::StayedActive
+                | CloseOutcome::SelectNext(_) => {
+                    if let CloseOutcome::SelectNext(next_id) = outcome {
+                        list.select(next_id);
+                    }
+                    Some((ws_id, is_loaded, true))
+                }
             }
+        };
+        let Some((ws_id, is_loaded, removed)) = closed else {
+            return;
+        };
+        if removed {
+            self.discard_tab_controls(tab);
+            if is_loaded {
+                self.with_engine(|engine| engine.close_tab(tab));
+            }
+            self.sync_workspaces();
+        }
+        self.save_inactive_session(&ws_id);
+    }
+
+    fn toggle_pin_tab(&self, tab: TabId) {
+        let outcome = self.tab_list.borrow_mut().toggle_pin(tab);
+        if matches!(
+            outcome,
+            Some(PinOutcome::Pinned { .. } | PinOutcome::Unpinned { .. })
+        ) {
+            self.rebuild_tabs_model();
+            self.sync_active(false);
+            self.save_session();
+        }
+    }
+
+    fn toggle_pin_active_tab(&self) {
+        if let Some(id) = self.active_tab_id() {
+            self.toggle_pin_tab(id);
+        }
+    }
+
+    // -- Workspaces ---------------------------------------------------------
+
+    fn sync_workspaces(&self) {
+        let workspaces = self.workspaces.borrow();
+        let active_id = workspaces.active_id();
+        let active_name = workspaces.active().name.as_str();
+        let active_count = self.tab_list.borrow().len();
+        let inactive = self.inactive_tabs.borrow();
+
+        let rows: Vec<WorkspaceInfo> = workspaces
+            .list()
+            .iter()
+            .map(|ws| {
+                let is_active = ws.id == active_id;
+                let tab_count = if is_active {
+                    active_count
+                } else {
+                    inactive.get(&ws.id).map_or(0, TabList::len)
+                };
+                WorkspaceInfo {
+                    id: ws.id.as_str().into(),
+                    name: ws.name.as_str().into(),
+                    active: is_active,
+                    tab_count: tab_count as i32,
+                }
+            })
+            .collect();
+        self.workspaces_model.set_vec(rows);
+
+        if let Some(browser) = self.browser() {
+            browser.set_active_workspace_id(active_id.into());
+            browser.set_active_workspace_name(active_name.into());
+        }
+    }
+
+    fn activate_current_workspace_tab(&self) {
+        self.rebuild_tabs_model();
+        if self.tab_list.borrow().is_empty() {
+            self.open_tab(BLANK_URL, true);
+            return;
+        }
+        let target_id = {
+            let list = self.tab_list.borrow();
+            list.active_id().or_else(|| list.id_at(0))
+        };
+        if let Some(target_id) = target_id {
+            let needs_load = self
+                .tab_list
+                .borrow()
+                .get(target_id)
+                .is_some_and(|e| !e.loaded && InternalPage::from_url(&e.url).is_none());
+            if needs_load {
+                self.select_tab(target_id);
+            } else {
+                self.show_tab(target_id, false);
+            }
+        }
+    }
+
+    fn select_workspace(&self, id: &str) {
+        let old_active_id = {
+            let workspaces = self.workspaces.borrow();
+            if id == workspaces.active_id() || workspaces.get(id).is_none() {
+                return;
+            }
+            workspaces.active_id().to_string()
+        };
+
+        self.save_session();
+
+        let next_list = self
+            .inactive_tabs
+            .borrow_mut()
+            .remove(id)
+            .unwrap_or_default();
+        let old_list = std::mem::replace(&mut *self.tab_list.borrow_mut(), next_list);
+        self.inactive_tabs
+            .borrow_mut()
+            .insert(old_active_id, old_list);
+        self.workspaces.borrow_mut().select(id);
+
+        self.activate_current_workspace_tab();
+        self.sync_workspaces();
+    }
+
+    fn create_workspace(&self, name: &str) {
+        let id = self.workspaces.borrow_mut().create(name).id.clone();
+        self.select_workspace(&id);
+    }
+
+    fn remove_workspace(&self, id: &str) {
+        let was_active = self.workspaces.borrow().active_id() == id;
+        let Some(next_active_id) = self.workspaces.borrow_mut().remove(id) else {
+            return;
+        };
+
+        let removed_list = if was_active {
+            let next_list = self
+                .inactive_tabs
+                .borrow_mut()
+                .remove(&next_active_id)
+                .unwrap_or_default();
+            std::mem::replace(&mut *self.tab_list.borrow_mut(), next_list)
+        } else {
+            self.inactive_tabs
+                .borrow_mut()
+                .remove(id)
+                .unwrap_or_default()
+        };
+
+        for entry in removed_list.entries() {
+            self.discard_tab_controls(entry.id);
+            if entry.loaded {
+                self.with_engine(|engine| engine.close_tab(entry.id));
+            }
+        }
+
+        if was_active {
+            self.activate_current_workspace_tab();
+        }
+        self.sync_workspaces();
+    }
+
+    fn switch_workspace_relative(&self, delta: isize) {
+        if let Some(id) = self.workspaces.borrow().relative_id(delta).map(str::to_string) {
+            self.select_workspace(&id);
         }
     }
 
@@ -1275,6 +1616,9 @@ impl BrowserApp {
             Shortcut::Forward => self.with_web_engine(|engine| engine.go_forward()),
             Shortcut::NextTab => self.select_relative(1),
             Shortcut::PreviousTab => self.select_relative(-1),
+            Shortcut::TogglePinTab => self.toggle_pin_active_tab(),
+            Shortcut::PreviousWorkspace => self.switch_workspace_relative(-1),
+            Shortcut::NextWorkspace => self.switch_workspace_relative(1),
             Shortcut::SelectTab(index) => self.select_index(index),
             Shortcut::SelectLastTab => {
                 let last = self.tab_list.borrow().last_id();
@@ -1875,20 +2219,31 @@ impl BrowserApp {
         self.host.scale_factor()
     }
 
-    /// Edits a tab's entry in `tab_list`, mirrors it to `tabs`, and refreshes the toolbar
-    /// if it is the active tab.
+    /// Edits a tab's entry in `tab_list` (or in `inactive_tabs` if it belongs to a background
+    /// workspace), mirrors active-workspace changes to `tabs`, and refreshes the toolbar if it is
+    /// the active tab.
     fn update_row(&self, tab: TabId, edit: impl FnOnce(&mut TabEntry)) {
-        let updated = {
-            let mut list = self.tab_list.borrow_mut();
-            list.update(tab, edit)
-                .map(|(index, entry)| (index, to_tab_info(entry), entry.active))
-        };
-        let Some((index, row, active)) = updated else {
+        let in_active = self.tab_list.borrow().index_of(tab).is_some();
+        if in_active {
+            let updated = {
+                let mut list = self.tab_list.borrow_mut();
+                list.update(tab, edit)
+                    .map(|(index, entry)| (index, to_tab_info(entry), entry.active))
+            };
+            if let Some((index, row, active)) = updated {
+                self.tabs.set_row_data(index, row);
+                if active {
+                    self.sync_active(false);
+                }
+            }
             return;
-        };
-        self.tabs.set_row_data(index, row);
-        if active {
-            self.sync_active(false);
+        }
+        let mut inactive = self.inactive_tabs.borrow_mut();
+        for list in inactive.values_mut() {
+            if list.index_of(tab).is_some() {
+                list.update(tab, edit);
+                break;
+            }
         }
     }
 
@@ -1903,6 +2258,7 @@ impl BrowserApp {
             return;
         };
         let is_internal = InternalPage::from_url(&entry.url).is_some();
+        browser.set_active_tab_pinned(entry.is_pinned());
         browser.set_can_go_back(!is_internal && entry.can_go_back);
         browser.set_can_go_forward(!is_internal && entry.can_go_forward);
         browser.set_loading(!is_internal && entry.loading);
@@ -2214,6 +2570,7 @@ fn to_tab_info(entry: &TabEntry) -> TabInfo {
         active: entry.active,
         can_go_back: entry.can_go_back,
         can_go_forward: entry.can_go_forward,
+        pinned: entry.is_pinned(),
     }
 }
 

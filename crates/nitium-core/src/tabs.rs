@@ -3,7 +3,7 @@
 
 use crate::controls::TabId;
 use crate::input;
-use crate::session::Session;
+use crate::session::{DEFAULT_WORKSPACE_ID, Session, SessionTab};
 
 const MAX_CLOSED_TABS: usize = 25;
 
@@ -19,6 +19,8 @@ pub struct TabEntry {
     pub can_go_forward: bool,
     /// Whether this tab's web engine WebView has been created.
     pub loaded: bool,
+    /// Home URL when this tab is pinned (Arc/Zen style); `None` for normal tabs.
+    pub pinned_home_url: Option<String>,
 }
 
 impl TabEntry {
@@ -32,6 +34,7 @@ impl TabEntry {
             can_go_back: false,
             can_go_forward: false,
             loaded: true,
+            pinned_home_url: None,
         }
     }
 
@@ -45,12 +48,24 @@ impl TabEntry {
             can_go_back: false,
             can_go_forward: false,
             loaded: false,
+            pinned_home_url: None,
         }
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.pinned_home_url.is_some()
     }
 }
 
-/// What happened when a tab was closed.
+/// What happened when a tab was pinned or unpinned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinOutcome {
+    Pinned { from: usize, to: usize },
+    Unpinned { from: usize, to: usize },
+}
+
+/// What happened when a tab was closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseOutcome {
     /// The tab was not found.
     NotFound,
@@ -60,6 +75,10 @@ pub enum CloseOutcome {
     StayedActive,
     /// The active tab was closed; `next` should now be selected.
     SelectNext(TabId),
+    /// A pinned tab was closed while navigated away from its home URL; reset it to `home_url`.
+    ResetPinned { id: TabId, home_url: String },
+    /// A pinned tab was closed while already at its home URL; keep it open.
+    PinnedAtHome(TabId),
 }
 
 /// Ordered list of open tabs plus the stack of recently closed web URLs.
@@ -118,6 +137,62 @@ impl TabList {
     /// Appends an unloaded lazy tab (title and URL known, WebView not yet created).
     pub fn push_lazy(&mut self, id: TabId, url: impl Into<String>, title: impl Into<String>) {
         self.tabs.push(TabEntry::new_lazy(id, url, title));
+    }
+
+    /// Returns the number of leading pinned tabs.
+    pub fn pinned_count(&self) -> usize {
+        self.tabs.iter().take_while(|t| t.is_pinned()).count()
+    }
+
+    /// Inserts a loaded pinned tab at the end of the pinned section and returns its index.
+    pub fn push_pinned(&mut self, id: TabId, url: &str, home_url: &str) -> usize {
+        let index = self.pinned_count();
+        let mut entry = TabEntry::new(id, url);
+        entry.pinned_home_url = Some(home_url.to_string());
+        self.tabs.insert(index, entry);
+        index
+    }
+
+    /// Inserts an unloaded lazy pinned tab at the end of the pinned section and returns its index.
+    pub fn push_lazy_pinned(
+        &mut self,
+        id: TabId,
+        url: &str,
+        title: &str,
+        home_url: &str,
+    ) -> usize {
+        let index = self.pinned_count();
+        let mut entry = TabEntry::new_lazy(id, url, title);
+        entry.pinned_home_url = Some(home_url.to_string());
+        self.tabs.insert(index, entry);
+        index
+    }
+
+    /// Pins or unpins `id`, keeping pinned tabs grouped at the front of the strip.
+    ///
+    /// Pinning requires a web URL and records the URL without fragment as the pinned home URL.
+    pub fn toggle_pin(&mut self, id: TabId) -> Option<PinOutcome> {
+        let from = self.index_of(id)?;
+        if self.tabs[from].is_pinned() {
+            let pinned = self.pinned_count();
+            let to = if from < pinned { pinned - 1 } else { from };
+            let mut tab = self.tabs.remove(from);
+            tab.pinned_home_url = None;
+            let to = to.min(self.tabs.len());
+            self.tabs.insert(to, tab);
+            Some(PinOutcome::Unpinned { from, to })
+        } else {
+            if !input::is_web_url(&self.tabs[from].url) {
+                return None;
+            }
+            let home_url = input::without_fragment(&self.tabs[from].url).to_string();
+            let to = self.pinned_count();
+            let mut tab = self.tabs.remove(from);
+            tab.pinned_home_url = Some(home_url);
+            let to = to.min(self.tabs.len());
+            self.tabs.insert(to, tab);
+            Some(PinOutcome::Pinned { from, to })
+        }
     }
 
     pub fn is_loaded(&self, id: TabId) -> bool {
@@ -209,10 +284,20 @@ impl TabList {
 
     /// Removes `id`, records its URL on the closed-tab stack if it is a web URL,
     /// and reports what the caller should do next.
+    ///
+    /// Pinned tabs are never removed by `close`: if navigated away from their home URL,
+    /// `ResetPinned` is returned; otherwise `PinnedAtHome` is returned.
     pub fn close(&mut self, id: TabId) -> CloseOutcome {
         let Some(index) = self.index_of(id) else {
             return CloseOutcome::NotFound;
         };
+        if let Some(home_url) = self.tabs[index].pinned_home_url.clone() {
+            if input::without_fragment(&self.tabs[index].url) != input::without_fragment(&home_url)
+            {
+                return CloseOutcome::ResetPinned { id, home_url };
+            }
+            return CloseOutcome::PinnedAtHome(id);
+        }
         let removed = self.tabs.remove(index);
         if input::is_web_url(&removed.url) {
             self.closed_urls.push(removed.url);
@@ -266,16 +351,39 @@ impl TabList {
         }
     }
 
-    /// Builds a persistent [`Session`] snapshot of the current tabs including titles
-    /// and the recently-closed URL stack.
+    /// Builds a persistent [`Session`] snapshot of the current tabs including titles,
+    /// pinned home URLs, and the recently-closed URL stack for the default workspace.
     pub fn to_session(&self) -> Session {
-        let entries: Vec<(String, String)> = self
-            .tabs
-            .iter()
-            .map(|t| (t.url.clone(), t.title.clone()))
-            .collect();
-        Session::from_entries(&entries, self.active_index().unwrap_or(0))
-            .with_closed_urls(self.closed_urls.clone())
+        self.to_session_for(DEFAULT_WORKSPACE_ID)
+    }
+
+    /// Builds a persistent [`Session`] snapshot for `workspace_id`, preserving titles,
+    /// pinned home URLs, active selection, and recently-closed URLs.
+    pub fn to_session_for(&self, workspace_id: &str) -> Session {
+        let active_raw = self.active_index().unwrap_or(0);
+        let mut kept = Vec::new();
+        let mut new_active = None;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if !input::is_web_url(&tab.url) {
+                continue;
+            }
+            if index <= active_raw {
+                new_active = Some(kept.len());
+            }
+            kept.push(SessionTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                pinned_home_url: tab.pinned_home_url.clone(),
+            });
+        }
+        let active = new_active.unwrap_or(0).min(kept.len().saturating_sub(1));
+        Session {
+            workspace_id: workspace_id.to_string(),
+            tabs: kept,
+            active,
+            closed_urls: Vec::new(),
+        }
+        .with_closed_urls(self.closed_urls.clone())
     }
 }
 
@@ -456,5 +564,118 @@ mod tests {
         assert!(entry.loaded);
         assert!(entry.active);
         assert_eq!(list.find_internal_page(input::InternalPage::History), None);
+    }
+
+    #[test]
+    fn toggle_pin_orders_pinned_tabs_at_front_and_strips_fragment() {
+        let mut list = TabList::new();
+        list.push(1, "about:blank");
+        list.push(2, "https://alpha.test/page#section");
+        list.push(3, "https://beta.test/");
+        list.push(4, "https://gamma.test/");
+
+        // Non-web URLs cannot be pinned.
+        assert_eq!(list.toggle_pin(1), None);
+        assert_eq!(list.pinned_count(), 0);
+        assert_eq!(list.toggle_pin(999), None);
+
+        // Pin tab 2 (index 1 -> 0).
+        assert_eq!(list.toggle_pin(2), Some(PinOutcome::Pinned { from: 1, to: 0 }));
+        assert_eq!(list.pinned_count(), 1);
+        assert!(list.get(2).unwrap().is_pinned());
+        assert_eq!(
+            list.get(2).unwrap().pinned_home_url.as_deref(),
+            Some("https://alpha.test/page")
+        );
+
+        // Pin tab 4 (index 3 -> 1).
+        assert_eq!(list.toggle_pin(4), Some(PinOutcome::Pinned { from: 3, to: 1 }));
+        assert_eq!(list.pinned_count(), 2);
+        let ids: Vec<TabId> = list.entries().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![2, 4, 1, 3]);
+
+        // Unpin tab 2 (index 0 -> 1, right after remaining pinned tab 4).
+        assert_eq!(
+            list.toggle_pin(2),
+            Some(PinOutcome::Unpinned { from: 0, to: 1 })
+        );
+        assert_eq!(list.pinned_count(), 1);
+        assert!(!list.get(2).unwrap().is_pinned());
+        assert_eq!(list.get(2).unwrap().pinned_home_url, None);
+        let ids: Vec<TabId> = list.entries().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![4, 2, 1, 3]);
+
+        // Unpin last remaining pinned tab 4 (index 0 -> 0).
+        assert_eq!(
+            list.toggle_pin(4),
+            Some(PinOutcome::Unpinned { from: 0, to: 0 })
+        );
+        assert_eq!(list.pinned_count(), 0);
+    }
+
+    #[test]
+    fn push_pinned_and_push_lazy_pinned_insert_at_pinned_boundary() {
+        let mut list = TabList::new();
+        list.push(1, "https://normal.test/");
+
+        let idx1 = list.push_pinned(2, "https://one.test/inbox", "https://one.test/");
+        let idx2 = list.push_lazy_pinned(3, "https://two.test/", "Two", "https://two.test/");
+
+        assert_eq!(idx1, 0);
+        assert_eq!(idx2, 1);
+        assert_eq!(list.pinned_count(), 2);
+        assert!(list.is_loaded(2));
+        assert!(!list.is_loaded(3));
+        assert_eq!(list.get(3).unwrap().title, "Two");
+        let ids: Vec<TabId> = list.entries().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn close_pinned_tab_resets_when_away_and_stays_when_at_home() {
+        let mut list = TabList::new();
+        list.push_pinned(1, "https://mail.test/inbox", "https://mail.test/");
+        list.push(2, "https://normal.test/");
+        list.select(1);
+
+        // Navigated away from home URL -> ResetPinned, tab stays in strip and not recorded closed.
+        assert_eq!(
+            list.close(1),
+            CloseOutcome::ResetPinned {
+                id: 1,
+                home_url: "https://mail.test/".to_string()
+            }
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.pop_closed_url(), None);
+
+        // Navigate back to home (differing only by fragment) -> PinnedAtHome.
+        list.update(1, |t| t.url = "https://mail.test/#unread".to_string());
+        assert_eq!(list.close(1), CloseOutcome::PinnedAtHome(1));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.pop_closed_url(), None);
+    }
+
+    #[test]
+    fn to_session_for_preserves_pinned_home_url_and_workspace_id() {
+        let mut list = TabList::new();
+        list.push_lazy_pinned(1, "https://mail.test/inbox", "Mail", "https://mail.test/");
+        list.push(2, "about:blank");
+        list.push_lazy(3, "https://docs.test/", "Docs");
+        list.push(4, "https://closed.test/");
+        list.select(3);
+        list.close(4);
+
+        let session = list.to_session_for("work");
+        assert_eq!(session.workspace_id, "work");
+        assert_eq!(session.active, 1);
+        assert_eq!(
+            session.tabs,
+            vec![
+                SessionTab::pinned("https://mail.test/inbox", "Mail", "https://mail.test/"),
+                SessionTab::new("https://docs.test/", "Docs"),
+            ]
+        );
+        assert_eq!(session.closed_urls, vec!["https://closed.test/".to_string()]);
     }
 }

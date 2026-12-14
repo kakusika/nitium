@@ -1,11 +1,15 @@
-import { TabInfo, SuggestionInfo, BookmarkItem, HistoryItem, MenuRow } from "types.slint";
+import { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, MenuRow } from "types.slint";
 
-export { TabInfo, SuggestionInfo, BookmarkItem, HistoryItem, MenuRow }
+export { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, MenuRow }
 
 /// Browser state owned by the application (tabs, address bar) and the user
 /// intents the UI raises. The Rust side implements every callback.
 export global BrowserLogic {
     in property <[TabInfo]> tabs;
+    in property <[WorkspaceInfo]> workspaces;
+    in property <string> active-workspace-id: "default";
+    in property <string> active-workspace-name: "Default";
+    in property <bool> active-tab-pinned: false;
     in property <string> window-title: "Nitium";
     in property <bool> can-go-back;
     in property <bool> can-go-forward;
@@ -77,6 +81,11 @@ export global BrowserLogic {
     callback address-edited(string);
     callback close-tab(int);
     callback select-tab(int);
+    callback toggle-pin-tab(int);
+    callback toggle-pin-active-tab();
+    callback select-workspace(string);
+    callback create-workspace(string);
+    callback remove-workspace(string);
     callback navigate(string);
     callback back();
     callback forward();

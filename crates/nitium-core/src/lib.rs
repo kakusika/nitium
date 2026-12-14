@@ -15,6 +15,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod storage;
 pub mod tabs;
+pub mod workspaces;
 pub mod zoom;
 
 /// Seconds since the Unix epoch. Stores take the time as a parameter so tests stay deterministic.
