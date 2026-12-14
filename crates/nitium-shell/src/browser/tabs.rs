@@ -384,6 +384,18 @@ impl BrowserApp {
             return;
         }
 
+        let row = self.tabs.row_data(index).expect("row in range");
+        let row_url = row.url.to_string();
+        if self.should_open_in_image_viewer(&row_url) {
+            self.open_image_viewer(&row_url);
+            self.sync_active(true);
+            self.refresh_dialog();
+            if let Some(browser) = self.browser() {
+                browser.invoke_focus_content();
+            }
+            return;
+        }
+
         if let Some(browser) = self.browser() {
             browser.set_active_page(SharedString::new());
         }
@@ -391,7 +403,6 @@ impl BrowserApp {
         self.sync_active(true);
         self.refresh_dialog();
 
-        let row = self.tabs.row_data(index).expect("row in range");
         if let Some(browser) = self.browser() {
             if address_if_blank && input::display_url(row.url.as_str()).is_empty() {
                 browser.invoke_focus_address();

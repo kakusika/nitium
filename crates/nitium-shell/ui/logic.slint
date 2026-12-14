@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -250,4 +250,57 @@ export global PasswordsLogic {
     callback copy-username(string);
     callback copy-password(string);
     callback copy-totp(string);
+}
+
+/// Native Slint image viewer state and callbacks.
+export global ImageViewerLogic {
+    in property <image> image;
+    in property <image> checker-tile;
+    in property <int> image-width: 0;
+    in property <int> image-height: 0;
+    in property <bool> loading: false;
+    in property <string> error-message: "";
+    in property <string> notice-message: "";
+
+    in property <string> file-name: "";
+    in property <string> format-label: "";
+    in property <string> dimensions-label: "";
+    in property <string> file-size-label: "";
+
+    /// "checker" | "dark" | "light"
+    in-out property <string> bg-mode: "checker";
+    in-out property <float> zoom: 1.0;
+    in-out property <bool> fit-mode: true;
+    in-out property <length> pan-x: 0px;
+    in-out property <length> pan-y: 0px;
+
+    // Eyedropper color picker
+    in-out property <bool> eyedropper-active: false;
+    in property <bool> picked-valid: false;
+    in property <color> picked-color: #000000;
+    in property <string> picked-hex: "";
+    in property <string> picked-rgb: "";
+
+    // EXIF metadata drawer
+    in-out property <bool> exif-open: false;
+    in property <[ExifEntry]> exif-entries;
+
+    // Local directory sibling navigation
+    in property <bool> has-siblings: false;
+    in property <string> sibling-label: "";
+
+    callback rotate-cw();
+    callback rotate-ccw();
+    callback flip-h();
+    callback flip-v();
+    callback cycle-bg();
+    callback toggle-eyedropper();
+    callback hover-pixel(float, float);
+    callback pick-pixel(float, float);
+    callback toggle-exif();
+    callback copy-image();
+    callback save-image();
+    callback prev-image();
+    callback next-image();
+    callback open-in-webview();
 }

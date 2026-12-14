@@ -84,6 +84,28 @@ impl BrowserApp {
             return;
         }
 
+        if url.starts_with("file://") && self.should_open_in_image_viewer(&url) {
+            let title = std::path::Path::new(
+                url::Url::parse(&url)
+                    .ok()
+                    .and_then(|u| u.to_file_path().ok())
+                    .as_deref()
+                    .unwrap_or_else(|| std::path::Path::new("Image")),
+            )
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Image")
+            .to_string();
+            self.update_row(entry.id, |e| {
+                e.url = url.clone();
+                e.title = title;
+                e.loading = false;
+            });
+            self.open_image_viewer(&url);
+            self.sync_active(true);
+            return;
+        }
+
         if !entry.loaded {
             let live_id = self
                 .engine

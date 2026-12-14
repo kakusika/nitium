@@ -136,11 +136,27 @@ pub fn run_with_wgpu(
             let weak = weak.clone();
             move |_theme, is_dark| apply_backdrop(&weak, is_dark)
         })
-        .on_pick_files(move |request, done| pick_files(weak.clone(), request, done))
+        .on_pick_files({
+            let weak = weak.clone();
+            move |request, done| pick_files(weak.clone(), request, done)
+        })
         .on_copy_text(|text| {
             if let Ok(mut cb) = arboard::Clipboard::new() {
                 let _ = cb.set_text(text.to_string());
             }
+        })
+        .on_copy_image(|width, height, rgba| {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let _ = cb.set_image(arboard::ImageData {
+                    width: width as usize,
+                    height: height as usize,
+                    bytes: std::borrow::Cow::Borrowed(rgba),
+                });
+            }
+        })
+        .on_save_file({
+            let weak = weak.clone();
+            move |suggested, done| save_file(weak.clone(), suggested, done)
         })
     });
     nitium_shell::browser::trace_startup("BrowserApp::install done");
@@ -220,5 +236,27 @@ fn pick_files(
     };
     if let Err(err) = slint::spawn_local(chosen) {
         eprintln!("nitium: cannot open the file dialog: {err}");
+    }
+}
+
+/// Asks the user for a destination path to save a file, modal to the desktop window.
+fn save_file(
+    window: slint::Weak<AppWindow>,
+    suggested_name: &str,
+    done: Box<dyn FnOnce(Option<PathBuf>)>,
+) {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if let Some(app) = window.upgrade() {
+        dialog = dialog.set_parent(&app.window().window_handle());
+    }
+    if !suggested_name.is_empty() {
+        dialog = dialog.set_file_name(suggested_name);
+    }
+    let chosen = async move {
+        let path = dialog.save_file().await.map(|h| h.path().to_path_buf());
+        done(path);
+    };
+    if let Err(err) = slint::spawn_local(chosen) {
+        eprintln!("nitium: cannot open the save dialog: {err}");
     }
 }

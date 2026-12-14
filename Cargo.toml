@@ -95,7 +95,7 @@ i-slint-backend-android-activity = { version = "=1.19.1", default-features = fal
 aes = "0.8"
 anyhow = "1.0"
 adblock = "0.13.7"
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 argon2 = "0.5"
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
@@ -106,12 +106,15 @@ euclid = "0.22"
 hkdf = "0.12"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = [
+  "bmp",
   "gif",
+  "ico",
   "jpeg",
   "png",
   "webp",
 ] }
 jni = "0.21"
+kamadak-exif = "0.6"
 log = "0.4"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # Native file dialogs (XDG Desktop Portal on Linux, zenity as a fallback).

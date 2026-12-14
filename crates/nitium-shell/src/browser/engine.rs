@@ -223,7 +223,17 @@ impl BrowserApp {
                 }
                 self.history.borrow_mut().record_visit(&url, unix_now());
                 let is_web = input::is_web_url(&url);
+                let url_for_iv = url.clone();
                 self.update_row(tab, |entry| entry.url = url);
+                if self.is_active(tab) {
+                    if self.should_open_in_image_viewer(&url_for_iv) {
+                        self.open_image_viewer(&url_for_iv);
+                    } else if let Some(browser) = self.browser()
+                        && browser.get_active_page() == "image"
+                    {
+                        browser.set_active_page(slint::SharedString::new());
+                    }
+                }
                 if url_changed && is_web {
                     match inactive_ws_id {
                         Some(ws_id) => self.save_inactive_session(&ws_id),

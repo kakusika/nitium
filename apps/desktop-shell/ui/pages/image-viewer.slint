@@ -1,0 +1,535 @@
+import { ScrollView } from "std-widgets.slint";
+import {
+    IconButton,
+    Raised,
+    Separator,
+} from "@origiri/widgets.slint";
+import { TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, ImageViewerLogic } from "@nitium_shell";
+
+export component ImageViewerPage inherits FocusScope {
+    property <length> img-w: max(1px, ImageViewerLogic.image-width * 1px);
+    property <length> img-h: max(1px, ImageViewerLogic.image-height * 1px);
+    property <float> fit-scale: min(
+        1.0,
+        min(
+            max(0.05, (canvas.width - 32px) / root.img-w),
+            max(0.05, (canvas.height - 96px) / root.img-h)
+        )
+    );
+    property <float> eff-scale: ImageViewerLogic.fit-mode ? root.fit-scale : ImageViewerLogic.zoom;
+    property <length> disp-w: root.img-w * root.eff-scale;
+    property <length> disp-h: root.img-h * root.eff-scale;
+    property <length> img-x: (canvas.width - root.disp-w) / 2 + ImageViewerLogic.pan-x;
+    property <length> img-y: (canvas.height - root.disp-h) / 2 + ImageViewerLogic.pan-y;
+
+    property <bool> panning: false;
+    property <length> drag-start-x: 0px;
+    property <length> drag-start-y: 0px;
+    property <length> pan-start-x: 0px;
+    property <length> pan-start-y: 0px;
+
+    function zoom-by(factor: float, anchor-x: length, anchor-y: length) {
+        let old-scale = root.eff-scale;
+        let new-scale = max(0.05, min(32.0, old-scale * factor));
+        let ratio = new-scale / max(0.001, old-scale);
+        let cx = canvas.width / 2;
+        let cy = canvas.height / 2;
+        ImageViewerLogic.fit-mode = false;
+        ImageViewerLogic.zoom = new-scale;
+        ImageViewerLogic.pan-x = (anchor-x - cx) * (1.0 - ratio) + ImageViewerLogic.pan-x * ratio;
+        ImageViewerLogic.pan-y = (anchor-y - cy) * (1.0 - ratio) + ImageViewerLogic.pan-y * ratio;
+    }
+
+    function reset-fit() {
+        ImageViewerLogic.fit-mode = true;
+        ImageViewerLogic.zoom = 1.0;
+        ImageViewerLogic.pan-x = 0px;
+        ImageViewerLogic.pan-y = 0px;
+    }
+
+    function set-actual-size() {
+        ImageViewerLogic.fit-mode = false;
+        ImageViewerLogic.zoom = 1.0;
+        ImageViewerLogic.pan-x = 0px;
+        ImageViewerLogic.pan-y = 0px;
+    }
+
+    key-pressed(event) => {
+        if event.text == "0" {
+            root.reset-fit();
+            return accept;
+        }
+        if event.text == "1" {
+            root.set-actual-size();
+            return accept;
+        }
+        if event.text == "+" || event.text == "=" {
+            root.zoom-by(1.25, canvas.width / 2, canvas.height / 2);
+            return accept;
+        }
+        if event.text == "-" {
+            root.zoom-by(0.8, canvas.width / 2, canvas.height / 2);
+            return accept;
+        }
+        if event.text == "r" {
+            ImageViewerLogic.rotate-cw();
+            return accept;
+        }
+        if event.text == "R" {
+            ImageViewerLogic.rotate-ccw();
+            return accept;
+        }
+        if event.text == "h" || event.text == "H" {
+            ImageViewerLogic.flip-h();
+            return accept;
+        }
+        if event.text == "v" || event.text == "V" {
+            ImageViewerLogic.flip-v();
+            return accept;
+        }
+        if event.text == "b" || event.text == "B" {
+            ImageViewerLogic.cycle-bg();
+            return accept;
+        }
+        if event.text == "c" || event.text == "C" {
+            ImageViewerLogic.toggle-eyedropper();
+            return accept;
+        }
+        if event.text == "i" || event.text == "I" {
+            ImageViewerLogic.toggle-exif();
+            return accept;
+        }
+        if event.text == Key.LeftArrow && ImageViewerLogic.has-siblings {
+            ImageViewerLogic.prev-image();
+            return accept;
+        }
+        if event.text == Key.RightArrow && ImageViewerLogic.has-siblings {
+            ImageViewerLogic.next-image();
+            return accept;
+        }
+        if event.text == Key.Escape {
+            if ImageViewerLogic.eyedropper-active {
+                ImageViewerLogic.toggle-eyedropper();
+                return accept;
+            }
+            if ImageViewerLogic.exif-open {
+                ImageViewerLogic.toggle-exif();
+                return accept;
+            }
+        }
+        reject
+    }
+
+    canvas := Rectangle {
+        width: 100%;
+        height: 100%;
+        clip: true;
+        background: ImageViewerLogic.bg-mode == "light"
+            ? #f0f0f0
+            : #141414;
+
+        if ImageViewerLogic.bg-mode == "checker": Image {
+            width: 100%;
+            height: 100%;
+            source: ImageViewerLogic.checker-tile;
+            horizontal-tiling: repeat;
+            vertical-tiling: repeat;
+        }
+
+        if !ImageViewerLogic.loading && ImageViewerLogic.error-message == "" && ImageViewerLogic.image-width > 0: Image {
+            x: root.img-x;
+            y: root.img-y;
+            width: root.disp-w;
+            height: root.disp-h;
+            source: ImageViewerLogic.image;
+            image-fit: fill;
+            image-rendering: root.eff-scale >= 4.0 ? pixelated : smooth;
+        }
+
+        if ImageViewerLogic.loading: Text {
+            text: "Loading image...";
+            color: ImageViewerLogic.bg-mode == "light" ? #222222 : #dddddd;
+            font-size: Tokens.font-size-normal;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if ImageViewerLogic.error-message != "": Text {
+            text: ImageViewerLogic.error-message;
+            color: Tokens.destructive;
+            font-size: Tokens.font-size-normal;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: ImageViewerLogic.eyedropper-active
+                ? crosshair
+                : root.panning ? grabbing : grab;
+
+            scroll-event(ev) => {
+                if ev.delta-y > 0px {
+                    root.zoom-by(1.15, self.mouse-x, self.mouse-y);
+                    return accept;
+                }
+                if ev.delta-y < 0px {
+                    root.zoom-by(1.0 / 1.15, self.mouse-x, self.mouse-y);
+                    return accept;
+                }
+                reject
+            }
+
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                    root.focus();
+                    if ImageViewerLogic.eyedropper-active {
+                        if root.disp-w > 0px && root.disp-h > 0px {
+                            ImageViewerLogic.pick-pixel(
+                                (self.mouse-x - root.img-x) / root.disp-w,
+                                (self.mouse-y - root.img-y) / root.disp-h,
+                            );
+                        }
+                    } else {
+                        root.panning = true;
+                        root.drag-start-x = self.mouse-x;
+                        root.drag-start-y = self.mouse-y;
+                        root.pan-start-x = ImageViewerLogic.pan-x;
+                        root.pan-start-y = ImageViewerLogic.pan-y;
+                    }
+                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                    root.panning = false;
+                }
+            }
+
+            moved => {
+                if ImageViewerLogic.eyedropper-active {
+                    if root.disp-w > 0px && root.disp-h > 0px {
+                        ImageViewerLogic.hover-pixel(
+                            (self.mouse-x - root.img-x) / root.disp-w,
+                            (self.mouse-y - root.img-y) / root.disp-h,
+                        );
+                    }
+                } else if root.panning {
+                    ImageViewerLogic.pan-x = root.pan-start-x + (self.mouse-x - root.drag-start-x);
+                    ImageViewerLogic.pan-y = root.pan-start-y + (self.mouse-y - root.drag-start-y);
+                }
+            }
+
+            double-clicked => {
+                if !ImageViewerLogic.eyedropper-active {
+                    if ImageViewerLogic.fit-mode {
+                        root.set-actual-size();
+                    } else {
+                        root.reset-fit();
+                    }
+                }
+            }
+        }
+
+        // Top-left floating info / notice pill
+        if ImageViewerLogic.file-name != "" || ImageViewerLogic.notice-message != "": Raised {
+            x: Tokens.spacing-medium;
+            y: Tokens.spacing-medium;
+            width: info-row.preferred-width;
+            height: info-row.preferred-height;
+
+            info-row := HorizontalLayout {
+                padding-left: Tokens.spacing-small;
+                padding-right: Tokens.spacing-small;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: Tokens.spacing-small;
+
+                if ImageViewerLogic.file-name != "": Text {
+                    text: ImageViewerLogic.file-name;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                if ImageViewerLogic.dimensions-label != "": Text {
+                    text: ImageViewerLogic.dimensions-label + " · " + ImageViewerLogic.format-label + " · " + ImageViewerLogic.file-size-label;
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                if ImageViewerLogic.notice-message != "": Text {
+                    text: "· " + ImageViewerLogic.notice-message;
+                    color: Tokens.accent;
+                    font-size: Tokens.font-size-small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Top-center floating eyedropper swatch pill
+        if ImageViewerLogic.eyedropper-active && ImageViewerLogic.picked-valid: Raised {
+            x: (parent.width - self.width) / 2;
+            y: Tokens.spacing-medium;
+            width: pick-row.preferred-width;
+            height: pick-row.preferred-height;
+
+            pick-row := HorizontalLayout {
+                padding-left: Tokens.spacing-small;
+                padding-right: Tokens.spacing-small;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: Tokens.spacing-small;
+                alignment: center;
+
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: ImageViewerLogic.picked-color;
+                    border-width: 1px;
+                    border-color: Tokens.on(Ground.raised).border;
+                }
+
+                Text {
+                    text: ImageViewerLogic.picked-hex + "  " + ImageViewerLogic.picked-rgb;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Right-side EXIF metadata inspector drawer
+        if ImageViewerLogic.exif-open: Raised {
+            x: parent.width - self.width - Tokens.spacing-medium;
+            y: Tokens.spacing-medium;
+            width: min(300px, parent.width - 32px);
+            height: min(440px, parent.height - 96px);
+            clip: true;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.spacing-medium;
+                spacing: Tokens.spacing-small;
+
+                HorizontalLayout {
+                    alignment: stretch;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Image Info & EXIF";
+                        color: Tokens.text-primary;
+                        font-size: Tokens.font-size-normal;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    IconButton {
+                        ground: Ground.raised;
+                        icon: TablerIcons.x;
+                        accessible-label: "Close EXIF panel";
+                        clicked => { ImageViewerLogic.toggle-exif(); }
+                    }
+                }
+
+                Separator {}
+
+                ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        if ImageViewerLogic.exif-entries.length == 0: Text {
+                            text: "No EXIF metadata embedded in this image.";
+                            color: Tokens.on(Ground.raised).text-secondary;
+                            font-size: Tokens.font-size-small;
+                            wrap: word-wrap;
+                        }
+
+                        for entry in ImageViewerLogic.exif-entries: VerticalLayout {
+                            spacing: 1px;
+
+                            Text {
+                                text: entry.label;
+                                color: Tokens.on(Ground.raised).text-secondary;
+                                font-size: Tokens.font-size-small;
+                            }
+
+                            Text {
+                                text: entry.value;
+                                color: Tokens.text-primary;
+                                font-size: Tokens.font-size-small;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom floating toolbar
+        Raised {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - Tokens.spacing-medium;
+            width: min(bar-row.preferred-width, parent.width - 16px);
+            height: bar-row.preferred-height;
+            clip: true;
+
+            TouchArea { }
+
+            bar-row := HorizontalLayout {
+                padding: 4px;
+                spacing: 2px;
+                alignment: center;
+
+                if ImageViewerLogic.has-siblings: IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.chevron-left;
+                    accessible-label: "Previous image";
+                    clicked => { ImageViewerLogic.prev-image(); }
+                }
+
+                if ImageViewerLogic.has-siblings: Text {
+                    text: ImageViewerLogic.sibling-label;
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                if ImageViewerLogic.has-siblings: IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.chevron-right;
+                    accessible-label: "Next image";
+                    clicked => { ImageViewerLogic.next-image(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.zoom-out;
+                    accessible-label: "Zoom out";
+                    clicked => { root.zoom-by(0.8, canvas.width / 2, canvas.height / 2); }
+                }
+
+                Rectangle {
+                    width: 48px;
+                    height: 30px;
+                    border-radius: 6px;
+                    background: zoom-btn.has-hover ? Tokens.on(Ground.raised).hover : transparent;
+
+                    zoom-btn := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if ImageViewerLogic.fit-mode {
+                                root.set-actual-size();
+                            } else {
+                                root.reset-fit();
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: round(root.eff-scale * 100.0) + "%";
+                        color: Tokens.text-primary;
+                        font-size: Tokens.font-size-small;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.zoom-in;
+                    accessible-label: "Zoom in";
+                    clicked => { root.zoom-by(1.25, canvas.width / 2, canvas.height / 2); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.maximize;
+                    selected: ImageViewerLogic.fit-mode;
+                    accessible-label: "Fit to window";
+                    clicked => { root.reset-fit(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.rotate-2;
+                    accessible-label: "Rotate counter-clockwise";
+                    clicked => { ImageViewerLogic.rotate-ccw(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.rotate-clockwise;
+                    accessible-label: "Rotate clockwise";
+                    clicked => { ImageViewerLogic.rotate-cw(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.flip-horizontal;
+                    accessible-label: "Flip horizontal";
+                    clicked => { ImageViewerLogic.flip-h(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.flip-vertical;
+                    accessible-label: "Flip vertical";
+                    clicked => { ImageViewerLogic.flip-v(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.contrast;
+                    accessible-label: "Cycle background (checker / dark / light)";
+                    clicked => { ImageViewerLogic.cycle-bg(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.color-picker;
+                    selected: ImageViewerLogic.eyedropper-active;
+                    accessible-label: "Eyedropper color picker";
+                    clicked => { ImageViewerLogic.toggle-eyedropper(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.info-circle;
+                    selected: ImageViewerLogic.exif-open;
+                    accessible-label: "EXIF info";
+                    clicked => { ImageViewerLogic.toggle-exif(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.copy;
+                    accessible-label: "Copy image";
+                    clicked => { ImageViewerLogic.copy-image(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.download;
+                    accessible-label: "Save image as";
+                    clicked => { ImageViewerLogic.save-image(); }
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    icon: TablerIcons.world;
+                    accessible-label: "Open in web view";
+                    clicked => { ImageViewerLogic.open-in-webview(); }
+                }
+            }
+        }
+    }
+}

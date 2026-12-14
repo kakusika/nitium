@@ -37,6 +37,7 @@ where
     for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
     for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
     for<'a> PasswordsLogic<'a>: slint::Global<'a, W>,
+    for<'a> ImageViewerLogic<'a>: slint::Global<'a, W>,
     for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
     for<'a> Tokens<'a>: slint::Global<'a, W>,
 {
@@ -63,6 +64,7 @@ where
         app.global::<SettingsLogic>(),
         app.global::<LibraryLogic>(),
         app.global::<PasswordsLogic>(),
+        app.global::<ImageViewerLogic>(),
         app.global::<WebviewLogic>(),
         app.global::<Tokens>(),
         cli_args,

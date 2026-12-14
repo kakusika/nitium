@@ -4,6 +4,7 @@
 mod controls;
 mod engine;
 mod favicons;
+mod image_viewer;
 mod navigation;
 mod pages;
 mod passwords;
@@ -39,11 +40,12 @@ use slint::{Global, Image, Model, ModelRc, VecModel};
 use nitium_webview::{DialogOwner, EngineFactory, WebEngine};
 
 use crate::{
-    BrowserLogic, LibraryLogic, MenuRow, PageControlsLogic, PasswordsLogic, SettingsLogic,
-    SidebarPinnedRow, TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
+    BrowserLogic, ImageViewerLogic, LibraryLogic, MenuRow, PageControlsLogic, PasswordsLogic,
+    SettingsLogic, SidebarPinnedRow, TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
 };
 
 use self::controls::Popup;
+use self::image_viewer::ImageViewerState;
 
 pub(super) const MAX_SUGGESTIONS: usize = 8;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
@@ -101,6 +103,10 @@ pub struct BrowserHost {
     pub pick_files: Rc<dyn Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>)>,
     /// Copies plain text to the host OS clipboard.
     pub copy_text: Rc<dyn Fn(&str)>,
+    /// Copies an RGBA8 image (`width`, `height`, `rgba_bytes`) to the host OS clipboard.
+    pub copy_image: Rc<dyn Fn(u32, u32, &[u8])>,
+    /// Asks the user where to save a file with a suggested filename.
+    pub save_file: Rc<dyn Fn(&str, Box<dyn FnOnce(Option<PathBuf>)>)>,
 }
 
 impl BrowserHost {
@@ -118,6 +124,8 @@ impl BrowserHost {
             // A host without a file dialog leaves the page's selection as it was.
             pick_files: Rc::new(|_, done| done(Vec::new())),
             copy_text: Rc::new(|_| {}),
+            copy_image: Rc::new(|_, _, _| {}),
+            save_file: Rc::new(|_, done| done(None)),
         }
     }
 
@@ -162,6 +170,29 @@ impl BrowserHost {
         (self.copy_text)(text);
     }
 
+    /// Writes an RGBA8 image to the host OS clipboard.
+    pub fn on_copy_image(mut self, copy: impl Fn(u32, u32, &[u8]) + 'static) -> Self {
+        self.copy_image = Rc::new(copy);
+        self
+    }
+
+    pub fn copy_image(&self, width: u32, height: u32, rgba: &[u8]) {
+        (self.copy_image)(width, height, rgba);
+    }
+
+    /// Asks the user for a save destination with `suggested_name`.
+    pub fn on_save_file(
+        mut self,
+        save: impl Fn(&str, Box<dyn FnOnce(Option<PathBuf>)>) + 'static,
+    ) -> Self {
+        self.save_file = Rc::new(save);
+        self
+    }
+
+    pub fn save_file(&self, suggested_name: &str, done: Box<dyn FnOnce(Option<PathBuf>)>) {
+        (self.save_file)(suggested_name, done);
+    }
+
     /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
     /// dark.
     pub(super) fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
@@ -192,6 +223,7 @@ pub struct BrowserApp {
     settings_ui: slint::Weak<SettingsLogic<'static>>,
     library: slint::Weak<LibraryLogic<'static>>,
     passwords_ui: slint::Weak<PasswordsLogic<'static>>,
+    image_viewer_ui: slint::Weak<ImageViewerLogic<'static>>,
     webview: slint::Weak<WebviewLogic<'static>>,
     tokens: slint::Weak<Tokens<'static>>,
     pub(super) engine_factory: EngineFactory,
@@ -254,6 +286,8 @@ pub struct BrowserApp {
     pub(super) vault: Arc<Mutex<PasswordVault>>,
     /// Active tab URL mirrored for background password sync refreshes.
     pub(super) current_page_url: Arc<Mutex<String>>,
+    /// Native Slint image viewer state (decoded image, EXIF, transforms, local siblings).
+    image_viewer: Arc<Mutex<ImageViewerState>>,
 }
 
 fn resolve_tab_discard_timeout() -> Option<Duration> {
@@ -288,6 +322,10 @@ impl BrowserApp {
         self.passwords_ui.upgrade()
     }
 
+    pub fn image_viewer_ui(&self) -> Option<ImageViewerLogic<'static>> {
+        self.image_viewer_ui.upgrade()
+    }
+
     pub fn webview(&self) -> Option<WebviewLogic<'static>> {
         self.webview.upgrade()
     }
@@ -306,6 +344,7 @@ impl BrowserApp {
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
         passwords_ui: PasswordsLogic<'a>,
+        image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
         tokens: Tokens<'a>,
         cli_args: Vec<String>,
@@ -344,6 +383,7 @@ impl BrowserApp {
             settings_ui: settings_ui.as_weak(),
             library: library.as_weak(),
             passwords_ui: passwords_ui.as_weak(),
+            image_viewer_ui: image_viewer_ui.as_weak(),
             webview: webview.as_weak(),
             tokens: tokens.as_weak(),
             engine_factory,
@@ -384,6 +424,7 @@ impl BrowserApp {
             color_hex_typed: Cell::new(false),
             vault,
             current_page_url: Arc::new(Mutex::new(String::new())),
+            image_viewer: Arc::new(Mutex::new(ImageViewerState::default())),
         });
 
         {
@@ -406,12 +447,14 @@ impl BrowserApp {
         this.sync_workspaces();
         this.sync_settings_ui();
         this.init_passwords_ui();
+        this.init_image_viewer_ui();
 
         Self::wire_browser_callbacks(&this, &browser);
         Self::wire_controls_callbacks(&this, &controls);
         Self::wire_settings_callbacks(&this, &settings_ui);
         Self::wire_library_callbacks(&this, &library);
         Self::wire_passwords_callbacks(&this, &passwords_ui);
+        Self::wire_image_viewer_callbacks(&this, &image_viewer_ui);
         Self::wire_webview_callbacks(&this, &webview);
 
         this
@@ -556,6 +599,25 @@ impl BrowserApp {
             on_copy_username(|id| this.passwords_copy_username(id.as_str())),
             on_copy_password(|id| this.passwords_copy_password(id.as_str())),
             on_copy_totp(|id| this.passwords_copy_totp(id.as_str())),
+        });
+    }
+
+    fn wire_image_viewer_callbacks(this: &Rc<Self>, iv: &ImageViewerLogic<'_>) {
+        wire_callbacks!(iv, this, {
+            on_rotate_cw(|| this.image_viewer_rotate(1)),
+            on_rotate_ccw(|| this.image_viewer_rotate(-1)),
+            on_flip_h(|| this.image_viewer_flip(true)),
+            on_flip_v(|| this.image_viewer_flip(false)),
+            on_cycle_bg(|| this.image_viewer_cycle_bg()),
+            on_toggle_eyedropper(|| this.image_viewer_toggle_eyedropper()),
+            on_hover_pixel(|x, y| this.image_viewer_hover_pixel(x, y)),
+            on_pick_pixel(|x, y| this.image_viewer_pick_pixel(x, y)),
+            on_toggle_exif(|| this.image_viewer_toggle_exif()),
+            on_copy_image(|| this.image_viewer_copy_image()),
+            on_save_image(|| this.image_viewer_save_image()),
+            on_prev_image(|| this.image_viewer_step_sibling(-1)),
+            on_next_image(|| this.image_viewer_step_sibling(1)),
+            on_open_in_webview(|| this.image_viewer_open_in_webview()),
         });
     }
 
