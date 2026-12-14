@@ -3,10 +3,11 @@
 //! Runs CEF in its own dedicated process so `cef::do_message_loop_work()`, Brave adblock
 //! CDP `Fetch` interception, and `OnPaint` pixel copies never block Slint's main thread.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
@@ -62,7 +63,7 @@ struct HostTab {
 struct CefHost {
     sock: RawFd,
     runtime: CefRuntime,
-    adblocker: AdBlocker,
+    request_filter: Option<welding::surface::RequestFilter>,
     tabs: HashMap<TabId, HostTab>,
     closing_tabs: Vec<PlatformCefProducer>,
     active: Option<TabId>,
@@ -143,20 +144,6 @@ impl CefHost {
         }
     }
 
-    fn enable_fetch_adblock_on_tab(&mut self, tab_id: TabId) {
-        if !self.adblocker.is_enabled() {
-            return;
-        }
-        let cdp_id = self.next_cdp_id;
-        self.next_cdp_id += 1;
-        let msg = format!(
-            r#"{{"id":{cdp_id},"method":"Fetch.enable","params":{{"patterns":[{{"urlPattern":"*"}}]}}}}"#
-        );
-        if let Some(tab) = self.tabs.get_mut(&tab_id) {
-            let _ = tab.producer.send_devtools_message(&msg);
-        }
-    }
-
     fn create_tab(&mut self, tab_id: TabId, url: &str, visible: bool) -> Result<(), String> {
         let initial_size = self.viewport_size;
         let initial_scale = self.scale_factor;
@@ -176,6 +163,7 @@ impl CefHost {
             handle_permission_requests: true,
             handle_auth_challenges: true,
             download_dir: self.download_dir.clone(),
+            request_filter: self.request_filter.clone(),
             ..CefSurfaceConfig::default()
         };
         let options = welding::linux_cef::LinuxFrameOptions {
@@ -207,7 +195,6 @@ impl CefHost {
             },
         );
         self.apply_theme_to_tab(tab_id);
-        self.enable_fetch_adblock_on_tab(tab_id);
         Ok(())
     }
 
@@ -499,7 +486,6 @@ impl CefHost {
         self.closing_tabs.retain(|p| !p.is_closed());
 
         let mut new_window_urls = Vec::new();
-        let mut handled_fetch = false;
         let mut emitted_frame: Option<(u32, u32)> = None;
         let tab_ids: Vec<TabId> = self.tabs.keys().copied().collect();
 
@@ -508,19 +494,8 @@ impl CefHost {
                 continue;
             };
 
-            while let Some(raw_cdp) = tab.producer.poll_devtools_message() {
-                if self.adblocker.is_enabled()
-                    && handle_cdp_fetch_pause(
-                        &raw_cdp,
-                        &tab.current_url,
-                        &mut self.adblocker,
-                        &mut self.next_cdp_id,
-                        &mut tab.producer,
-                    )
-                {
-                    handled_fetch = true;
-                }
-            }
+            // Drain any CDP command responses so welding's bounded queue never fills.
+            while tab.producer.poll_devtools_message().is_some() {}
 
             let mut tab_events = Vec::new();
             while let Some(ev) = tab.producer.poll_web_event() {
@@ -765,10 +740,6 @@ impl CefHost {
         for url in new_window_urls {
             self.open_page_tab(&url);
         }
-
-        if handled_fetch {
-            self.runtime.do_message_loop_work();
-        }
         (true, emitted_frame)
     }
 
@@ -792,6 +763,23 @@ impl CefHost {
         }
         self.closing_tabs.clear();
     }
+}
+
+/// Chromium switches that trim unused browser-chrome background services and
+/// cap disk cache growth for embedded CEF usage.
+fn default_cef_switches() -> Vec<(String, Option<String>)> {
+    vec![
+        ("disable-background-networking".into(), None),
+        ("disable-component-update".into(), None),
+        ("disable-default-apps".into(), None),
+        ("disable-domain-reliability".into(), None),
+        ("disable-sync".into(), None),
+        ("disable-translate".into(), None),
+        ("metrics-recording-only".into(), None),
+        ("no-first-run".into(), None),
+        ("disk-cache-size".into(), Some((100 * 1024 * 1024).to_string())),
+        ("enable-features".into(), Some("BackForwardCache".into())),
+    ]
 }
 
 /// Entry point for the `--cef-host <fd>` child process. Never returns normally; returns an
@@ -840,6 +828,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
     let sandbox = resolve_sandbox_mode();
 
     let mut rt_config = CefRuntimeConfig::new(&cef_path, sandbox);
+    rt_config.command_line_switches = default_cef_switches();
     let cef_root = std::env::var_os("NITIUM_CEF_PROFILE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -909,10 +898,28 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         }
     });
 
+    let adblock_enabled = !std::env::var("NITIUM_ADBLOCK")
+        .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
+        .unwrap_or(false);
+    let request_filter: Option<welding::surface::RequestFilter> = if adblock_enabled {
+        thread_local! {
+            static IO_ADBLOCKER: RefCell<AdBlocker> = RefCell::new(AdBlocker::new());
+        }
+        Some(Arc::new(move |url, initiator, resource_type, method| {
+            IO_ADBLOCKER.with(|blocker| {
+                blocker
+                    .borrow_mut()
+                    .should_block(url, initiator, resource_type, method)
+            })
+        }))
+    } else {
+        None
+    };
+
     let mut host = CefHost {
         sock: sock_fd,
         runtime,
-        adblocker: AdBlocker::new(),
+        request_filter,
         tabs: HashMap::new(),
         closing_tabs: Vec::new(),
         active: None,
@@ -1056,69 +1063,6 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
 
     host.shutdown();
     0
-}
-
-fn handle_cdp_fetch_pause(
-    raw_cdp: &str,
-    source_url: &str,
-    adblocker: &mut AdBlocker,
-    next_cdp_id: &mut u64,
-    producer: &mut PlatformCefProducer,
-) -> bool {
-    if !raw_cdp.contains("Fetch.requestPaused") {
-        return false;
-    }
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_cdp) else {
-        return false;
-    };
-    if val.get("method").and_then(|m| m.as_str()) != Some("Fetch.requestPaused") {
-        return false;
-    }
-    let Some(params) = val.get("params") else {
-        return false;
-    };
-    let Some(request_id) = params.get("requestId").and_then(|r| r.as_str()) else {
-        return false;
-    };
-    let url = params
-        .get("request")
-        .and_then(|r| r.get("url"))
-        .and_then(|u| u.as_str())
-        .unwrap_or("");
-    let method = params
-        .get("request")
-        .and_then(|r| r.get("method"))
-        .and_then(|m| m.as_str())
-        .unwrap_or("GET");
-    let resource_type = params
-        .get("resourceType")
-        .and_then(|t| t.as_str())
-        .unwrap_or("Other");
-
-    let cdp_id = *next_cdp_id;
-    *next_cdp_id += 1;
-
-    let reply = if adblocker.should_block(url, source_url, resource_type, method) {
-        serde_json::json!({
-            "id": cdp_id,
-            "method": "Fetch.failRequest",
-            "params": {
-                "requestId": request_id,
-                "errorReason": "BlockedByClient"
-            }
-        })
-    } else {
-        serde_json::json!({
-            "id": cdp_id,
-            "method": "Fetch.continueRequest",
-            "params": {
-                "requestId": request_id
-            }
-        })
-    };
-
-    let _ = producer.send_devtools_message(&reply.to_string());
-    true
 }
 
 fn format_permission_message(permissions: &[PermissionKind]) -> String {

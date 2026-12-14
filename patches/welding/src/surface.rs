@@ -596,6 +596,12 @@ pub struct ImeComposition {
     pub selection_end: u32,
 }
 
+/// Optional synchronous network request filter invoked on CEF's IO thread before
+/// a subresource request is sent. Arguments are `(url, initiator_url, resource_type, method)`.
+/// Returning `true` cancels the request (`RV_CANCEL`).
+pub type RequestFilter =
+    std::sync::Arc<dyn Fn(&str, &str, &str, &str) -> bool + Send + Sync>;
+
 /// Configuration for a single CEF browser surface.
 pub struct CefSurfaceConfig {
     pub initial_url: String,
@@ -673,6 +679,8 @@ pub struct CefSurfaceConfig {
     pub scale_factor: f32,
     /// Target OSR frame rate in Hz (e.g. matching the monitor's refresh rate).
     pub frame_rate: u32,
+    /// Optional native subresource request filter (e.g. ad/tracker blocker).
+    pub request_filter: Option<RequestFilter>,
 }
 
 impl Default for CefSurfaceConfig {
@@ -689,6 +697,7 @@ impl Default for CefSurfaceConfig {
             download_dir: None,
             scale_factor: 1.0,
             frame_rate: 60,
+            request_filter: None,
         }
     }
 }

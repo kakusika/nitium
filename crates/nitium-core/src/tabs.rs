@@ -265,6 +265,23 @@ impl TabList {
         Some((index, &self.tabs[index]))
     }
 
+    /// Discards a loaded, inactive, unpinned web tab back into an unloaded lazy tab,
+    /// preserving its `title` and `url` while replacing its live engine `TabId` with `lazy_id`.
+    /// Returns the tab's index if it was eligible and discarded.
+    pub fn discard_to_lazy(&mut self, id: TabId, lazy_id: TabId) -> Option<usize> {
+        let index = self.index_of(id)?;
+        let tab = &mut self.tabs[index];
+        if !tab.loaded || tab.active || tab.is_pinned() || tab.url.is_empty() {
+            return None;
+        }
+        tab.id = lazy_id;
+        tab.loaded = false;
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        Some(index)
+    }
+
     /// Marks `id` as the active tab and clears `active` on all others.
     /// Returns the index of `id` if it exists.
     pub fn select(&mut self, id: TabId) -> Option<usize> {
@@ -677,5 +694,31 @@ mod tests {
             ]
         );
         assert_eq!(session.closed_urls, vec!["https://closed.test/".to_string()]);
+    }
+
+    #[test]
+    fn discard_to_lazy_only_discards_inactive_unpinned_loaded_tabs() {
+        let mut list = TabList::new();
+        list.push(1, "https://active.test/");
+        list.push(2, "https://bg.test/");
+        list.push(3, "https://pinned.test/");
+        list.update(2, |t| t.title = "Background".into());
+        list.toggle_pin(3);
+        list.select(1);
+
+        // Active tab and pinned tab must not be discarded.
+        assert_eq!(list.discard_to_lazy(1, 1001), None);
+        assert_eq!(list.discard_to_lazy(3, 1003), None);
+
+        // Inactive unpinned loaded tab is discarded with title and URL preserved.
+        let idx = list.discard_to_lazy(2, 1002).expect("discarded");
+        let tab = &list.entries()[idx];
+        assert_eq!(tab.id, 1002);
+        assert!(!tab.loaded);
+        assert_eq!(tab.url, "https://bg.test/");
+        assert_eq!(tab.title, "Background");
+
+        // Already-unloaded tab is not discarded again.
+        assert_eq!(list.discard_to_lazy(1002, 1004), None);
     }
 }

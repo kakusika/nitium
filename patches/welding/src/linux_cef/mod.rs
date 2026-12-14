@@ -192,6 +192,7 @@ impl LinuxCefProducer {
                 events.clone(),
                 auth.clone(),
                 scripts.clone(),
+                config.surface.request_filter.clone(),
             );
             downloads.set_dir(config.surface.download_dir.clone());
             let download_handler =

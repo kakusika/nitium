@@ -387,14 +387,91 @@ impl WeldLifeSpanHandler {
 
 // ── Request handler ───────────────────────────────────────────────────────
 
+fn cef_resource_type_name(rt: cef::ResourceType) -> &'static str {
+    match rt {
+        cef::ResourceType::MAIN_FRAME => "Document",
+        cef::ResourceType::SUB_FRAME => "SubFrame",
+        cef::ResourceType::STYLESHEET => "Stylesheet",
+        cef::ResourceType::SCRIPT => "Script",
+        cef::ResourceType::IMAGE => "Image",
+        cef::ResourceType::FONT_RESOURCE => "Font",
+        cef::ResourceType::MEDIA => "Media",
+        cef::ResourceType::OBJECT => "Object",
+        cef::ResourceType::XHR => "XHR",
+        cef::ResourceType::PING => "Ping",
+        _ => "Other",
+    }
+}
+
+cef::wrap_resource_request_handler! {
+    pub(super) struct WeldResourceRequestHandler {
+        filter: crate::surface::RequestFilter,
+        initiator: String,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut cef::Frame>,
+            request: Option<&mut cef::Request>,
+            _callback: Option<&mut cef::Callback>,
+        ) -> cef::ReturnValue {
+            crate::callback_boundary(|| {
+                let Some(req) = request else {
+                    return cef::ReturnValue::CONTINUE;
+                };
+                let url = cef::CefString::from(&req.url()).to_string();
+                let method = cef::CefString::from(&req.method()).to_string();
+                let rtype = cef_resource_type_name(req.resource_type());
+                if (self.filter)(&url, &self.initiator, rtype, &method) {
+                    cef::ReturnValue::CANCEL
+                } else {
+                    cef::ReturnValue::CONTINUE
+                }
+            })
+        }
+    }
+}
+
+impl WeldResourceRequestHandler {
+    pub fn build(
+        filter: crate::surface::RequestFilter,
+        initiator: String,
+    ) -> cef::ResourceRequestHandler {
+        Self::new(filter, initiator)
+    }
+}
+
 cef::wrap_request_handler! {
     pub(super) struct WeldRequestHandler {
         events: Arc<WebEventQueue>,
         auth: Arc<crate::auth::AuthChallenges>,
         scripts: Arc<crate::app::PendingScripts>,
+        request_filter: Option<crate::surface::RequestFilter>,
     }
 
     impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut cef::Frame>,
+            _request: Option<&mut cef::Request>,
+            is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&cef::CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<cef::ResourceRequestHandler> {
+            crate::callback_boundary(|| {
+                if is_navigation != 0 {
+                    return None;
+                }
+                let filter = self.request_filter.as_ref()?;
+                let initiator = request_initiator.map(|s| s.to_string()).unwrap_or_default();
+                Some(WeldResourceRequestHandler::build(filter.clone(), initiator))
+            })
+        }
+
         fn auth_credentials(
             &self,
             _browser: Option<&mut cef::Browser>,
@@ -467,8 +544,9 @@ impl WeldRequestHandler {
         events: Arc<WebEventQueue>,
         auth: Arc<crate::auth::AuthChallenges>,
         scripts: Arc<crate::app::PendingScripts>,
+        request_filter: Option<crate::surface::RequestFilter>,
     ) -> cef::RequestHandler {
-        Self::new(events, auth, scripts)
+        Self::new(events, auth, scripts, request_filter)
     }
 }
 

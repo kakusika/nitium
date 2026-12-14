@@ -181,6 +181,10 @@ pub struct BrowserApp {
     start_tabs: Vec<SessionTab>,
     start_active: usize,
     lazy_id_counter: Cell<u32>,
+    /// Last time each loaded tab was active (used to discard idle background tabs).
+    tab_last_active: RefCell<HashMap<TabId, Instant>>,
+    /// Inactivity timeout after which unpinned background tabs are discarded (`None` = disabled).
+    tab_discard_timeout: Option<Duration>,
     dark_mode: Cell<bool>,
 
     /// `None` when no profile directory could be determined; nothing is persisted then.
@@ -203,6 +207,20 @@ pub struct BrowserApp {
     color_picker: RefCell<Option<(TabId, PageColorPicker)>>,
     /// The last color change came from the hex field (so the field is not rewritten).
     color_hex_typed: Cell<bool>,
+}
+
+/// Default inactivity duration before an unpinned background tab is discarded (15 minutes).
+const DEFAULT_TAB_DISCARD_SECS: u64 = 15 * 60;
+
+fn resolve_tab_discard_timeout() -> Option<Duration> {
+    match std::env::var("NITIUM_TAB_DISCARD_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        Some(0) => None,
+        Some(secs) => Some(Duration::from_secs(secs)),
+        None => Some(Duration::from_secs(DEFAULT_TAB_DISCARD_SECS)),
+    }
 }
 
 fn slint_color(rgb: Rgb) -> slint::Color {
@@ -394,6 +412,8 @@ impl BrowserApp {
             start_tabs: startup.tabs,
             start_active: startup.active,
             lazy_id_counter: Cell::new(1_000_000),
+            tab_last_active: RefCell::new(HashMap::new()),
+            tab_discard_timeout: resolve_tab_discard_timeout(),
             dark_mode: Cell::new(dark_mode),
             profile,
             settings: RefCell::new(settings),
@@ -415,6 +435,7 @@ impl BrowserApp {
             this.autosave
                 .start(slint::TimerMode::Repeated, AUTOSAVE_INTERVAL, move || {
                     if let Some(this) = weak.upgrade() {
+                        this.discard_idle_tabs();
                         this.save_all();
                     }
                 });
@@ -1162,9 +1183,18 @@ impl BrowserApp {
             w.set_cursor("default".into());
         }
 
+        let prev_active = self.tab_list.borrow().active().map(|t| t.id);
         let Some(index) = self.tab_list.borrow_mut().select(tab) else {
             return;
         };
+        {
+            let now = Instant::now();
+            let mut last = self.tab_last_active.borrow_mut();
+            if let Some(prev) = prev_active {
+                last.insert(prev, now);
+            }
+            last.insert(tab, now);
+        }
         let internal_page = self
             .tab_list
             .borrow()
@@ -1221,7 +1251,92 @@ impl BrowserApp {
         }
     }
 
+    /// Unloads background unpinned tabs that have been inactive longer than
+    /// `tab_discard_timeout`, converting them back into lazy tabs to free Chromium
+    /// renderer memory. They reload transparently when selected again.
+    fn discard_idle_tabs(&self) {
+        let Some(timeout) = self.tab_discard_timeout else {
+            return;
+        };
+        let now = Instant::now();
+
+        // 1. Collect eligible loaded background tabs in the active workspace.
+        let active_candidates: Vec<TabId> = {
+            let last = self.tab_last_active.borrow();
+            self.tab_list
+                .borrow()
+                .entries()
+                .iter()
+                .filter(|t| t.loaded && !t.active && !t.is_pinned() && !t.url.is_empty())
+                .filter(|t| {
+                    last.get(&t.id)
+                        .is_some_and(|seen| now.duration_since(*seen) >= timeout)
+                })
+                .map(|t| t.id)
+                .collect()
+        };
+        for old_id in active_candidates {
+            let lazy_id = self.next_lazy_id();
+            let discarded_idx = self.tab_list.borrow_mut().discard_to_lazy(old_id, lazy_id);
+            if let Some(idx) = discarded_idx {
+                self.discard_tab_controls(old_id);
+                self.with_engine(|engine| engine.close_tab(old_id));
+                if let Some(mut row) = self.tabs.row_data(idx) {
+                    row.id = lazy_id as i32;
+                    row.loading = false;
+                    self.tabs.set_row_data(idx, row);
+                }
+            }
+        }
+
+        // 2. Also discard eligible loaded tabs living in inactive workspaces.
+        let inactive_candidates: Vec<(String, TabId)> = {
+            let last = self.tab_last_active.borrow();
+            let inactive = self.inactive_tabs.borrow();
+            inactive
+                .iter()
+                .flat_map(|(ws_id, list)| {
+                    list.entries()
+                        .iter()
+                        .filter(|t| t.loaded && !t.is_pinned() && !t.url.is_empty())
+                        .filter(|t| {
+                            last.get(&t.id)
+                                .is_some_and(|seen| now.duration_since(*seen) >= timeout)
+                        })
+                        .map(move |t| (ws_id.clone(), t.id))
+                })
+                .collect()
+        };
+        for (ws_id, old_id) in inactive_candidates {
+            let lazy_id = self.next_lazy_id();
+            let discarded = self
+                .inactive_tabs
+                .borrow_mut()
+                .get_mut(&ws_id)
+                .and_then(|list| {
+                    // Inactive workspace tabs may still have `active = true` as their remembered
+                    // selection; clear `active` temporarily so `discard_to_lazy` can unload them,
+                    // then restore the active marker on the lazy tab.
+                    let was_active = list.get(old_id).is_some_and(|t| t.active);
+                    if was_active {
+                        list.update(old_id, |t| t.active = false);
+                    }
+                    let idx = list.discard_to_lazy(old_id, lazy_id);
+                    if was_active && idx.is_some() {
+                        list.update(lazy_id, |t| t.active = true);
+                    }
+                    idx
+                })
+                .is_some();
+            if discarded {
+                self.discard_tab_controls(old_id);
+                self.with_engine(|engine| engine.close_tab(old_id));
+            }
+        }
+    }
+
     fn discard_tab_controls(&self, tab: TabId) {
+        self.tab_last_active.borrow_mut().remove(&tab);
         // Questions from a closed/detached page can no longer be answered; dropping them dismisses them.
         self.dialogs
             .borrow_mut()

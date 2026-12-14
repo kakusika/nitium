@@ -39,11 +39,16 @@ pub(crate) struct PopupOverlay<'a> {
     pub rect: PopupRect,
 }
 
+const RING_LEN: usize = 3;
+
 pub(crate) struct RgbaBlitter {
     base_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    ring_size: wgpu::Extent3d,
+    ring: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    ring_cursor: usize,
 }
 
 impl RgbaBlitter {
@@ -127,6 +132,9 @@ impl RgbaBlitter {
             overlay_pipeline,
             bind_group_layout,
             sampler,
+            ring_size: wgpu::Extent3d::default(),
+            ring: Vec::with_capacity(RING_LEN),
+            ring_cursor: 0,
         }
     }
 
@@ -147,27 +155,49 @@ impl RgbaBlitter {
         })
     }
 
-    /// Blits `src_view` into a fresh `Rgba8UnormSrgb` texture for Slint, optionally
+    fn acquire_target(
+        &mut self,
+        device: &wgpu::Device,
+        size: wgpu::Extent3d,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        if self.ring_size != size {
+            self.ring.clear();
+            self.ring_size = size;
+            self.ring_cursor = 0;
+        }
+        if self.ring.len() < RING_LEN {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("nitium_cef_rgba8_frame"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.ring.push((tex.clone(), view.clone()));
+            return (tex, view);
+        }
+        let idx = self.ring_cursor % self.ring.len();
+        self.ring_cursor = (idx + 1) % self.ring.len();
+        let (tex, view) = &self.ring[idx];
+        (tex.clone(), view.clone())
+    }
+
+    /// Blits `src_view` into a pooled `Rgba8UnormSrgb` texture for Slint, optionally
     /// compositing a CEF popup widget overlay on top.
     pub fn composite_to_rgba8(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         src_view: &wgpu::TextureView,
         size: wgpu::Extent3d,
         popup: Option<PopupOverlay<'_>>,
     ) -> wgpu::Texture {
-        let dst = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("nitium_cef_rgba8_frame"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let dst_view = dst.create_view(&wgpu::TextureViewDescriptor::default());
+        let (dst, dst_view) = self.acquire_target(device, size);
 
         let base_bg = self.make_bind_group(device, src_view);
         let overlay_bg = popup.as_ref().map(|p| self.make_bind_group(device, p.view));

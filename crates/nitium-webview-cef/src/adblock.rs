@@ -108,10 +108,6 @@ impl AdBlocker {
         }
     }
 
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
     #[cfg(test)]
     pub fn blocked_count(&self) -> u64 {
         self.blocked_count
