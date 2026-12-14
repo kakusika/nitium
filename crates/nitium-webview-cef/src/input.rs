@@ -107,7 +107,7 @@ pub(crate) fn key_to_cef(
 ) -> Vec<CefKeyEvent> {
     let modifiers = buttons.modifiers(Some(&event.modifiers));
     let text = event.text.as_str();
-    let (vk, ch) = map_slint_key(text);
+    let (vk, ch) = map_slint_key(text, &modifiers);
 
     if !is_pressed {
         return vec![CefKeyEvent {
@@ -145,7 +145,7 @@ pub(crate) fn key_to_cef(
     out
 }
 
-fn map_slint_key(text: &str) -> (i32, Option<char>) {
+fn map_slint_key(text: &str, modifiers: &EventModifiers) -> (i32, Option<char>) {
     macro_rules! check {
         ($k:expr, $vk:expr, $ch:expr) => {
             if text == SharedString::from($k).as_str() {
@@ -194,9 +194,44 @@ fn map_slint_key(text: &str) -> (i32, Option<char>) {
 
     let mut chars = text.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
+        // On Linux (winit + Slint), Ctrl+A..Z can arrive as ASCII control characters
+        // 0x01..=0x1A. Restore both the Windows VK code and printable letter so
+        // Chromium dispatches accurate `event.key` / `event.keyCode` for web shortcuts.
+        if ('\x01'..='\x1a').contains(&c) {
+            let offset = c as u8 - 1;
+            let vk = (b'A' + offset) as i32;
+            let restored = if modifiers.shift {
+                (b'A' + offset) as char
+            } else {
+                (b'a' + offset) as char
+            };
+            return (vk, Some(restored));
+        }
+
         let vk = match c {
             'a'..='z' => (c as u8 - b'a' + b'A') as i32,
             'A'..='Z' | '0'..='9' | ' ' => c as i32,
+            '!' => 0x31,
+            '@' => 0x32,
+            '#' => 0x33,
+            '$' => 0x34,
+            '%' => 0x35,
+            '^' => 0x36,
+            '&' => 0x37,
+            '*' => 0x38,
+            '(' => 0x39,
+            ')' => 0x30,
+            ';' | ':' => 0xBA,
+            '=' | '+' => 0xBB,
+            ',' | '<' => 0xBC,
+            '-' | '_' => 0xBD,
+            '.' | '>' => 0xBE,
+            '/' | '?' => 0xBF,
+            '`' | '~' => 0xC0,
+            '[' | '{' => 0xDB,
+            '\\' | '|' => 0xDC,
+            ']' | '}' => 0xDD,
+            '\'' | '"' => 0xDE,
             _ => 0,
         };
         return (vk, Some(c));
@@ -227,5 +262,50 @@ pub(crate) fn cursor_to_css(shape: &CursorShape) -> &'static str {
         CursorShape::ZoomOut => "zoom-out",
         CursorShape::Custom(name) if name == "none" => "none",
         _ => "default",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctrl_event(text: &str, shift: bool) -> SlintKeyEvent {
+        let mut ev = SlintKeyEvent::default();
+        ev.text = text.into();
+        ev.modifiers.control = true;
+        ev.modifiers.shift = shift;
+        ev
+    }
+
+    #[test]
+    fn restores_ascii_control_chars_for_web_shortcuts() {
+        let buttons = MouseButtonState::default();
+        // Ctrl+K arriving as ASCII 0x0B (VT)
+        let events = key_to_cef(&ctrl_event("\x0b", false), true, &buttons);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].windows_key_code, b'K' as i32);
+        assert_eq!(events[0].character, Some('k'));
+        assert!(events[0].modifiers.ctrl);
+
+        // Ctrl+Shift+K arriving as ASCII 0x0B with Shift
+        let events = key_to_cef(&ctrl_event("\x0b", true), true, &buttons);
+        assert_eq!(events[0].windows_key_code, b'K' as i32);
+        assert_eq!(events[0].character, Some('K'));
+        assert!(events[0].modifiers.shift);
+    }
+
+    #[test]
+    fn maps_punctuation_vk_codes_for_web_shortcuts() {
+        let buttons = MouseButtonState::default();
+        let slash = key_to_cef(&ctrl_event("/", false), true, &buttons);
+        assert_eq!(slash[0].windows_key_code, 0xBF);
+        assert_eq!(slash[0].character, Some('/'));
+
+        let mut qmark_ev = SlintKeyEvent::default();
+        qmark_ev.text = "?".into();
+        qmark_ev.modifiers.shift = true;
+        let qmark = key_to_cef(&qmark_ev, true, &buttons);
+        assert_eq!(qmark[0].windows_key_code, 0xBF);
+        assert_eq!(qmark[0].character, Some('?'));
     }
 }

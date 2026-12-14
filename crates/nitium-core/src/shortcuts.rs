@@ -143,7 +143,12 @@ pub fn resolve(text: &str, mods: Modifiers) -> Option<Shortcut> {
     let (Some(ch), None) = (chars.next(), chars.next()) else {
         return None;
     };
-    match (ch.to_ascii_lowercase(), mods.shift) {
+    let ch = if ('\x01'..='\x1a').contains(&ch) {
+        (b'a' + (ch as u8 - 1)) as char
+    } else {
+        ch.to_ascii_lowercase()
+    };
+    match (ch, mods.shift) {
         ('t', false) => Some(Shortcut::NewTab),
         ('t', true) => Some(Shortcut::ReopenClosedTab),
         ('w', false) => Some(Shortcut::CloseTab),

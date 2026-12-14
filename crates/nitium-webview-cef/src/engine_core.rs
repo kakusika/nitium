@@ -328,6 +328,9 @@ impl CefEngineCore {
                 if should_activate {
                     self.hide_active_tab();
                     self.active = Some(tab);
+                    if let Some(active) = self.tabs.get_mut(&tab) {
+                        let _ = active.producer.move_focus(welding::FocusDirection::Forward);
+                    }
                 }
             }
             HostCommand::CloseTab { tab } => {
@@ -350,6 +353,7 @@ impl CefEngineCore {
                 if let Some(next) = self.tabs.get_mut(&tab) {
                     Self::apply_viewport_to_tab(next, size, scale);
                     let _ = next.producer.set_visible(true);
+                    let _ = next.producer.move_focus(welding::FocusDirection::Forward);
                     let _ = next.producer.request_repaint();
                     next.last_ime_rect = None;
                     next.ime_probe_delay = 2;
@@ -401,8 +405,12 @@ impl CefEngineCore {
                 }
             }
             HostCommand::Mouse(ev) => {
+                let is_press = matches!(ev.action, crate::ipc::IpcMouseAction::Pressed);
                 let is_release = matches!(ev.action, crate::ipc::IpcMouseAction::Released);
                 if let Some(tab) = self.active_tab_mut() {
+                    if is_press {
+                        let _ = tab.producer.move_focus(welding::FocusDirection::Forward);
+                    }
                     let _ = tab.producer.send_mouse_input(ev.into());
                     if is_release {
                         tab.ime_probe_delay = 4;
