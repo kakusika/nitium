@@ -412,6 +412,7 @@ impl BrowserApp {
         browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
         browser.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
         browser.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        this.preload_inactive_workspaces();
         this.sync_workspaces();
         this.sync_settings_ui();
         {
@@ -1474,6 +1475,25 @@ impl BrowserApp {
             list.select(active_id);
         }
         list
+    }
+
+    /// Loads lazy tab metadata (without creating live WebViews) for every inactive workspace
+    /// so workspace tab counts are accurate immediately at startup.
+    fn preload_inactive_workspaces(&self) {
+        let inactive_ids: Vec<String> = {
+            let workspaces = self.workspaces.borrow();
+            let active_id = workspaces.active_id();
+            workspaces
+                .list()
+                .iter()
+                .filter(|ws| ws.id != active_id)
+                .map(|ws| ws.id.clone())
+                .collect()
+        };
+        for id in inactive_ids {
+            let list = self.take_or_load_workspace_tabs(&id);
+            self.inactive_tabs.borrow_mut().insert(id, list);
+        }
     }
 
     fn take_or_load_workspace_tabs(&self, id: &str) -> TabList {
