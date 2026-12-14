@@ -767,16 +767,81 @@ impl BrowserApp {
     }
 
     pub(super) fn create_folder(&self, name: &str) {
+        self.create_subfolder("", name);
+    }
+
+    pub(super) fn create_subfolder(&self, parent_path: &str, name: &str) {
+        let parent = {
+            let t = parent_path.trim();
+            if t.is_empty() { None } else { Some(t) }
+        };
         let active_id = {
             let mut workspaces = self.workspaces.borrow_mut();
             let active_id = workspaces.active_id().to_string();
-            if let Some(ws) = workspaces.get_mut(&active_id) {
-                ws.create_folder(name);
+            let created = workspaces
+                .get_mut(&active_id)
+                .and_then(|ws| ws.create_folder_in(parent, name));
+            if created.is_none() {
+                return;
             }
             active_id
         };
+        // Expand parent folder so the new subfolder is immediately visible.
+        if let Some(p) = parent {
+            self.collapsed_folders
+                .borrow_mut()
+                .remove(&format!("{active_id}:{p}"));
+        }
         self.save_workspace_file(&active_id);
         self.rebuild_sidebar_pinned_rows();
+    }
+
+    pub(super) fn move_folder(&self, src_path: &str, dest_parent_path: &str) {
+        let dest = {
+            let t = dest_parent_path.trim();
+            if t.is_empty() { None } else { Some(t) }
+        };
+        let (active_id, new_path) = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            let active_id = workspaces.active_id().to_string();
+            let Some(new_path) = workspaces
+                .get_mut(&active_id)
+                .and_then(|ws| ws.move_folder(src_path, dest))
+            else {
+                return;
+            };
+            (active_id, new_path)
+        };
+
+        // Expand destination parent and migrate any collapsed-state keys under `src_path`.
+        {
+            let mut collapsed = self.collapsed_folders.borrow_mut();
+            if let Some(p) = dest {
+                collapsed.remove(&format!("{active_id}:{p}"));
+            }
+            let old_prefix = format!("{active_id}:{src_path}");
+            let old_child_prefix = format!("{old_prefix}/");
+            let new_prefix = format!("{active_id}:{new_path}");
+            let migrated: Vec<(String, String)> = collapsed
+                .iter()
+                .filter_map(|k| {
+                    if k == &old_prefix {
+                        Some((k.clone(), new_prefix.clone()))
+                    } else if let Some(rest) = k.strip_prefix(&old_child_prefix) {
+                        Some((k.clone(), format!("{new_prefix}/{rest}")))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (old_k, new_k) in migrated {
+                collapsed.remove(&old_k);
+                collapsed.insert(new_k);
+            }
+        }
+
+        self.save_workspace_file(&active_id);
+        self.rebuild_tabs_model();
     }
 
     pub(super) fn rename_folder(&self, folder_path: &str, new_name: &str) {

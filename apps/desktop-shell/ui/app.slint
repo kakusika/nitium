@@ -58,6 +58,10 @@ export component AppWindow inherits Window {
     property <bool> dragging-tab: false;
     property <int> drag-tab-id: -1;
     property <string> drag-tab-label: "";
+    property <bool> dragging-folder: false;
+    property <string> drag-folder-path: "";
+    property <string> drag-folder-label: "";
+    property <string> new-folder-parent: "";
     property <length> drag-pointer-x: 0px;
     property <length> drag-pointer-y: 0px;
     property <int> drag-hover-tab-id: -1;
@@ -77,6 +81,22 @@ export component AppWindow inherits Window {
         root.dragging-tab = false;
         root.drag-tab-id = -1;
         root.drag-tab-label = "";
+        root.drag-hover-tab-id = -1;
+        root.drag-hover-folder = "";
+        root.drag-hover-root-pinned = false;
+    }
+
+    function finish-folder-drag() {
+        if root.dragging-folder && root.drag-folder-path != "" {
+            if root.drag-hover-folder != "" && root.drag-hover-folder != root.drag-folder-path {
+                BrowserLogic.move-folder(root.drag-folder-path, root.drag-hover-folder);
+            } else if root.drag-hover-root-pinned {
+                BrowserLogic.move-folder(root.drag-folder-path, "");
+            }
+        }
+        root.dragging-folder = false;
+        root.drag-folder-path = "";
+        root.drag-folder-label = "";
         root.drag-hover-tab-id = -1;
         root.drag-hover-folder = "";
         root.drag-hover-root-pinned = false;
@@ -271,7 +291,7 @@ export component AppWindow inherits Window {
                             height: 24px;
                             ground: Ground.surface;
                             border-radius: Tokens.corner-radius;
-                            property <bool> is-drop: root.dragging-tab
+                            property <bool> is-drop: (root.dragging-tab || root.dragging-folder)
                                 && root.drag-pointer-x >= self.absolute-position.x
                                 && root.drag-pointer-x <= self.absolute-position.x + self.width
                                 && root.drag-pointer-y >= self.absolute-position.y
@@ -311,6 +331,7 @@ export component AppWindow inherits Window {
                                         icon: TablerIcons.folder-plus;
                                         accessible-label: "New folder";
                                         clicked => {
+                                            root.new-folder-parent = "";
                                             root.creating-folder = !root.creating-folder;
                                             root.new-folder-name = "";
                                         }
@@ -329,11 +350,14 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: 26px;
                                 text <=> root.new-folder-name;
-                                placeholder-text: "Folder name";
+                                placeholder-text: root.new-folder-parent == ""
+                                    ? "Folder name"
+                                    : "Subfolder in " + root.new-folder-parent;
                                 init => { self.focus(); }
                                 accepted => {
-                                    BrowserLogic.create-folder(root.new-folder-name);
+                                    BrowserLogic.create-subfolder(root.new-folder-parent, root.new-folder-name);
                                     root.creating-folder = false;
+                                    root.new-folder-parent = "";
                                     root.new-folder-name = "";
                                 }
                             }
@@ -347,8 +371,9 @@ export component AppWindow inherits Window {
                                     icon: TablerIcons.check;
                                     accessible-label: "Create folder";
                                     clicked => {
-                                        BrowserLogic.create-folder(root.new-folder-name);
+                                        BrowserLogic.create-subfolder(root.new-folder-parent, root.new-folder-name);
                                         root.creating-folder = false;
+                                        root.new-folder-parent = "";
                                         root.new-folder-name = "";
                                     }
                                 }
@@ -363,7 +388,7 @@ export component AppWindow inherits Window {
                                 folder-name: row.folder-name;
                                 depth: row.depth;
                                 collapsed: row.collapsed;
-                                property <bool> is-drop: root.dragging-tab
+                                property <bool> is-drop: (root.dragging-tab || (root.dragging-folder && root.drag-folder-path != row.folder-path))
                                     && root.drag-pointer-x >= self.absolute-position.x
                                     && root.drag-pointer-x <= self.absolute-position.x + self.width
                                     && root.drag-pointer-y >= self.absolute-position.y
@@ -378,6 +403,23 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 drop-highlighted: self.is-drop;
+                                add-subfolder(parent-path) => {
+                                    root.new-folder-parent = parent-path;
+                                    root.creating-folder = true;
+                                    root.new-folder-name = "";
+                                }
+                                drag-move(px, py) => {
+                                    root.dragging-folder = true;
+                                    root.drag-folder-path = row.folder-path;
+                                    root.drag-folder-label = row.folder-name;
+                                    root.drag-pointer-x = px;
+                                    root.drag-pointer-y = py;
+                                }
+                                drag-end(px, py) => {
+                                    root.drag-pointer-x = px;
+                                    root.drag-pointer-y = py;
+                                    root.finish-folder-drag();
+                                }
                             }
 
                             if !row.is-folder: pinned-tab-row := SidebarTab {
@@ -937,10 +979,10 @@ export component AppWindow inherits Window {
         close => { PasswordsLogic.popover-open = false; }
     }
 
-    if root.dragging-tab: TabDragGhost {
+    if root.dragging-tab || root.dragging-folder: TabDragGhost {
         x: max(4px, min(root.drag-pointer-x + 12px, root.width - self.width - 4px));
         y: max(4px, min(root.drag-pointer-y + 12px, root.height - self.height - 4px));
-        label: root.drag-tab-label;
+        label: root.dragging-folder ? root.drag-folder-label : root.drag-tab-label;
     }
 
     if PageControlsLogic.menu-visible: MenuLayer {

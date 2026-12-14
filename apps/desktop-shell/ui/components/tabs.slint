@@ -302,8 +302,17 @@ export component SidebarFolderRow inherits Wash {
     in property <bool> collapsed: false;
     in property <bool> drop-highlighted: false;
 
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+    callback add-subfolder(string);
+
     property <bool> editing: false;
     property <string> draft-name: "";
+    property <bool> pressed-for-drag: false;
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <int> clamped-depth: min(root.depth, 6);
 
     height: 30px;
     ground: Ground.surface;
@@ -315,12 +324,56 @@ export component SidebarFolderRow inherits Wash {
 
     folder-touch := TouchArea {
         enabled: !root.editing;
-        mouse-cursor: pointer;
-        clicked => { BrowserLogic.toggle-folder(root.folder-path); }
+        mouse-cursor: root.dragging ? grabbing : pointer;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.pressed-for-drag = true;
+                root.dragging = false;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+            } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                } else {
+                    BrowserLogic.toggle-folder(root.folder-path);
+                }
+            } else if ev.kind == PointerEventKind.cancel {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
+        moved => {
+            if root.pressed-for-drag {
+                let dx = self.mouse-x - root.press-x;
+                let dy = self.mouse-y - root.press-y;
+                if !root.dragging && (dx * dx + dy * dy) > (36px * 1px) {
+                    root.dragging = true;
+                }
+                if root.dragging {
+                    root.drag-move(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
     }
 
     if root.editing: HorizontalLayout {
-        padding-left: Tokens.spacing-small + root.depth * 14px;
+        padding-left: Tokens.spacing-small + root.clamped-depth * 14px;
         padding-right: Tokens.spacing-small;
         spacing: 2px;
 
@@ -371,7 +424,7 @@ export component SidebarFolderRow inherits Wash {
     }
 
     if !root.editing: HorizontalLayout {
-        padding-left: Tokens.spacing-small + root.depth * 14px;
+        padding-left: Tokens.spacing-small + root.clamped-depth * 14px;
         padding-right: Tokens.spacing-small;
         spacing: Tokens.spacing-small;
 
@@ -404,6 +457,18 @@ export component SidebarFolderRow inherits Wash {
             font-weight: 500;
             vertical-alignment: center;
             overflow: elide;
+        }
+
+        if folder-touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.folder-plus;
+                accessible-label: "New subfolder";
+                clicked => { root.add-subfolder(root.folder-path); }
+            }
         }
 
         if folder-touch.has-hover: VerticalLayout {

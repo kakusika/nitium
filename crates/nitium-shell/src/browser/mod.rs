@@ -480,6 +480,10 @@ impl BrowserApp {
             }),
             on_toggle_folder(|path| this.toggle_folder(path.as_str())),
             on_create_folder(|name| this.create_folder(name.as_str())),
+            on_create_subfolder(|parent, name| {
+                this.create_subfolder(parent.as_str(), name.as_str())
+            }),
+            on_move_folder(|src, dest| this.move_folder(src.as_str(), dest.as_str())),
             on_rename_folder(|path, name| this.rename_folder(path.as_str(), name.as_str())),
             on_delete_folder(|path| this.delete_folder(path.as_str())),
 

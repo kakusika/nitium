@@ -130,18 +130,106 @@ impl Workspace {
     /// Creates a new top-level folder (Tomet section), ensuring a unique sibling name,
     /// and returns its path.
     pub fn create_folder(&mut self, name: &str) -> String {
+        self.create_folder_in(None, name)
+            .expect("root folder creation always succeeds")
+    }
+
+    /// Creates a new folder under `parent_path` (`None` = workspace root), supporting
+    /// arbitrary nesting depth (`=`, `==`, `===`, ...). Returns the new folder's full path.
+    pub fn create_folder_in(&mut self, parent_path: Option<&str>, name: &str) -> Option<String> {
         let base = {
             let t = name.trim();
             if t.is_empty() { "Folder" } else { t }
         };
-        let unique = unique_folder_name(&self.items, base);
-        self.items.push(WorkspaceNode::Folder {
+        let parent_clean = parent_path.map(str::trim).filter(|s| !s.is_empty());
+        let target_vec = match parent_clean {
+            None => &mut self.items,
+            Some(path) => {
+                let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+                find_folder_children_mut(&mut self.items, &segments)?
+            }
+        };
+        let unique = unique_folder_name(target_vec, base);
+        target_vec.push(WorkspaceNode::Folder {
             name: unique.clone(),
             icon: None,
             color: None,
             children: Vec::new(),
         });
-        unique
+        Some(match parent_clean {
+            None => unique,
+            Some(p) => format!("{p}/{unique}"),
+        })
+    }
+
+    /// Moves the folder at `src_path` (including all nested subfolders and bookmarks) into
+    /// `dest_parent_path` (`None` = workspace root). Prevents cycles (dropping into self or
+    /// any descendant) and deduplicates sibling folder names if needed. Returns the new path.
+    pub fn move_folder(
+        &mut self,
+        src_path: &str,
+        dest_parent_path: Option<&str>,
+    ) -> Option<String> {
+        let src_segments: Vec<String> = src_path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if src_segments.is_empty() {
+            return None;
+        }
+        let src_norm = src_segments.join("/");
+        let dest_clean = dest_parent_path
+            .map(|p| {
+                p.split('/')
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .filter(|s| !s.is_empty());
+
+        // Reject no-op moves into the same parent or cycles into self / descendants.
+        let current_parent = if src_segments.len() > 1 {
+            Some(src_segments[..src_segments.len() - 1].join("/"))
+        } else {
+            None
+        };
+        if current_parent == dest_clean {
+            return None;
+        }
+        if let Some(ref dest) = dest_clean {
+            if dest == &src_norm || dest.starts_with(&format!("{src_norm}/")) {
+                return None;
+            }
+            // Verify destination exists before removing source.
+            let dest_segs: Vec<&str> = dest.split('/').collect();
+            find_folder_children_mut(&mut self.items, &dest_segs)?;
+        }
+
+        let src_refs: Vec<&str> = src_segments.iter().map(String::as_str).collect();
+        let mut moved = take_folder_node(&mut self.items, &src_refs)?;
+
+        let dest_vec = match dest_clean.as_deref() {
+            None => &mut self.items,
+            Some(dest) => {
+                let dest_segs: Vec<&str> = dest.split('/').collect();
+                find_folder_children_mut(&mut self.items, &dest_segs)?
+            }
+        };
+
+        let new_name = if let WorkspaceNode::Folder { ref mut name, .. } = moved {
+            let unique = unique_folder_name(dest_vec, name);
+            *name = unique.clone();
+            unique
+        } else {
+            return None;
+        };
+        dest_vec.push(moved);
+
+        Some(match dest_clean {
+            None => new_name,
+            Some(dest) => format!("{dest}/{new_name}"),
+        })
     }
 
     /// Renames the folder at `path` to `new_name`.
@@ -417,6 +505,7 @@ fn rename_folder_by_segments(
     false
 }
 
+
 fn collect_all_bookmarks(nodes: Vec<WorkspaceNode>, out: &mut Vec<WorkspaceNode>) {
     for node in nodes {
         match node {
@@ -450,6 +539,7 @@ fn delete_folder_by_segments(
     }
     false
 }
+
 
 fn take_pinned_node(nodes: &mut Vec<WorkspaceNode>, target: &str) -> Option<WorkspaceNode> {
     for idx in 0..nodes.len() {
@@ -494,6 +584,7 @@ fn insert_into_folder(
     false
 }
 
+
 fn insert_before_bookmark(
     nodes: &mut Vec<WorkspaceNode>,
     target_url: &str,
@@ -515,4 +606,85 @@ fn insert_before_bookmark(
     }
     false
 }
+
+fn find_folder_children_mut<'a>(
+    nodes: &'a mut Vec<WorkspaceNode>,
+    segments: &[&str],
+) -> Option<&'a mut Vec<WorkspaceNode>> {
+    let (&first, rest) = segments.split_first()?;
+    for node in nodes {
+        if let WorkspaceNode::Folder { name, children, .. } = node
+            && name == first
+        {
+            if rest.is_empty() {
+                return Some(children);
+            }
+            return find_folder_children_mut(children, rest);
+        }
+    }
+    None
+}
+
+fn take_folder_node(nodes: &mut Vec<WorkspaceNode>, segments: &[&str]) -> Option<WorkspaceNode> {
+    let (&first, rest) = segments.split_first()?;
+    for idx in 0..nodes.len() {
+        let matches = matches!(&nodes[idx], WorkspaceNode::Folder { name, .. } if name == first);
+        if matches {
+            if rest.is_empty() {
+                return Some(nodes.remove(idx));
+            }
+            if let WorkspaceNode::Folder { children, .. } = &mut nodes[idx] {
+                return take_folder_node(children, rest);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspaces::codec::{encode_workspace_tmt, parse_workspace_tmt};
+
+    #[test]
+    fn multi_level_folders_nest_move_guard_cycles_and_round_trip() {
+        let mut ws = Workspace {
+            id: "test".into(),
+            name: "Research".into(),
+            icon: None,
+            color: None,
+            items: Vec::new(),
+        };
+
+        let p1 = ws.create_folder("Papers");
+        let p2 = ws.create_folder_in(Some(&p1), "2026").unwrap();
+        let p3 = ws.create_folder_in(Some(&p2), "Drafts").unwrap();
+        assert_eq!(p3, "Papers/2026/Drafts");
+
+        assert!(ws.add_pinned("https://arxiv.org/abs/1234.5678"));
+        assert!(ws.move_pinned_to_folder("https://arxiv.org/abs/1234.5678", Some(&p3)));
+
+        // Cycle prevention: cannot move a folder into itself or a descendant.
+        assert!(ws.move_folder("Papers", Some("Papers")).is_none());
+        assert!(ws.move_folder("Papers", Some("Papers/2026")).is_none());
+        assert!(ws.move_folder("Papers", Some("Papers/2026/Drafts")).is_none());
+
+        // Move deep folder to root, then nest into another folder.
+        let moved_root = ws.move_folder("Papers/2026/Drafts", None).unwrap();
+        assert_eq!(moved_root, "Drafts");
+        let renested = ws.move_folder("Drafts", Some("Papers/2026")).unwrap();
+        assert_eq!(renested, "Papers/2026/Drafts");
+
+        // Verify Tomet encoding produces =[], ==[], ===[] sections and round-trips cleanly.
+        let tmt = encode_workspace_tmt(&ws);
+        assert!(tmt.contains("=[Papers]"), "missing level-1 section:\n{tmt}");
+        assert!(tmt.contains("==[2026]"), "missing level-2 section:\n{tmt}");
+        assert!(tmt.contains("===[Drafts]"), "missing level-3 section:\n{tmt}");
+
+        let reparsed = parse_workspace_tmt("test", &tmt).unwrap();
+        assert_eq!(reparsed.folder_paths(), vec!["Papers", "Papers/2026", "Papers/2026/Drafts"]);
+        assert_eq!(reparsed.pinned_urls(), vec!["https://arxiv.org/abs/1234.5678"]);
+    }
+}
+
 
