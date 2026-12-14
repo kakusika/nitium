@@ -1,6 +1,7 @@
 //! CEF (Chromium Embedded Framework) browser engine backend for Nitium,
 //! powered by `welding` accelerated off-screen rendering into `wgpu` 30 textures.
 
+mod adblock;
 mod blit;
 mod browser;
 mod controls;

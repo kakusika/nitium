@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use nitium_core::controls::{ControlId, DeviceRect};
@@ -17,6 +17,7 @@ use welding::{
     PlatformCefProducer, PopupSurface, WebRequestId,
 };
 
+use crate::adblock::AdBlocker;
 use crate::blit::{PopupOverlay, RgbaBlitter};
 use crate::controls::{
     ContextMenuInfo, build_auth_dialog, build_context_menu, build_permission_dialog,
@@ -24,8 +25,15 @@ use crate::controls::{
 use crate::input::{MouseButtonState, cursor_to_css, key_to_cef, pointer_to_cef, scroll_to_cef};
 use crate::{resolve_cef_path, resolve_sandbox_mode};
 
-/// Pump interval for CEF's external message loop (~120 Hz for smooth video playback).
-const PUMP_INTERVAL: Duration = Duration::from_millis(8);
+/// Pump interval for CEF's external message loop (matches CEF's 60 Hz OSR frame rate).
+const PUMP_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Quiet window after the last resize event before returning to full 60 Hz pumping.
+const RESIZE_SETTLE: Duration = Duration::from_millis(80);
+
+/// While actively dragging the window border, pump CEF at ~20 Hz so the page visibly
+/// reflows during the drag without starving Slint's main-thread Wayland redraws.
+const RESIZE_PUMP_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Probes whether the focused DOM element (traversing open Shadow DOM roots) is an editable
 /// text field, returning `[x, y, width, height]` in CSS pixels or `null`.
@@ -45,6 +53,9 @@ const IME_FOCUS_PROBE_JS: &str = r#"(() => {
 
 pub(crate) struct CefTab {
     pub(crate) producer: PlatformCefProducer,
+    current_url: String,
+    applied_size: PhysicalSize<u32>,
+    applied_scale: f32,
     can_go_back: bool,
     can_go_forward: bool,
     received_first_frame: bool,
@@ -60,6 +71,7 @@ pub(crate) struct CefState {
     runtime: CefRuntime,
     host_ctx: HostWgpuContext,
     blitter: RgbaBlitter,
+    adblocker: AdBlocker,
     tabs: HashMap<TabId, CefTab>,
     closing_tabs: Vec<PlatformCefProducer>,
     active: Option<TabId>,
@@ -68,6 +80,8 @@ pub(crate) struct CefState {
     next_cdp_id: u64,
     viewport_size: PhysicalSize<u32>,
     scale_factor: f32,
+    last_resize_event: Option<Instant>,
+    last_cef_pump: Instant,
     dark_mode: bool,
     download_dir: Option<PathBuf>,
     buttons: MouseButtonState,
@@ -103,14 +117,30 @@ impl CefState {
         }
     }
 
+    fn enable_fetch_adblock_on_tab(&mut self, tab_id: TabId) {
+        if !self.adblocker.is_enabled() {
+            return;
+        }
+        let cdp_id = self.next_cdp_id;
+        self.next_cdp_id += 1;
+        let msg = format!(
+            r#"{{"id":{cdp_id},"method":"Fetch.enable","params":{{"patterns":[{{"urlPattern":"*"}}]}}}}"#
+        );
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            let _ = tab.producer.send_devtools_message(&msg);
+        }
+    }
+
     fn create_tab_internal(&mut self, url: &str, visible: bool) -> Result<TabId, String> {
         let tab_id = self.next_tab_id;
         self.next_tab_id += 1;
 
+        let initial_size = self.viewport_size;
+        let initial_scale = self.scale_factor;
         let surface = CefSurfaceConfig {
             initial_url: url.to_string(),
-            initial_size: self.viewport_size,
-            scale_factor: self.scale_factor,
+            initial_size,
+            scale_factor: initial_scale,
             prefer_accelerated: matches!(
                 resolve_frame_transfer(),
                 FrameTransfer::PreferGpu | FrameTransfer::GpuOnly
@@ -129,6 +159,9 @@ impl CefState {
             tab_id,
             CefTab {
                 producer,
+                current_url: url.to_string(),
+                applied_size: initial_size,
+                applied_scale: initial_scale,
                 can_go_back: false,
                 can_go_forward: false,
                 received_first_frame: false,
@@ -140,6 +173,7 @@ impl CefState {
             },
         );
         self.apply_theme_to_tab(tab_id);
+        self.enable_fetch_adblock_on_tab(tab_id);
         Ok(tab_id)
     }
 
@@ -166,6 +200,40 @@ impl CefState {
         self_weak: &Weak<RefCell<CefState>>,
         on_event_weak: &Weak<dyn Fn(BrowserEvent)>,
     ) -> PumpOutput {
+        // While the user is actively dragging the window border, throttle CEF pumping to
+        // ~20 Hz so the page visibly updates during the drag while leaving most of the
+        // main thread free for Slint/Wayland redraws.
+        if let Some(at) = self.last_resize_event {
+            if at.elapsed() < RESIZE_SETTLE {
+                if self.last_cef_pump.elapsed() < RESIZE_PUMP_INTERVAL {
+                    return PumpOutput {
+                        events: Vec::new(),
+                        scripts: Vec::new(),
+                    };
+                }
+            } else {
+                self.last_resize_event = None;
+            }
+        }
+        self.last_cef_pump = Instant::now();
+
+        // Apply settled viewport size / scale changes to the active tab.
+        if let Some(active_id) = self.active
+            && let Some(tab) = self.tabs.get_mut(&active_id)
+        {
+            let scale_changed = (tab.applied_scale - self.scale_factor).abs() > f32::EPSILON;
+            let size_changed = tab.applied_size != self.viewport_size;
+            if scale_changed {
+                tab.applied_scale = self.scale_factor;
+                tab.applied_size = self.viewport_size;
+                let _ = tab.producer.set_scale_factor(self.scale_factor);
+                let _ = tab.producer.resize(self.viewport_size);
+            } else if size_changed {
+                tab.applied_size = self.viewport_size;
+                let _ = tab.producer.resize(self.viewport_size);
+            }
+        }
+
         self.runtime.do_message_loop_work();
 
         // Drain closing tabs once CEF confirms shutdown.
@@ -175,6 +243,7 @@ impl CefState {
         let mut scripts = Vec::new();
         let mut new_window_urls = Vec::new();
         let mut context_menus = Vec::new();
+        let mut handled_fetch = false;
         let tab_ids: Vec<TabId> = self.tabs.keys().copied().collect();
 
         for tab_id in tab_ids {
@@ -182,13 +251,26 @@ impl CefState {
                 continue;
             };
 
-            // Drain CDP replies/events to keep the bounded queue clear.
-            while tab.producer.poll_devtools_message().is_some() {}
+            // Process CDP events (including `Fetch.requestPaused` for Brave adblock).
+            while let Some(raw_cdp) = tab.producer.poll_devtools_message() {
+                if self.adblocker.is_enabled()
+                    && handle_cdp_fetch_pause(
+                        &raw_cdp,
+                        &tab.current_url,
+                        &mut self.adblocker,
+                        &mut self.next_cdp_id,
+                        &mut tab.producer,
+                    )
+                {
+                    handled_fetch = true;
+                }
+            }
 
             while let Some(ev) = tab.producer.poll_web_event() {
                 match ev {
                     CefSurfaceEvent::Navigation(nav) => match nav {
                         NavigationEvent::AddressChanged { url } => {
+                            tab.current_url = url.clone();
                             events.push(BrowserEvent::Url { tab: tab_id, url });
                         }
                         NavigationEvent::TitleChanged { title } => {
@@ -475,6 +557,12 @@ impl CefState {
             events.push(BrowserEvent::ContextMenu { tab: tab_id, menu });
         }
 
+        // Flush any Fetch.continueRequest / Fetch.failRequest replies immediately rather than
+        // waiting for the next 8ms tick.
+        if handled_fetch {
+            self.runtime.do_message_loop_work();
+        }
+
         PumpOutput { events, scripts }
     }
 
@@ -534,6 +622,7 @@ impl CefBrowser {
             runtime,
             host_ctx,
             blitter,
+            adblocker: AdBlocker::new(),
             tabs: HashMap::new(),
             closing_tabs: Vec::new(),
             active: None,
@@ -542,6 +631,8 @@ impl CefBrowser {
             next_cdp_id: 1,
             viewport_size: PhysicalSize::new(physical_width, physical_height),
             scale_factor: config.scale_factor,
+            last_resize_event: None,
+            last_cef_pump: Instant::now() - RESIZE_PUMP_INTERVAL,
             dark_mode: config.dark_mode,
             download_dir,
             buttons: MouseButtonState::default(),
@@ -652,8 +743,15 @@ impl WebEngine for CefBrowser {
         let size = state.viewport_size;
         let scale = state.scale_factor;
         if let Some(next) = state.tabs.get_mut(&tab) {
-            let _ = next.producer.set_scale_factor(scale);
-            let _ = next.producer.resize(size);
+            if (next.applied_scale - scale).abs() > f32::EPSILON {
+                next.applied_scale = scale;
+                next.applied_size = size;
+                let _ = next.producer.set_scale_factor(scale);
+                let _ = next.producer.resize(size);
+            } else if next.applied_size != size {
+                next.applied_size = size;
+                let _ = next.producer.resize(size);
+            }
             let _ = next.producer.set_visible(true);
             let _ = next.producer.request_repaint();
             next.last_ime_rect = None;
@@ -703,15 +801,16 @@ impl WebEngine for CefBrowser {
 
     fn resize(&self, physical_width: f32, physical_height: f32, scale_factor: f32) {
         let mut state = self.state.borrow_mut();
-        let size = PhysicalSize::new(
+        let next_size = PhysicalSize::new(
             physical_width.max(1.0) as u32,
             physical_height.max(1.0) as u32,
         );
-        state.viewport_size = size;
-        state.scale_factor = scale_factor;
-        if let Some(tab) = state.active_tab_mut() {
-            let _ = tab.producer.set_scale_factor(scale_factor);
-            let _ = tab.producer.resize(size);
+        if state.viewport_size != next_size
+            || (state.scale_factor - scale_factor).abs() > f32::EPSILON
+        {
+            state.viewport_size = next_size;
+            state.scale_factor = scale_factor;
+            state.last_resize_event = Some(Instant::now());
         }
     }
 
@@ -854,6 +953,71 @@ fn create_producer(
     {
         PlatformCefProducer::new_with_transfer(runtime, PlatformCefConfig { surface }, transfer)
     }
+}
+
+/// Handles a CDP `Fetch.requestPaused` message, answering with `Fetch.failRequest` when
+/// blocked by Brave's `adblock` engine or `Fetch.continueRequest` otherwise.
+fn handle_cdp_fetch_pause(
+    raw_cdp: &str,
+    source_url: &str,
+    adblocker: &mut AdBlocker,
+    next_cdp_id: &mut u64,
+    producer: &mut PlatformCefProducer,
+) -> bool {
+    if !raw_cdp.contains("Fetch.requestPaused") {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_cdp) else {
+        return false;
+    };
+    if val.get("method").and_then(|m| m.as_str()) != Some("Fetch.requestPaused") {
+        return false;
+    }
+    let Some(params) = val.get("params") else {
+        return false;
+    };
+    let Some(request_id) = params.get("requestId").and_then(|r| r.as_str()) else {
+        return false;
+    };
+    let url = params
+        .get("request")
+        .and_then(|r| r.get("url"))
+        .and_then(|u| u.as_str())
+        .unwrap_or("");
+    let method = params
+        .get("request")
+        .and_then(|r| r.get("method"))
+        .and_then(|m| m.as_str())
+        .unwrap_or("GET");
+    let resource_type = params
+        .get("resourceType")
+        .and_then(|t| t.as_str())
+        .unwrap_or("Other");
+
+    let cdp_id = *next_cdp_id;
+    *next_cdp_id += 1;
+
+    let reply = if adblocker.should_block(url, source_url, resource_type, method) {
+        serde_json::json!({
+            "id": cdp_id,
+            "method": "Fetch.failRequest",
+            "params": {
+                "requestId": request_id,
+                "errorReason": "BlockedByClient"
+            }
+        })
+    } else {
+        serde_json::json!({
+            "id": cdp_id,
+            "method": "Fetch.continueRequest",
+            "params": {
+                "requestId": request_id
+            }
+        })
+    };
+
+    let _ = producer.send_devtools_message(&reply.to_string());
+    true
 }
 
 /// Parses the `[x,y,w,h]` JSON array returned by [`IME_FOCUS_PROBE_JS`] into physical pixels.

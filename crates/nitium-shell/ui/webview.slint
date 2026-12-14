@@ -128,10 +128,15 @@ export component Webview inherits Rectangle {
             height: 100%;
             mouse-cursor: root.cursor-for(WebviewLogic.cursor);
 
+            // Pin at top-left in native physical pixels (`1phx`) so resizing never
+            // stretches or squashes the previous frame while the next frame is in flight.
             image := Image {
                 source: WebviewLogic.web_content;
-                width: 100%;
-                height: 100%;
+                x: 0px;
+                y: 0px;
+                width: WebviewLogic.web_content.width * 1phx;
+                height: WebviewLogic.web_content.height * 1phx;
+                image-fit: fill;
             }
 
             if WebviewLogic.web_content.width == 0: Text {
