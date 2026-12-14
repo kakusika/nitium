@@ -7098,12 +7098,12 @@ dependencies = [
 [[package]]
 name = "origiri"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 
 [[package]]
 name = "origiri-build"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 dependencies = [
  "origiri",
  "origiri-icons",
@@ -7113,7 +7113,7 @@ dependencies = [
 [[package]]
 name = "origiri-icons"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 dependencies = [
  "flate2",
 ]
@@ -7121,12 +7121,12 @@ dependencies = [
 [[package]]
 name = "origiri-mobile"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 
 [[package]]
 name = "origiri-theme"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 dependencies = [
  "block2 0.6.2",
  "dark-light",
@@ -7144,7 +7144,7 @@ dependencies = [
 [[package]]
 name = "origiri-viewport"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 dependencies = [
  "anyhow",
  "ash",
@@ -7157,7 +7157,7 @@ dependencies = [
 [[package]]
 name = "origiri-windows"
 version = "0.1.0"
-source = "git+https://github.com/kakusika/origiri-frameworks.git#ea59ee3717eec0530a36aafc23122d171f79817f"
+source = "git+https://github.com/kakusika/origiri-frameworks.git#4fa774b9c43a84d5015299913e7ef1200e50b5e0"
 dependencies = [
  "raw-window-handle",
  "windows-sys 0.61.2",
@@ -11129,7 +11129,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
