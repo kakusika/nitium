@@ -456,15 +456,21 @@ cef::wrap_request_handler! {
             &self,
             _browser: Option<&mut cef::Browser>,
             _frame: Option<&mut cef::Frame>,
-            _request: Option<&mut cef::Request>,
+            request: Option<&mut cef::Request>,
             is_navigation: ::std::os::raw::c_int,
             _is_download: ::std::os::raw::c_int,
             request_initiator: Option<&cef::CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<cef::ResourceRequestHandler> {
             crate::callback_boundary(|| {
+                // Allow top-level main-frame navigations, but still filter ad subframes (iframes).
                 if is_navigation != 0 {
-                    return None;
+                    let is_main = request
+                        .as_ref()
+                        .is_some_and(|r| r.resource_type() == cef::ResourceType::MAIN_FRAME);
+                    if is_main {
+                        return None;
+                    }
                 }
                 let filter = self.request_filter.as_ref()?;
                 let initiator = request_initiator.map(|s| s.to_string()).unwrap_or_default();

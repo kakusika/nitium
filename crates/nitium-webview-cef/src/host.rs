@@ -18,7 +18,7 @@ use welding::{
     PlatformCefConfig, PlatformCefProducer, WebRequestId,
 };
 
-use crate::adblock::AdBlocker;
+use crate::adblock::{AdBlocker, AdblockManager};
 use crate::input::cursor_to_css;
 use crate::ipc::{
     HostCommand, HostEvent, IpcContextAction, IpcEditAction, IpcImeAction,
@@ -204,6 +204,7 @@ struct CefHost {
     sock: RawFd,
     runtime: CefRuntime,
     request_filter: Option<welding::surface::RequestFilter>,
+    cosmetic_blocker: Option<AdBlocker>,
     tabs: HashMap<TabId, HostTab>,
     closing_tabs: Vec<PlatformCefProducer>,
     active: Option<TabId>,
@@ -372,6 +373,41 @@ impl CefHost {
         if let Some(tab) = self.tabs.get_mut(&tab_id) {
             let script = build_paste_js(text);
             let _ = tab.producer.execute_script(&script, "nitium://clipboard");
+        }
+    }
+
+    fn inject_cosmetic_css(&mut self, tab_id: TabId, url: &str) {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return;
+        }
+        let Some(css) = self
+            .cosmetic_blocker
+            .as_mut()
+            .and_then(|blocker| blocker.cosmetic_css_for_url(url))
+        else {
+            return;
+        };
+        let Ok(css_json) = serde_json::to_string(&css) else {
+            return;
+        };
+        let script = format!(
+            r#"(() => {{
+  const id = '__nitium_cosmetic';
+  let style = document.getElementById(id);
+  if (!style) {{
+    style = document.createElement('style');
+    style.id = id;
+    const target = document.head || document.documentElement;
+    if (!target) return;
+    target.appendChild(style);
+  }}
+  style.textContent = {css_json};
+}})()"#
+        );
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            let _ = tab
+                .producer
+                .execute_script(&script, "nitium://adblock-cosmetic");
         }
     }
 
@@ -676,6 +712,7 @@ impl CefHost {
         self.closing_tabs.retain(|p| !p.is_closed());
 
         let mut new_window_urls = Vec::new();
+        let mut cosmetic_injections: Vec<(TabId, String)> = Vec::new();
         let mut emitted_frame: Option<(u32, u32)> = None;
         let tab_ids: Vec<TabId> = self.tabs.keys().copied().collect();
 
@@ -693,6 +730,7 @@ impl CefHost {
                     CefSurfaceEvent::Navigation(nav) => match nav {
                         NavigationEvent::AddressChanged { url } => {
                             tab.current_url = url.clone();
+                            cosmetic_injections.push((tab_id, url.clone()));
                             tab_events.push(HostEvent::Url { tab: tab_id, url });
                         }
                         NavigationEvent::TitleChanged { title } => {
@@ -705,7 +743,19 @@ impl CefHost {
                                 loading: true,
                             });
                         }
-                        NavigationEvent::LoadEnd { .. } | NavigationEvent::LoadError { .. } => {
+                        NavigationEvent::LoadEnd { .. } => {
+                            tab_events.push(HostEvent::Loading {
+                                tab: tab_id,
+                                loading: false,
+                            });
+                            if !tab.current_url.is_empty() {
+                                cosmetic_injections.push((tab_id, tab.current_url.clone()));
+                            }
+                            if Some(tab_id) == self.active {
+                                tab.ime_probe_delay = 3;
+                            }
+                        }
+                        NavigationEvent::LoadError { .. } => {
                             tab_events.push(HostEvent::Loading {
                                 tab: tab_id,
                                 loading: false,
@@ -947,6 +997,9 @@ impl CefHost {
             }
         }
 
+        for (tab_id, url) in cosmetic_injections {
+            self.inject_cosmetic_css(tab_id, &url);
+        }
         for url in new_window_urls {
             self.open_page_tab(&url);
         }
@@ -1111,25 +1164,41 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
     let adblock_enabled = !std::env::var("NITIUM_ADBLOCK")
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
         .unwrap_or(false);
-    let request_filter: Option<welding::surface::RequestFilter> = if adblock_enabled {
+    let (request_filter, cosmetic_blocker): (
+        Option<welding::surface::RequestFilter>,
+        Option<AdBlocker>,
+    ) = if adblock_enabled {
+        let adblock_dir = std::env::var_os("NITIUM_PROFILE_DIR")
+            .filter(|v| !v.is_empty())
+            .map(|d| PathBuf::from(d).join("adblock"))
+            .or_else(|| {
+                nitium_core::profile::Profile::default_location().map(|p| p.adblock_dir())
+            });
+        let adblock_mgr = AdblockManager::start(adblock_dir);
+        let mgr_io = Arc::clone(&adblock_mgr);
         thread_local! {
-            static IO_ADBLOCKER: RefCell<AdBlocker> = RefCell::new(AdBlocker::new());
+            static IO_ADBLOCKER: RefCell<Option<AdBlocker>> = const { RefCell::new(None) };
         }
-        Some(Arc::new(move |url, initiator, resource_type, method| {
-            IO_ADBLOCKER.with(|blocker| {
-                blocker
-                    .borrow_mut()
-                    .should_block(url, initiator, resource_type, method)
-            })
-        }))
+        let filter: welding::surface::RequestFilter =
+            Arc::new(move |url, initiator, resource_type, method| {
+                IO_ADBLOCKER.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let blocker =
+                        guard.get_or_insert_with(|| AdBlocker::from_manager(Arc::clone(&mgr_io)));
+                    blocker.should_block(url, initiator, resource_type, method)
+                })
+            });
+        let cosmetic = AdBlocker::from_manager(adblock_mgr);
+        (Some(filter), Some(cosmetic))
     } else {
-        None
+        (None, None)
     };
 
     let mut host = CefHost {
         sock: sock_fd,
         runtime,
         request_filter,
+        cosmetic_blocker,
         tabs: HashMap::new(),
         closing_tabs: Vec::new(),
         active: None,

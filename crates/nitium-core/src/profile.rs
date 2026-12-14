@@ -47,6 +47,10 @@ impl Profile {
         self.cache_dir.join("favicons.db")
     }
 
+    pub fn adblock_dir(&self) -> PathBuf {
+        self.cache_dir.join("adblock")
+    }
+
     pub fn settings_path(&self) -> PathBuf {
         self.dir.join("settings.ctmt")
     }

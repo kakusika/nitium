@@ -17,6 +17,7 @@ log = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 slint = { workspace = true }
+ureq = { workspace = true }
 welding = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
