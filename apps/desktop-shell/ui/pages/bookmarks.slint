@@ -1,39 +1,1245 @@
-import { SearchField } from "@origiri/widgets.slint";
-import { TablerIcons } from "@origiri-icons/icons.slint";
-import { LibraryLogic } from "@nitium_shell";
-import { BrowserPage, PageHeader, LinkRow, EmptyNote } from "common.slint";
+import { ScrollView } from "std-widgets.slint";
+import {
+    IconButton,
+    Raised,
+    SearchField,
+    Separator,
+    TextField,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import {
+    Tokens,
+    Ground,
+    BookmarkItem,
+    BookmarkCollectionRow,
+    BookmarkTagRow,
+    LibraryLogic,
+} from "@nitium_shell";
 
-/// Built-in bookmarks page (`nitium://bookmarks`) with live search and link actions.
-export component BookmarksPage inherits BrowserPage {
-    PageHeader {
-        title: "Bookmarks";
+component CollectionRow inherits Wash {
+    in property <BookmarkCollectionRow> info;
+    in property <bool> drop-highlighted: false;
+
+    callback select();
+    callback toggle();
+    callback add-sub(string);
+    callback rename(string, string);
+    callback remove(string);
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+
+    property <bool> editing: false;
+    property <string> draft: "";
+    property <bool> pressed-for-drag: false;
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <int> clamped-depth: min(root.info.depth, 5);
+
+    height: 30px;
+    ground: Ground.surface;
+    selected: root.info.selected;
+    highlighted: root.drop-highlighted || (!root.editing && touch.has-hover);
+    border-radius: Tokens.corner-radius;
+    border-width: root.drop-highlighted ? 1px : 0px;
+    border-color: Tokens.accent;
+    clip: true;
+
+    touch := TouchArea {
+        enabled: !root.editing;
+        mouse-cursor: root.dragging ? grabbing : pointer;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.pressed-for-drag = true;
+                root.dragging = false;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+            } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                } else {
+                    root.select();
+                }
+            } else if ev.kind == PointerEventKind.cancel {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
+        moved => {
+            if root.pressed-for-drag {
+                let dx = self.mouse-x - root.press-x;
+                let dy = self.mouse-y - root.press-y;
+                if !root.dragging && (dx * dx + dy * dy) > (36px * 1px) {
+                    root.dragging = true;
+                }
+                if root.dragging {
+                    root.drag-move(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
     }
 
-    SearchField {
-        text <=> LibraryLogic.bookmarks-filter;
-        placeholder-text: "Search bookmarks";
-        edited(query) => { LibraryLogic.filter-bookmarks(query); }
-    }
-
-    list := Flickable {
-        vertical-stretch: 1;
+    if root.editing: HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.clamped-depth * 14px;
+        padding-right: 4px;
+        spacing: 2px;
 
         VerticalLayout {
-            width: list.width;
-            alignment: start;
-            spacing: 2px;
+            horizontal-stretch: 1;
+            alignment: center;
+            TextField {
+                height: 24px;
+                text <=> root.draft;
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    root.rename(root.info.path, root.draft);
+                    root.editing = false;
+                }
+            }
+        }
 
-            for item in LibraryLogic.bookmarks-list: LinkRow {
-                icon: TablerIcons.star;
-                title: item.title;
-                url: item.url;
-                open => { LibraryLogic.open-bookmark(item.url); }
-                open-in-new-tab => { LibraryLogic.open-bookmark-new-tab(item.url); }
-                remove => { LibraryLogic.remove-bookmark(item.url); }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.check;
+                accessible-label: "Confirm rename";
+                clicked => {
+                    root.rename(root.info.path, root.draft);
+                    root.editing = false;
+                }
+            }
+        }
+    }
+
+    if !root.editing: HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.clamped-depth * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: 4px;
+
+        Rectangle {
+            width: 16px;
+            height: 100%;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle(); }
+            }
+            Icon {
+                x: 2px;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                source: root.info.collapsed ? TablerIcons.chevron-right : TablerIcons.chevron-down;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.folder;
+                colorize: (root.info.selected || root.drop-highlighted)
+                    ? Tokens.accent
+                    : Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.info.name;
+            color: (root.info.selected || root.drop-highlighted) ? Tokens.accent : Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            font-weight: root.info.selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if !touch.has-hover && root.info.count > 0: Text {
+            text: root.info.count;
+            color: Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+        }
+
+        if touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 20px;
+                icon-size: 11px;
+                icon: TablerIcons.folder-plus;
+                accessible-label: "New subcollection";
+                clicked => { root.add-sub(root.info.path); }
+            }
+        }
+
+        if touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 20px;
+                icon-size: 11px;
+                icon: TablerIcons.pencil;
+                accessible-label: "Rename collection";
+                clicked => {
+                    root.draft = root.info.name;
+                    root.editing = true;
+                }
+            }
+        }
+
+        if touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 20px;
+                icon-size: 11px;
+                icon: TablerIcons.x;
+                accessible-label: "Delete collection";
+                clicked => { root.remove(root.info.path); }
+            }
+        }
+    }
+}
+
+component BookmarkCard inherits Rectangle {
+    in property <BookmarkItem> item;
+
+    background: Tokens.surface;
+
+    callback open();
+    callback open-new-tab();
+    callback edit();
+    callback remove();
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+
+    property <bool> pressed-for-drag: false;
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+
+    border-radius: Tokens.corner-radius;
+    border-width: 1px;
+    border-color: card-touch.has-hover ? Tokens.accent : Tokens.on(Ground.surface).border;
+    clip: true;
+
+    card-touch := TouchArea {
+        mouse-cursor: root.dragging ? grabbing : pointer;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.pressed-for-drag = true;
+                root.dragging = false;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+            } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                } else {
+                    root.open();
+                }
+            } else if ev.kind == PointerEventKind.cancel {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
+        moved => {
+            if root.pressed-for-drag {
+                let dx = self.mouse-x - root.press-x;
+                let dy = self.mouse-y - root.press-y;
+                if !root.dragging && (dx * dx + dy * dy) > (36px * 1px) {
+                    root.dragging = true;
+                }
+                if root.dragging {
+                    root.drag-move(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+        // Cover thumbnail area
+        Rectangle {
+            height: 124px;
+            background: Tokens.surface-raised;
+            clip: true;
+
+            if root.item.has-thumbnail: Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.thumbnail;
+                image-fit: cover;
             }
 
-            if LibraryLogic.bookmarks-list.length == 0: EmptyNote {
-                text: "No bookmarks yet.";
+            if !root.item.has-thumbnail: VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    if root.item.has-favicon: Image {
+                        width: 28px;
+                        height: 28px;
+                        source: root.item.favicon;
+                        image-fit: contain;
+                    }
+                    if !root.item.has-favicon: Icon {
+                        width: 24px;
+                        height: 24px;
+                        source: TablerIcons.bookmark;
+                        colorize: Tokens.on(Ground.raised).text-secondary;
+                    }
+                }
+
+                Text {
+                    text: root.item.domain;
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Floating hover actions on top-right of card
+            if card-touch.has-hover: Raised {
+                x: parent.width - self.width - Tokens.spacing-medium;
+                y: Tokens.spacing-medium;
+                width: actions-row.preferred-width;
+                height: actions-row.preferred-height;
+
+                actions-row := HorizontalLayout {
+                    padding: Tokens.spacing-small;
+                    spacing: Tokens.spacing-small;
+
+                    IconButton {
+                        ground: Ground.raised;
+                        size: 24px;
+                        icon-size: 12px;
+                        icon: TablerIcons.external-link;
+                        accessible-label: "Open in new tab";
+                        clicked => { root.open-new-tab(); }
+                    }
+                    IconButton {
+                        ground: Ground.raised;
+                        size: 24px;
+                        icon-size: 12px;
+                        icon: TablerIcons.pencil;
+                        accessible-label: "Edit bookmark";
+                        clicked => { root.edit(); }
+                    }
+                    IconButton {
+                        ground: Ground.raised;
+                        size: 24px;
+                        icon-size: 12px;
+                        icon: TablerIcons.trash;
+                        accessible-label: "Remove bookmark";
+                        clicked => { root.remove(); }
+                    }
+                }
+            }
+        }
+
+        // Card metadata body (strict line-clamped slots with Origiri spacing)
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            // Title slot: strictly capped to 2 lines
+            Rectangle {
+                height: 40px;
+                clip: true;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.item.title != "" ? root.item.title : root.item.url;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-normal;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+
+            // Note / OGP description slot: strictly capped to 2 lines
+            Rectangle {
+                vertical-stretch: 1;
+                max-height: 36px;
+                clip: true;
+
+                if root.item.note != "" || root.item.description != "": Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.item.note != "" ? root.item.note : root.item.description;
+                    color: Tokens.on(Ground.surface).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+
+            // Tags slot: single line
+            if root.item.tags-label != "": Rectangle {
+                height: 18px;
+                clip: true;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "#" + root.item.tags-label;
+                    color: Tokens.accent;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Footer: favicon + domain + date
+            HorizontalLayout {
+                height: 18px;
+                spacing: Tokens.spacing-small;
+
+                if root.item.has-favicon: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: root.item.favicon;
+                        image-fit: contain;
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.item.domain;
+                    color: Tokens.on(Ground.surface).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.item.added-label;
+                    color: Tokens.on(Ground.surface).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component BookmarkListRow inherits Wash {
+    in property <BookmarkItem> item;
+
+    callback open();
+    callback open-new-tab();
+    callback edit();
+    callback remove();
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+
+    property <bool> pressed-for-drag: false;
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+
+    height: 60px;
+    ground: Ground.background;
+    highlighted: row-touch.has-hover;
+    border-radius: Tokens.corner-radius;
+
+    row-touch := TouchArea {
+        mouse-cursor: root.dragging ? grabbing : pointer;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.pressed-for-drag = true;
+                root.dragging = false;
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+            } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                } else {
+                    root.open();
+                }
+            } else if ev.kind == PointerEventKind.cancel {
+                let was-dragging = root.dragging;
+                root.pressed-for-drag = false;
+                root.dragging = false;
+                if was-dragging {
+                    root.drag-end(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
+        moved => {
+            if root.pressed-for-drag {
+                let dx = self.mouse-x - root.press-x;
+                let dy = self.mouse-y - root.press-y;
+                if !root.dragging && (dx * dx + dy * dy) > (36px * 1px) {
+                    root.dragging = true;
+                }
+                if root.dragging {
+                    root.drag-move(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-small;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-medium;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 64px;
+                height: 42px;
+                border-radius: 6px;
+                background: Tokens.surface-raised;
+                clip: true;
+
+                if root.item.has-thumbnail: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.item.thumbnail;
+                    image-fit: cover;
+                }
+
+                if !root.item.has-thumbnail && root.item.has-favicon: Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 20px;
+                    height: 20px;
+                    source: root.item.favicon;
+                    image-fit: contain;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.item.title != "" ? root.item.title : root.item.url;
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                font-weight: 500;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                Text {
+                    text: root.item.domain;
+                    color: Tokens.on(Ground.background).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    overflow: elide;
+                }
+
+                if root.item.tags-label != "": Text {
+                    text: "· #" + root.item.tags-label;
+                    color: Tokens.accent;
+                    font-size: Tokens.font-size-small;
+                    overflow: elide;
+                }
+
+                if root.item.note != "" || root.item.description != "": Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: "· " + (root.item.note != "" ? root.item.note : root.item.description);
+                    color: Tokens.on(Ground.background).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Text {
+            text: root.item.added-label;
+            color: Tokens.on(Ground.background).text-secondary;
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+        }
+
+        if row-touch.has-hover: HorizontalLayout {
+            spacing: 2px;
+            alignment: center;
+
+            IconButton {
+                ground: Ground.background;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.external-link;
+                accessible-label: "Open in new tab";
+                clicked => { root.open-new-tab(); }
+            }
+            IconButton {
+                ground: Ground.background;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.pencil;
+                accessible-label: "Edit bookmark";
+                clicked => { root.edit(); }
+            }
+            IconButton {
+                ground: Ground.background;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.trash;
+                accessible-label: "Remove bookmark";
+                clicked => { root.remove(); }
+            }
+        }
+    }
+}
+
+export component BookmarksPage inherits Rectangle {
+    background: Tokens.background;
+
+    // Collection creation state
+    property <bool> creating-col: false;
+    property <string> new-col-parent: "";
+    property <string> new-col-name: "";
+
+    // Drag & drop state (bookmarks or collections -> collections / Unsorted)
+    property <bool> dragging: false;
+    property <bool> drag-is-col: false;
+    property <string> drag-payload: "";
+    property <string> drag-label: "";
+    property <length> drag-x: 0px;
+    property <length> drag-y: 0px;
+    property <string> drop-target-col: "";
+    property <bool> drop-target-unsorted: false;
+
+    function finish-drag() {
+        if root.dragging && root.drag-payload != "" {
+            if root.drag-is-col {
+                if root.drop-target-col != "" && root.drop-target-col != root.drag-payload {
+                    LibraryLogic.move-bookmark-collection(root.drag-payload, root.drop-target-col);
+                } else if root.drop-target-unsorted {
+                    LibraryLogic.move-bookmark-collection(root.drag-payload, "");
+                }
+            } else {
+                if root.drop-target-col != "" {
+                    LibraryLogic.move-bookmark-to-collection(root.drag-payload, root.drop-target-col);
+                } else if root.drop-target-unsorted {
+                    LibraryLogic.move-bookmark-to-collection(root.drag-payload, "__unsorted__");
+                }
+            }
+        }
+        root.dragging = false;
+        root.drag-is-col = false;
+        root.drag-payload = "";
+        root.drag-label = "";
+        root.drop-target-col = "";
+        root.drop-target-unsorted = false;
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+        // Left pane: Smart filters, nested Collections tree, and Tags
+        Rectangle {
+            width: 244px;
+            height: 100%;
+            background: Tokens.surface;
+            clip: true;
+
+            VerticalLayout {
+                padding: Tokens.spacing-medium;
+                spacing: Tokens.spacing-small;
+
+                // All Bookmarks
+                all-row := Wash {
+                    height: 32px;
+                    ground: Ground.surface;
+                    selected: LibraryLogic.active-bookmark-collection == "" && LibraryLogic.active-bookmark-tag == "";
+                    highlighted: all-touch.has-hover;
+                    border-radius: Tokens.corner-radius;
+
+                    all-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LibraryLogic.select-bookmark-collection(""); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Tokens.spacing-small;
+                        padding-right: Tokens.spacing-small;
+                        spacing: Tokens.spacing-small;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                width: 15px;
+                                height: 15px;
+                                source: TablerIcons.bookmark;
+                                colorize: all-row.selected ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "All Bookmarks";
+                            color: Tokens.text-primary;
+                            font-size: Tokens.font-size-small;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: LibraryLogic.bookmarks-total-count;
+                            color: Tokens.on(Ground.surface).text-secondary;
+                            font-size: Tokens.font-size-small;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Unsorted (also a drop target to move items to Unsorted / collections to root)
+                unsorted-row := Wash {
+                    height: 32px;
+                    ground: Ground.surface;
+                    selected: LibraryLogic.active-bookmark-collection == "__unsorted__";
+                    property <bool> is-drop: root.dragging
+                        && root.drag-x >= self.absolute-position.x
+                        && root.drag-x <= self.absolute-position.x + self.width
+                        && root.drag-y >= self.absolute-position.y
+                        && root.drag-y <= self.absolute-position.y + self.height;
+                    changed is-drop => {
+                        if self.is-drop {
+                            root.drop-target-unsorted = true;
+                            root.drop-target-col = "";
+                        } else if root.drop-target-unsorted {
+                            root.drop-target-unsorted = false;
+                        }
+                    }
+                    highlighted: self.is-drop || unsorted-touch.has-hover;
+                    border-radius: Tokens.corner-radius;
+                    border-width: self.is-drop ? 1px : 0px;
+                    border-color: Tokens.accent;
+
+                    unsorted-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LibraryLogic.select-bookmark-collection("__unsorted__"); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Tokens.spacing-small;
+                        padding-right: Tokens.spacing-small;
+                        spacing: Tokens.spacing-small;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                width: 15px;
+                                height: 15px;
+                                source: TablerIcons.inbox;
+                                colorize: (unsorted-row.selected || unsorted-row.is-drop)
+                                    ? Tokens.accent
+                                    : Tokens.on(Ground.surface).text-secondary;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Unsorted";
+                            color: unsorted-row.is-drop ? Tokens.accent : Tokens.text-primary;
+                            font-size: Tokens.font-size-small;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: LibraryLogic.bookmarks-unsorted-count;
+                            color: Tokens.on(Ground.surface).text-secondary;
+                            font-size: Tokens.font-size-small;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Separator { ground: Ground.surface; }
+
+                // Collections header
+                HorizontalLayout {
+                    padding-left: Tokens.spacing-small;
+                    padding-right: 2px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Collections";
+                        color: Tokens.on(Ground.surface).text-secondary;
+                        font-size: Tokens.font-size-small;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    IconButton {
+                        ground: Ground.surface;
+                        size: 22px;
+                        icon-size: 13px;
+                        icon: TablerIcons.folder-plus;
+                        accessible-label: "New collection";
+                        clicked => {
+                            root.new-col-parent = "";
+                            root.creating-col = !root.creating-col;
+                            root.new-col-name = "";
+                        }
+                    }
+                }
+
+                if root.creating-col: HorizontalLayout {
+                    height: 28px;
+                    spacing: 2px;
+
+                    TextField {
+                        horizontal-stretch: 1;
+                        height: 26px;
+                        text <=> root.new-col-name;
+                        placeholder-text: root.new-col-parent == ""
+                            ? "Collection name"
+                            : "In " + root.new-col-parent;
+                        init => { self.focus(); }
+                        accepted => {
+                            LibraryLogic.create-bookmark-collection(root.new-col-parent, root.new-col-name);
+                            root.creating-col = false;
+                            root.new-col-parent = "";
+                            root.new-col-name = "";
+                        }
+                    }
+
+                    IconButton {
+                        ground: Ground.surface;
+                        size: 24px;
+                        icon-size: 12px;
+                        icon: TablerIcons.check;
+                        accessible-label: "Create collection";
+                        clicked => {
+                            LibraryLogic.create-bookmark-collection(root.new-col-parent, root.new-col-name);
+                            root.creating-col = false;
+                            root.new-col-parent = "";
+                            root.new-col-name = "";
+                        }
+                    }
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        alignment: start;
+
+                        for col in LibraryLogic.bookmark-collections: col-row := CollectionRow {
+                            info: col;
+                            property <bool> is-drop: root.dragging
+                                && !(root.drag-is-col && root.drag-payload == col.path)
+                                && root.drag-x >= self.absolute-position.x
+                                && root.drag-x <= self.absolute-position.x + self.width
+                                && root.drag-y >= self.absolute-position.y
+                                && root.drag-y <= self.absolute-position.y + self.height;
+                            changed is-drop => {
+                                if self.is-drop {
+                                    root.drop-target-col = col.path;
+                                    root.drop-target-unsorted = false;
+                                } else if root.drop-target-col == col.path {
+                                    root.drop-target-col = "";
+                                }
+                            }
+                            drop-highlighted: self.is-drop;
+                            select => { LibraryLogic.select-bookmark-collection(col.path); }
+                            toggle => { LibraryLogic.toggle-bookmark-collection(col.path); }
+                            add-sub(p) => {
+                                root.new-col-parent = p;
+                                root.creating-col = true;
+                                root.new-col-name = "";
+                            }
+                            rename(p, n) => { LibraryLogic.rename-bookmark-collection(p, n); }
+                            remove(p) => { LibraryLogic.delete-bookmark-collection(p); }
+                            drag-move(px, py) => {
+                                root.dragging = true;
+                                root.drag-is-col = true;
+                                root.drag-payload = col.path;
+                                root.drag-label = col.name;
+                                root.drag-x = px;
+                                root.drag-y = py;
+                            }
+                            drag-end(px, py) => {
+                                root.drag-x = px;
+                                root.drag-y = py;
+                                root.finish-drag();
+                            }
+                        }
+
+                        if LibraryLogic.bookmark-tags.length > 0: VerticalLayout {
+                            padding-top: Tokens.spacing-medium;
+                            spacing: 2px;
+
+                            Separator { ground: Ground.surface; }
+
+                            HorizontalLayout {
+                                padding-left: Tokens.spacing-small;
+                                padding-top: Tokens.spacing-small;
+                                Text {
+                                    text: "Tags";
+                                    color: Tokens.on(Ground.surface).text-secondary;
+                                    font-size: Tokens.font-size-small;
+                                    font-weight: 600;
+                                }
+                            }
+
+                            for t in LibraryLogic.bookmark-tags: Wash {
+                                height: 28px;
+                                ground: Ground.surface;
+                                selected: t.selected;
+                                highlighted: tag-touch.has-hover;
+                                border-radius: Tokens.corner-radius;
+
+                                tag-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { LibraryLogic.select-bookmark-tag(t.tag); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: Tokens.spacing-small;
+                                    padding-right: Tokens.spacing-small;
+                                    spacing: 6px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon {
+                                            width: 13px;
+                                            height: 13px;
+                                            source: TablerIcons.tag;
+                                            colorize: t.selected ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+                                        }
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: t.tag;
+                                        color: t.selected ? Tokens.accent : Tokens.text-primary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: t.count;
+                                        color: Tokens.on(Ground.surface).text-secondary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right main pane: Toolbar + Grid / List content
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: Tokens.spacing-large;
+            spacing: Tokens.spacing-medium;
+
+            // Header bar
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+                alignment: stretch;
+
+                Text {
+                    text: LibraryLogic.active-bookmark-collection == ""
+                        ? "All Bookmarks"
+                        : LibraryLogic.active-bookmark-collection == "__unsorted__"
+                            ? "Unsorted"
+                            : LibraryLogic.active-bookmark-collection;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-large;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                if LibraryLogic.active-bookmark-tag != "": Raised {
+                    height: 24px;
+                    width: tag-chip.preferred-width;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LibraryLogic.select-bookmark-tag(LibraryLogic.active-bookmark-tag); }
+                    }
+
+                    tag-chip := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        Text {
+                            text: "#" + LibraryLogic.active-bookmark-tag + " ×";
+                            color: Tokens.accent;
+                            font-size: Tokens.font-size-small;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                SearchField {
+                    width: 240px;
+                    height: Tokens.control-height;
+                    text <=> LibraryLogic.bookmarks-filter;
+                    placeholder-text: "Search title, note, tags...";
+                    edited(query) => { LibraryLogic.filter-bookmarks(query); }
+                }
+
+                // Sort cycle button
+                Wash {
+                    height: Tokens.control-height;
+                    width: sort-row.preferred-width;
+                    ground: Ground.background;
+                    highlighted: sort-touch.has-hover;
+                    border-radius: Tokens.corner-radius;
+
+                    sort-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if LibraryLogic.bookmarks-sort == "newest" {
+                                LibraryLogic.set-bookmarks-sort("oldest");
+                            } else if LibraryLogic.bookmarks-sort == "oldest" {
+                                LibraryLogic.set-bookmarks-sort("title");
+                            } else {
+                                LibraryLogic.set-bookmarks-sort("newest");
+                            }
+                        }
+                    }
+
+                    sort-row := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 4px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                width: 14px;
+                                height: 14px;
+                                source: TablerIcons.arrows-sort;
+                                colorize: Tokens.on(Ground.background).text-secondary;
+                            }
+                        }
+
+                        Text {
+                            text: LibraryLogic.bookmarks-sort == "oldest"
+                                ? "Oldest"
+                                : LibraryLogic.bookmarks-sort == "title"
+                                    ? "Title"
+                                    : "Newest";
+                            color: Tokens.text-primary;
+                            font-size: Tokens.font-size-small;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                IconButton {
+                    ground: Ground.background;
+                    icon: TablerIcons.layout-grid;
+                    selected: LibraryLogic.bookmarks-view-mode == "grid";
+                    accessible-label: "Grid view";
+                    clicked => { LibraryLogic.set-bookmarks-view-mode("grid"); }
+                }
+
+                IconButton {
+                    ground: Ground.background;
+                    icon: TablerIcons.list;
+                    selected: LibraryLogic.bookmarks-view-mode == "list";
+                    accessible-label: "List view";
+                    clicked => { LibraryLogic.set-bookmarks-view-mode("list"); }
+                }
+            }
+
+            if LibraryLogic.bookmarks-list.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+
+                Text {
+                    text: LibraryLogic.bookmarks-filter == ""
+                        ? "No bookmarks here yet. Drag items onto collections or press Ctrl+D on any page."
+                        : "No matching bookmarks.";
+                    color: Tokens.on(Ground.background).text-secondary;
+                    font-size: Tokens.font-size-normal;
+                    horizontal-alignment: center;
+                }
+            }
+
+            // Grid view (Origiri spacing-large gutters)
+            if LibraryLogic.bookmarks-list.length > 0 && LibraryLogic.bookmarks-view-mode == "grid": grid-scroll := Flickable {
+                vertical-stretch: 1;
+                property <length> gutter: Tokens.spacing-large;
+                property <int> cols: max(1, floor((self.width + self.gutter) / 264px));
+                property <length> card-w: (self.width - (self.cols - 1) * self.gutter) / self.cols;
+                property <length> card-h: 256px;
+                property <int> rows: ceil(LibraryLogic.bookmarks-list.length / self.cols);
+                content-height: self.rows * (self.card-h + self.gutter);
+                content-width: self.width;
+
+                for item[idx] in LibraryLogic.bookmarks-list: BookmarkCard {
+                    item: item;
+                    x: mod(idx, grid-scroll.cols) * (grid-scroll.card-w + grid-scroll.gutter);
+                    y: floor(idx / grid-scroll.cols) * (grid-scroll.card-h + grid-scroll.gutter);
+                    width: grid-scroll.card-w;
+                    height: grid-scroll.card-h;
+                    open => { LibraryLogic.open-bookmark(item.url); }
+                    open-new-tab => { LibraryLogic.open-bookmark-new-tab(item.url); }
+                    edit => { LibraryLogic.edit-bookmark(item.url); }
+                    remove => { LibraryLogic.remove-bookmark(item.url); }
+                    drag-move(px, py) => {
+                        root.dragging = true;
+                        root.drag-is-col = false;
+                        root.drag-payload = item.url;
+                        root.drag-label = item.title != "" ? item.title : item.domain;
+                        root.drag-x = px;
+                        root.drag-y = py;
+                    }
+                    drag-end(px, py) => {
+                        root.drag-x = px;
+                        root.drag-y = py;
+                        root.finish-drag();
+                    }
+                }
+            }
+
+            // List view
+            if LibraryLogic.bookmarks-list.length > 0 && LibraryLogic.bookmarks-view-mode == "list": ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    alignment: start;
+
+                    for item in LibraryLogic.bookmarks-list: BookmarkListRow {
+                        item: item;
+                        open => { LibraryLogic.open-bookmark(item.url); }
+                        open-new-tab => { LibraryLogic.open-bookmark-new-tab(item.url); }
+                        edit => { LibraryLogic.edit-bookmark(item.url); }
+                        remove => { LibraryLogic.remove-bookmark(item.url); }
+                        drag-move(px, py) => {
+                            root.dragging = true;
+                            root.drag-is-col = false;
+                            root.drag-payload = item.url;
+                            root.drag-label = item.title != "" ? item.title : item.domain;
+                            root.drag-x = px;
+                            root.drag-y = py;
+                        }
+                        drag-end(px, py) => {
+                            root.drag-x = px;
+                            root.drag-y = py;
+                            root.finish-drag();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating drag ghost
+    if root.dragging: Raised {
+        x: max(4px, min(root.drag-x - root.absolute-position.x + 12px, root.width - self.width - 4px));
+        y: max(4px, min(root.drag-y - root.absolute-position.y + 12px, root.height - self.height - 4px));
+        width: min(220px, ghost-row.preferred-width);
+        height: ghost-row.preferred-height;
+
+        ghost-row := HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 13px;
+                    height: 13px;
+                    source: root.drag-is-col ? TablerIcons.folder : TablerIcons.bookmark;
+                    colorize: Tokens.accent;
+                }
+            }
+
+            Text {
+                text: root.drag-label;
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-small;
+                overflow: elide;
+                vertical-alignment: center;
             }
         }
     }

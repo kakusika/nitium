@@ -47,6 +47,10 @@ impl Profile {
         self.cache_dir.join("favicons.db")
     }
 
+    pub fn thumbnails_path(&self) -> PathBuf {
+        self.cache_dir.join("thumbnails.db")
+    }
+
     pub fn adblock_dir(&self) -> PathBuf {
         self.cache_dir.join("adblock")
     }
@@ -59,8 +63,14 @@ impl Profile {
         self.dir.join("settings.ctmt")
     }
 
-    pub fn bookmarks_path(&self) -> PathBuf {
-        self.dir.join("bookmark.ctmt")
+    /// URL-keyed cross-app metadata dictionary (`title`, `note`, `tags`, `added`).
+    pub fn pages_path(&self) -> PathBuf {
+        self.dir.join("pages.ctmt")
+    }
+
+    /// Tomet multi-level bookmark collection hierarchy (`=[]`, `==[]`, `===[]`).
+    pub fn bookmarks_tree_path(&self) -> PathBuf {
+        self.dir.join("bookmarks.tmt")
     }
 
     pub fn history_path(&self) -> PathBuf {
@@ -101,7 +111,15 @@ mod tests {
     fn paths_live_under_the_profile_dir() {
         let profile = Profile::from_dir("/data/nitium");
         assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.ctmt"));
-        assert_eq!(profile.bookmarks_path(), Path::new("/data/nitium/bookmark.ctmt"));
+        assert_eq!(profile.pages_path(), Path::new("/data/nitium/pages.ctmt"));
+        assert_eq!(
+            profile.bookmarks_tree_path(),
+            Path::new("/data/nitium/bookmarks.tmt")
+        );
+        assert_eq!(
+            profile.thumbnails_path(),
+            Path::new("/data/nitium/thumbnails.db")
+        );
         assert_eq!(profile.history_path(), Path::new("/data/nitium/history.db"));
         assert_eq!(profile.session_path(), Path::new("/data/nitium/session.db"));
         assert_eq!(profile.workspaces_dir(), Path::new("/data/nitium/workspaces"));

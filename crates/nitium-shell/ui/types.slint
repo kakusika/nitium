@@ -43,6 +43,31 @@ export struct SuggestionInfo {
 export struct BookmarkItem {
     url: string,
     title: string,
+    domain: string,
+    description: string,
+    note: string,
+    tags-label: string,
+    added-label: string,
+    collection-path: string,
+    has-thumbnail: bool,
+    thumbnail: image,
+    has-favicon: bool,
+    favicon: image,
+}
+
+export struct BookmarkCollectionRow {
+    path: string,
+    name: string,
+    depth: int,
+    count: int,
+    collapsed: bool,
+    selected: bool,
+}
+
+export struct BookmarkTagRow {
+    tag: string,
+    count: int,
+    selected: bool,
 }
 
 export struct HistoryItem {

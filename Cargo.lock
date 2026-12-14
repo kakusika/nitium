@@ -6755,6 +6755,7 @@ version = "0.1.0"
 dependencies = [
  "cotomet",
  "directories",
+ "image",
  "nitium-core",
  "nitium-settings",
  "rusqlite",
@@ -6762,6 +6763,8 @@ dependencies = [
  "tomet-ast-parser",
  "tomet-printer",
  "tomet-spelling",
+ "ureq",
+ "url",
 ]
 
 [[package]]

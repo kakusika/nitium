@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -184,10 +184,32 @@ export global LibraryLogic {
     callback save-bookmark-popover(string, string, string);
     callback remove-bookmark-popover();
 
-    // Bookmarks page
+    // Bookmarks page (Raindrop-style)
     in property <[BookmarkItem]> bookmarks-list;
+    in property <[BookmarkCollectionRow]> bookmark-collections;
+    in property <[BookmarkTagRow]> bookmark-tags;
+    in property <int> bookmarks-total-count: 0;
+    in property <int> bookmarks-unsorted-count: 0;
+    /// "" = All, "__unsorted__" = Unsorted, or a collection path ("Research/Papers").
+    in-out property <string> active-bookmark-collection: "";
+    in-out property <string> active-bookmark-tag: "";
+    /// "grid" | "list"
+    in-out property <string> bookmarks-view-mode: "grid";
+    /// "newest" | "oldest" | "title"
+    in-out property <string> bookmarks-sort: "newest";
     in-out property <string> bookmarks-filter: "";
     callback filter-bookmarks(string);
+    callback select-bookmark-collection(string);
+    callback select-bookmark-tag(string);
+    callback set-bookmarks-view-mode(string);
+    callback set-bookmarks-sort(string);
+    callback toggle-bookmark-collection(string);
+    callback create-bookmark-collection(string, string);
+    callback rename-bookmark-collection(string, string);
+    callback delete-bookmark-collection(string);
+    callback move-bookmark-collection(string, string);
+    callback move-bookmark-to-collection(string, string);
+    callback edit-bookmark(string);
     callback open-bookmark(string);
     callback open-bookmark-new-tab(string);
     callback remove-bookmark(string);

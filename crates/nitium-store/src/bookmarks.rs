@@ -1,4 +1,7 @@
-//! Bookmarks (`bookmark.ctmt`).
+//! URL-keyed page metadata dictionary (`pages.ctmt`).
+//!
+//! Stores cross-app metadata (`title`, `note`, `tags`, `added`) per URL. Collection
+//! hierarchy and ordering live separately in `bookmarks.tmt` (`bookmarks_tree`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,7 +13,7 @@ use nitium_core::input::{is_web_url, without_fragment};
 use crate::profile::Profile;
 use crate::storage;
 
-const FILE_HEADER: &str = "::kind(nitium.bookmark, version: \"0.1.0\")";
+const FILE_HEADER: &str = "::kind(nitium.pages, version: \"0.1.0\")";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bookmark {
@@ -31,7 +34,7 @@ pub use nitium_core::time::format_iso8601_utc;
 
 impl Bookmarks {
     pub fn load(profile: &Profile) -> Self {
-        let path = profile.bookmarks_path();
+        let path = profile.pages_path();
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::default(),
@@ -55,7 +58,23 @@ impl Bookmarks {
     }
 
     pub fn save(&self, profile: &Profile) -> io::Result<()> {
-        storage::save_text(&profile.bookmarks_path(), &self.encode())
+        storage::save_text(&profile.pages_path(), &self.encode())
+    }
+
+    /// Returns all tags sorted by descending frequency then alphabetically.
+    pub fn tags_with_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for bm in self.items.values() {
+            for tag in &bm.tags {
+                let t = tag.trim();
+                if !t.is_empty() {
+                    *counts.entry(t.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
     }
 
     /// Bookmarks in lexicographical URL order.
@@ -462,7 +481,7 @@ mod tests {
         bookmarks.set_tags("https://a.example/", vec!["rust".into(), "web".into()]);
 
         bookmarks.save(&profile).expect("save");
-        let text = fs::read_to_string(profile.bookmarks_path()).expect("read");
+        let text = fs::read_to_string(profile.pages_path()).expect("read");
 
         assert!(text.starts_with(FILE_HEADER));
         assert!(text.ends_with('\n'));
@@ -481,22 +500,22 @@ mod tests {
         let profile = Profile::from_dir(scratch_dir("bookmarks-empty"));
         let bookmarks = Bookmarks::default();
         bookmarks.save(&profile).expect("save");
-        let text = fs::read_to_string(profile.bookmarks_path()).expect("read");
-        assert_eq!(text, "::kind(nitium.bookmark, version: \"0.1.0\")\n");
+        let text = fs::read_to_string(profile.pages_path()).expect("read");
+        assert_eq!(text, "::kind(nitium.pages, version: \"0.1.0\")\n");
         assert_eq!(Bookmarks::load(&profile), bookmarks);
     }
 
     #[test]
     fn corrupt_ctmt_file_is_moved_aside() {
         let profile = Profile::from_dir(scratch_dir("bookmarks-corrupt"));
-        let path = profile.bookmarks_path();
+        let path = profile.pages_path();
         fs::write(&path, "\"https://a.test\": (unclosed").expect("write");
 
         let loaded = Bookmarks::load(&profile);
         assert!(loaded.is_empty());
         assert!(!path.exists());
         assert_eq!(
-            fs::read_to_string(profile.dir().join("bookmark.ctmt.corrupt")).expect("kept"),
+            fs::read_to_string(profile.dir().join("pages.ctmt.corrupt")).expect("kept"),
             "\"https://a.test\": (unclosed"
         );
     }
@@ -510,7 +529,7 @@ mod tests {
 "https://z.example/path#frag": (title: "   ", note: "  ", tags: (" a ", "b", "a", ""), added: "2026-12-14T03:00:00Z")
 "https://a.example/": (added: "2026-12-14T01:00:00Z")
 "#;
-        fs::write(profile.bookmarks_path(), src).expect("write");
+        fs::write(profile.pages_path(), src).expect("write");
 
         let loaded = Bookmarks::load(&profile);
         let urls: Vec<&str> = loaded.iter().map(|b| b.url.as_str()).collect();

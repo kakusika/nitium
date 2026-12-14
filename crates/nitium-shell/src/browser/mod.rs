@@ -22,9 +22,11 @@ use std::time::{Duration, Instant};
 use nitium_passwords::PasswordVault;
 
 use nitium_store::bookmarks::Bookmarks;
+use nitium_store::bookmarks_tree::BookmarkTree;
 use nitium_webview::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
 use nitium_store::favicons::FaviconCache;
 use nitium_store::history::History;
+use nitium_store::thumbnails::ThumbnailCache;
 use nitium_webview::ime::ImeState;
 use nitium_core::input::{self, InternalPage};
 use nitium_store::notes::NotesStore;
@@ -261,6 +263,11 @@ pub struct BrowserApp {
     pub(super) profile: Option<Profile>,
     pub(super) settings: RefCell<Settings>,
     pub(super) bookmarks: RefCell<Bookmarks>,
+    pub(super) bookmark_tree: RefCell<BookmarkTree>,
+    pub(super) collapsed_collections: RefCell<HashSet<String>>,
+    pub(super) thumbnails: ThumbnailCache,
+    pub(super) thumbnail_images: RefCell<HashMap<String, Option<Image>>>,
+    pub(super) thumbnail_fetching: Arc<Mutex<HashSet<String>>>,
     pub(super) history: RefCell<History>,
     pub(super) favicons: FaviconCache,
     pub(super) favicon_images: RefCell<HashMap<String, Option<Image>>>,
@@ -353,6 +360,19 @@ impl BrowserApp {
         let profile = Profile::default_location();
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
+        let mut bookmark_tree = profile
+            .as_ref()
+            .map(BookmarkTree::load)
+            .unwrap_or_default();
+        if bookmark_tree.reconcile_with_pages(&bookmarks)
+            && let Some(profile) = profile.as_ref()
+        {
+            let _ = bookmark_tree.save(profile);
+        }
+        let thumbnails = profile
+            .as_ref()
+            .map(ThumbnailCache::open)
+            .unwrap_or_default();
         let history = profile.as_ref().map(History::open).unwrap_or_default();
         let favicons = profile.as_ref().map(FaviconCache::open).unwrap_or_default();
         let vault = Arc::new(Mutex::new(PasswordVault::open(
@@ -407,6 +427,11 @@ impl BrowserApp {
             profile,
             settings: RefCell::new(settings),
             bookmarks: RefCell::new(bookmarks),
+            bookmark_tree: RefCell::new(bookmark_tree),
+            collapsed_collections: RefCell::new(HashSet::new()),
+            thumbnails,
+            thumbnail_images: RefCell::new(HashMap::new()),
+            thumbnail_fetching: Arc::new(Mutex::new(HashSet::new())),
             history: RefCell::new(history),
             favicons,
             favicon_images: RefCell::new(HashMap::new()),
@@ -566,6 +591,25 @@ impl BrowserApp {
             }),
             on_remove_bookmark_popover(|| this.remove_bookmark_popover()),
             on_filter_bookmarks(|query| this.filter_bookmarks(query.as_str())),
+            on_select_bookmark_collection(|path| this.select_bookmark_collection(path.as_str())),
+            on_select_bookmark_tag(|tag| this.select_bookmark_tag(tag.as_str())),
+            on_set_bookmarks_view_mode(|mode| this.set_bookmarks_view_mode(mode.as_str())),
+            on_set_bookmarks_sort(|sort| this.set_bookmarks_sort(sort.as_str())),
+            on_toggle_bookmark_collection(|path| this.toggle_bookmark_collection(path.as_str())),
+            on_create_bookmark_collection(|parent, name| {
+                this.create_bookmark_collection(parent.as_str(), name.as_str())
+            }),
+            on_rename_bookmark_collection(|path, name| {
+                this.rename_bookmark_collection(path.as_str(), name.as_str())
+            }),
+            on_delete_bookmark_collection(|path| this.delete_bookmark_collection(path.as_str())),
+            on_move_bookmark_collection(|src, dest| {
+                this.move_bookmark_collection(src.as_str(), dest.as_str())
+            }),
+            on_move_bookmark_to_collection(|url, dest| {
+                this.move_bookmark_to_collection(url.as_str(), dest.as_str())
+            }),
+            on_edit_bookmark(|url| this.open_bookmark_popover_for_url(url.as_str())),
             on_open_bookmark(|url| this.open_bookmark(url.as_str())),
             on_open_bookmark_new_tab(|url| this.open_bookmark_new_tab(url.as_str())),
             on_remove_bookmark(|url| this.remove_bookmark(url.as_str())),
