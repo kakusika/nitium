@@ -33,6 +33,9 @@ pub fn attach_window<W: ShellWindow>(
 ) -> std::rc::Rc<BrowserApp>
 where
     for<'a> BrowserLogic<'a>: slint::Global<'a, W>,
+    for<'a> PageControlsLogic<'a>: slint::Global<'a, W>,
+    for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
+    for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
     for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
     for<'a> Tokens<'a>: slint::Global<'a, W>,
 {
@@ -55,6 +58,9 @@ where
     let browser = BrowserApp::install(
         host,
         app.global::<BrowserLogic>(),
+        app.global::<PageControlsLogic>(),
+        app.global::<SettingsLogic>(),
+        app.global::<LibraryLogic>(),
         app.global::<WebviewLogic>(),
         app.global::<Tokens>(),
         cli_args,
@@ -62,6 +68,7 @@ where
     );
 
     let logic = app.global::<BrowserLogic>();
+    let controls = app.global::<PageControlsLogic>();
     {
         let w = weak.clone();
         logic.on_focus_address(move || {
@@ -80,7 +87,7 @@ where
     }
     {
         let w = weak.clone();
-        logic.on_show_dialog(move || {
+        controls.on_show_dialog(move || {
             if let Some(app) = w.upgrade() {
                 app.invoke_show_dialog();
             }
@@ -88,7 +95,7 @@ where
     }
     {
         let w = weak.clone();
-        logic.on_show_color_picker(move || {
+        controls.on_show_color_picker(move || {
             if let Some(app) = w.upgrade() {
                 app.invoke_show_color_picker();
             }

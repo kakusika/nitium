@@ -6567,16 +6567,6 @@ dependencies = [
 [[package]]
 name = "nitium-core"
 version = "0.1.0"
-dependencies = [
- "cotomet",
- "directories",
- "nitium-settings",
- "rusqlite",
- "tomet-ast",
- "tomet-ast-parser",
- "tomet-printer",
- "tomet-spelling",
-]
 
 [[package]]
 name = "nitium-desktop"
@@ -6619,12 +6609,28 @@ dependencies = [
  "log",
  "nitium-core",
  "nitium-settings",
+ "nitium-store",
  "nitium-webview",
  "origiri",
  "origiri-build",
  "origiri-theme",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "nitium-store"
+version = "0.1.0"
+dependencies = [
+ "cotomet",
+ "directories",
+ "nitium-core",
+ "nitium-settings",
+ "rusqlite",
+ "tomet-ast",
+ "tomet-ast-parser",
+ "tomet-printer",
+ "tomet-spelling",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 import { ActionButton, ButtonEmphasis, SearchField } from "@origiri/widgets.slint";
 import { TablerIcons } from "@origiri-icons/icons.slint";
-import { BrowserLogic } from "@nitium_shell";
+import { BrowserLogic, LibraryLogic } from "@nitium_shell";
 import { BrowserPage, PageHeader, LinkRow, EmptyNote } from "common.slint";
 
 /// Built-in notes list page (`nitium://notes`) with live search and note creation.
@@ -19,9 +19,9 @@ export component NotesPage inherits BrowserPage {
     }
 
     SearchField {
-        text <=> BrowserLogic.notes-filter;
+        text <=> LibraryLogic.notes-filter;
         placeholder-text: "Search notes";
-        edited(query) => { BrowserLogic.filter-notes(query); }
+        edited(query) => { LibraryLogic.filter-notes(query); }
     }
 
     list := Flickable {
@@ -32,17 +32,17 @@ export component NotesPage inherits BrowserPage {
             alignment: start;
             spacing: 2px;
 
-            for item in BrowserLogic.notes-list: LinkRow {
+            for item in LibraryLogic.notes-list: LinkRow {
                 icon: TablerIcons.pencil;
                 title: item.title;
                 url: item.preview != "" ? item.preview : "nitium://note/" + item.id;
                 detail: item.date-label;
-                open => { BrowserLogic.open-note(item.id); }
-                open-in-new-tab => { BrowserLogic.open-note-new-tab(item.id); }
-                remove => { BrowserLogic.delete-note(item.id); }
+                open => { LibraryLogic.open-note(item.id); }
+                open-in-new-tab => { LibraryLogic.open-note-new-tab(item.id); }
+                remove => { LibraryLogic.delete-note(item.id); }
             }
 
-            if BrowserLogic.notes-list.length == 0: EmptyNote {
+            if LibraryLogic.notes-list.length == 0: EmptyNote {
                 text: "No notes yet. Click \"New note\" or press Ctrl+Shift+N to create one.";
             }
         }

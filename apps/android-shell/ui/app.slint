@@ -1,12 +1,7 @@
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
 import { Metrics, Colors, Theme, ThemeColors } from "@origiri-mobile/tokens.slint";
 import { Card, Divider, ScrollView, SelectableRow } from "@origiri-mobile/widgets.slint";
-import {
-    SuggestionInfo,
-    BrowserLogic,
-    Webview,
-    WebviewLogic,
-} from "@nitium_shell";
+import { SuggestionInfo, BrowserLogic, Webview, WebviewLogic, PageControlsLogic } from "@nitium_shell";
 import { LoadingBar } from "components/common.slint";
 import { MobileTopBar, FindBar, MobileBottomBar, MobileMenuSheet } from "components/bars.slint";
 import { TabOverview } from "components/tabs.slint";
@@ -57,7 +52,7 @@ export component AppWindow inherits Window {
 
     /// No color picker on Android yet: the page keeps its color.
     public function show-color-picker() {
-        BrowserLogic.color-picker-cancel();
+        PageControlsLogic.color-picker-cancel();
     }
 
     shortcut-scope := FocusScope {
@@ -219,7 +214,7 @@ export component AppWindow inherits Window {
         y: 0px;
         width: 100%;
         height: 100%;
-        visible: BrowserLogic.menu-visible;
+        visible: PageControlsLogic.menu-visible;
         origin-x: webview.absolute-position.x;
         origin-y: webview.absolute-position.y;
     }
@@ -229,7 +224,7 @@ export component AppWindow inherits Window {
         y: 0px;
         width: 100%;
         height: 100%;
-        visible: BrowserLogic.dialog-visible;
+        visible: PageControlsLogic.dialog-visible;
     }
 
     changed address-has-focus => { BrowserLogic.address-focused = top-bar.address-has-focus; }

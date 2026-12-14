@@ -10,7 +10,7 @@ import {
     SegmentedControl,
     SelectableRow,
 } from "@origiri-mobile/widgets.slint";
-import { BrowserLogic } from "@nitium_shell";
+import { SettingsLogic } from "@nitium_shell";
 import { BrowserPage, PageHeader, MobileField, FieldLabel } from "../components/common.slint";
 
 export component SettingsPage inherits BrowserPage {
@@ -18,16 +18,16 @@ export component SettingsPage inherits BrowserPage {
     property <[string]> accent-hexes: ["#4772b3", "#ed8e26", "#d43838", "#10b981", "#8b5cf6"];
     property <[color]> accent-colors: [#4772b3, #ed8e26, #d43838, #10b981, #8b5cf6];
     property <[string]> search-presets: ["Google", "DuckDuckGo", "Bing", "Brave", "Yahoo", "Ecosia", "Custom"];
-    property <[string]> scheme-ids: BrowserLogic.settings-system-scheme-available
+    property <[string]> scheme-ids: SettingsLogic.settings-system-scheme-available
         ? ["system", "origiri", "fluent", "blender", "tokyonight", "catppuccin", "flexoki"]
         : ["origiri", "fluent", "blender", "tokyonight", "catppuccin", "flexoki"];
-    property <[string]> scheme-names: BrowserLogic.settings-system-scheme-available
+    property <[string]> scheme-names: SettingsLogic.settings-system-scheme-available
         ? ["System", "Origiri", "Fluent", "Blender", "TokyoNight", "Catppuccin", "Flexoki"]
         : ["Origiri", "Fluent", "Blender", "TokyoNight", "Catppuccin", "Flexoki"];
-    property <[string]> variant-ids: BrowserLogic.settings-theme-scheme == "origiri"
+    property <[string]> variant-ids: SettingsLogic.settings-theme-scheme == "origiri"
         ? ["dark", "origiri-rice-card", "light"]
         : ["dark", "light"];
-    property <[string]> variant-names: BrowserLogic.settings-theme-scheme == "origiri"
+    property <[string]> variant-names: SettingsLogic.settings-theme-scheme == "origiri"
         ? ["Dark", "Rice Card", "Light"]
         : ["Dark", "Light"];
     property <[string]> radius-ids: ["disabled", "small", "medium", "large", "circle"];
@@ -76,8 +76,8 @@ export component SettingsPage inherits BrowserPage {
     PageHeader {
         title: "Settings";
 
-        if BrowserLogic.settings-status != "": Text {
-            text: BrowserLogic.settings-status;
+        if SettingsLogic.settings-status != "": Text {
+            text: SettingsLogic.settings-status;
             color: Colors.primary;
             font-size: Metrics.font-sm;
             vertical-alignment: center;
@@ -87,7 +87,7 @@ export component SettingsPage inherits BrowserPage {
             alignment: center;
             PillButton {
                 text: "Reset appearance";
-                clicked => { BrowserLogic.reset-appearance(); }
+                clicked => { SettingsLogic.reset-appearance(); }
             }
         }
     }
@@ -111,20 +111,20 @@ export component SettingsPage inherits BrowserPage {
 
                     for id[i] in root.scheme-ids: SelectableRow {
                         label-text: root.scheme-names[i];
-                        highlighted: id == BrowserLogic.settings-theme-scheme;
-                        show-dot: id == BrowserLogic.settings-theme-scheme;
-                        clicked => { BrowserLogic.set-theme-scheme(id); }
+                        highlighted: id == SettingsLogic.settings-theme-scheme;
+                        show-dot: id == SettingsLogic.settings-theme-scheme;
+                        clicked => { SettingsLogic.set-theme-scheme(id); }
                     }
                 }
 
-                if BrowserLogic.settings-theme-scheme != "system": FieldLabel {
+                if SettingsLogic.settings-theme-scheme != "system": FieldLabel {
                     text: "Variant";
                 }
 
-                if BrowserLogic.settings-theme-scheme != "system": SegmentedControl {
+                if SettingsLogic.settings-theme-scheme != "system": SegmentedControl {
                     options: root.variant-names;
-                    selected: root.variant-index(BrowserLogic.settings-theme-scheme, BrowserLogic.settings-theme-variant);
-                    changed(index) => { BrowserLogic.set-theme-variant(root.variant-ids[index]); }
+                    selected: root.variant-index(SettingsLogic.settings-theme-scheme, SettingsLogic.settings-theme-variant);
+                    changed(index) => { SettingsLogic.set-theme-variant(root.variant-ids[index]); }
                 }
 
                 FieldLabel {
@@ -133,11 +133,11 @@ export component SettingsPage inherits BrowserPage {
 
                 SegmentedControl {
                     options: ["System", "Theme default"];
-                    selected: BrowserLogic.settings-accent-color == "system"
+                    selected: SettingsLogic.settings-accent-color == "system"
                         ? 0
-                        : ((BrowserLogic.settings-accent-color == "default" || BrowserLogic.settings-accent-color == "") ? 1 : -1);
+                        : ((SettingsLogic.settings-accent-color == "default" || SettingsLogic.settings-accent-color == "") ? 1 : -1);
                     changed(index) => {
-                        BrowserLogic.set-accent-color(index == 0 ? "system" : "default");
+                        SettingsLogic.set-accent-color(index == 0 ? "system" : "default");
                     }
                 }
 
@@ -150,8 +150,8 @@ export component SettingsPage inherits BrowserPage {
                         height: Metrics.touch;
                         accessible-role: radio-button;
                         accessible-label: root.accent-hexes[i];
-                        accessible-checked: BrowserLogic.settings-accent-color == root.accent-hexes[i];
-                        accessible-action-default => { BrowserLogic.set-accent-color(root.accent-hexes[i]); }
+                        accessible-checked: SettingsLogic.settings-accent-color == root.accent-hexes[i];
+                        accessible-action-default => { SettingsLogic.set-accent-color(root.accent-hexes[i]); }
 
                         Rectangle {
                             width: Metrics.bubble-button-size;
@@ -160,12 +160,12 @@ export component SettingsPage inherits BrowserPage {
                             y: (parent.height - self.height) / 2;
                             border-radius: self.width / 2;
                             background: swatch;
-                            border-width: BrowserLogic.settings-accent-color == root.accent-hexes[i] ? 3px : 0px;
+                            border-width: SettingsLogic.settings-accent-color == root.accent-hexes[i] ? 3px : 0px;
                             border-color: Colors.foreground;
                         }
 
                         TouchArea {
-                            clicked => { BrowserLogic.set-accent-color(root.accent-hexes[i]); }
+                            clicked => { SettingsLogic.set-accent-color(root.accent-hexes[i]); }
                         }
                     }
                 }
@@ -176,8 +176,8 @@ export component SettingsPage inherits BrowserPage {
 
                 SegmentedControl {
                     options: ["None", "4px", "8px", "12px", "Full"];
-                    selected: root.radius-index(BrowserLogic.settings-corner-radius);
-                    changed(index) => { BrowserLogic.set-corner-radius(root.radius-ids[index]); }
+                    selected: root.radius-index(SettingsLogic.settings-corner-radius);
+                    changed(index) => { SettingsLogic.set-corner-radius(root.radius-ids[index]); }
                 }
 
                 FieldLabel {
@@ -186,8 +186,8 @@ export component SettingsPage inherits BrowserPage {
 
                 SegmentedControl {
                     options: ["None", "0.5px", "1px", "2px"];
-                    selected: root.border-index(BrowserLogic.settings-border-width);
-                    changed(index) => { BrowserLogic.set-border-width(root.border-ids[index]); }
+                    selected: root.border-index(SettingsLogic.settings-border-width);
+                    changed(index) => { SettingsLogic.set-border-width(root.border-ids[index]); }
                 }
 
                 FieldLabel {
@@ -196,8 +196,8 @@ export component SettingsPage inherits BrowserPage {
 
                 SegmentedControl {
                     options: ["0.8x", "1.0x", "1.2x", "1.5x"];
-                    selected: root.scale-index(BrowserLogic.settings-ui-scale);
-                    changed(index) => { BrowserLogic.set-ui-scale(root.scale-ids[index]); }
+                    selected: root.scale-index(SettingsLogic.settings-ui-scale);
+                    changed(index) => { SettingsLogic.set-ui-scale(root.scale-ids[index]); }
                 }
 
                 FieldLabel {
@@ -206,8 +206,8 @@ export component SettingsPage inherits BrowserPage {
 
                 SegmentedControl {
                     options: ["None", "Fast", "Normal", "Slow"];
-                    selected: root.anim-index(BrowserLogic.settings-animation-speed);
-                    changed(index) => { BrowserLogic.set-animation-speed(root.anim-ids[index]); }
+                    selected: root.anim-index(SettingsLogic.settings-animation-speed);
+                    changed(index) => { SettingsLogic.set-animation-speed(root.anim-ids[index]); }
                 }
             }
 
@@ -220,9 +220,9 @@ export component SettingsPage inherits BrowserPage {
 
                     for name[i] in root.search-presets: SelectableRow {
                         label-text: name;
-                        highlighted: i == BrowserLogic.settings-search-preset;
-                        show-dot: i == BrowserLogic.settings-search-preset;
-                        clicked => { BrowserLogic.select-search-preset(i); }
+                        highlighted: i == SettingsLogic.settings-search-preset;
+                        show-dot: i == SettingsLogic.settings-search-preset;
+                        clicked => { SettingsLogic.select-search-preset(i); }
                     }
                 }
 
@@ -231,10 +231,10 @@ export component SettingsPage inherits BrowserPage {
                 }
 
                 MobileField {
-                    text <=> BrowserLogic.settings-search-url;
+                    text <=> SettingsLogic.settings-search-url;
                     placeholder: "https://example.com/search?q=%s";
-                    edited(url) => { BrowserLogic.set-search-url(url); }
-                    accepted(url) => { BrowserLogic.set-search-url(url); }
+                    edited(url) => { SettingsLogic.set-search-url(url); }
+                    accepted(url) => { SettingsLogic.set-search-url(url); }
                 }
             }
 
@@ -246,17 +246,17 @@ export component SettingsPage inherits BrowserPage {
                 }
 
                 MobileField {
-                    text <=> BrowserLogic.settings-home-url;
+                    text <=> SettingsLogic.settings-home-url;
                     placeholder: "https://servo.org";
-                    edited(url) => { BrowserLogic.set-home-url(url); }
-                    accepted(url) => { BrowserLogic.set-home-url(url); }
+                    edited(url) => { SettingsLogic.set-home-url(url); }
+                    accepted(url) => { SettingsLogic.set-home-url(url); }
                 }
 
                 SelectableRow {
                     label-text: "Restore the tabs of the previous session";
-                    highlighted: BrowserLogic.settings-restore-session;
-                    show-dot: BrowserLogic.settings-restore-session;
-                    clicked => { BrowserLogic.set-restore-session(!BrowserLogic.settings-restore-session); }
+                    highlighted: SettingsLogic.settings-restore-session;
+                    show-dot: SettingsLogic.settings-restore-session;
+                    clicked => { SettingsLogic.set-restore-session(!SettingsLogic.settings-restore-session); }
                 }
             }
 
@@ -269,12 +269,12 @@ export component SettingsPage inherits BrowserPage {
 
                     PillButton {
                         text: "Clear history";
-                        clicked => { BrowserLogic.clear-history(); }
+                        clicked => { SettingsLogic.clear-history(); }
                     }
 
                     PillButton {
                         text: "Clear bookmarks";
-                        clicked => { BrowserLogic.clear-bookmarks(); }
+                        clicked => { SettingsLogic.clear-bookmarks(); }
                     }
                 }
 
@@ -283,7 +283,7 @@ export component SettingsPage inherits BrowserPage {
                     PillButton {
                         text: "Clear cookies and cache";
                         text-color: Colors.danger;
-                        clicked => { BrowserLogic.clear-browsing-data(); }
+                        clicked => { SettingsLogic.clear-browsing-data(); }
                     }
                 }
             }
@@ -293,9 +293,9 @@ export component SettingsPage inherits BrowserPage {
 
                 SelectableRow {
                     label-text: "Let Firefox DevTools connect";
-                    highlighted: BrowserLogic.settings-remote-debugging;
-                    show-dot: BrowserLogic.settings-remote-debugging;
-                    clicked => { BrowserLogic.set-remote-debugging(!BrowserLogic.settings-remote-debugging); }
+                    highlighted: SettingsLogic.settings-remote-debugging;
+                    show-dot: SettingsLogic.settings-remote-debugging;
+                    clicked => { SettingsLogic.set-remote-debugging(!SettingsLogic.settings-remote-debugging); }
                 }
 
                 FieldLabel {

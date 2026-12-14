@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nitium_core::input::{self, BLANK_URL, InternalPage};
-use nitium_core::notes;
+use nitium_store::notes;
 use nitium_core::unix_now;
 
 use nitium_webview::{BrowserEvent, EngineConfig};

@@ -1,0 +1,19 @@
+[package]
+name = "nitium-store"
+description = "Persistent browser stores (SQLite, Tomet, Cotomet) for Nitium"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+nitium-core = { workspace = true }
+nitium-settings = { workspace = true }
+# --- Crates.io ---
+cotomet = { workspace = true }
+directories = { workspace = true }
+rusqlite = { workspace = true }
+tomet-ast = { workspace = true }
+tomet-ast-parser = { workspace = true }
+tomet-printer = { workspace = true }
+tomet-spelling = { workspace = true }

@@ -15,6 +15,7 @@ os-theme = ["origiri-theme/os"]
 [dependencies]
 nitium-core = { workspace = true }
 nitium-settings = { workspace = true }
+nitium-store = { workspace = true }
 nitium-webview = { workspace = true }
 origiri = { workspace = true }
 origiri-theme = { workspace = true }

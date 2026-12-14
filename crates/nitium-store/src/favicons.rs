@@ -159,7 +159,7 @@ impl FaviconCache {
 }
 
 fn now_unix_secs() -> i64 {
-    crate::unix_now() as i64
+    nitium_core::unix_now() as i64
 }
 
 fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {

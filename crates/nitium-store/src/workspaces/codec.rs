@@ -5,7 +5,7 @@ use tomet_ast::{
     PlainValue, Section, Text, Tuple, Value,
 };
 
-use crate::input::{is_pinnable_url, without_fragment};
+use nitium_core::input::{is_pinnable_url, without_fragment};
 
 use super::tree::{Workspace, WorkspaceNode};
 

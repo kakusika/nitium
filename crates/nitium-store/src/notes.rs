@@ -53,8 +53,8 @@ impl Note {
     }
 }
 
-pub use crate::id::{generate_id as generate_note_id, is_valid_id as is_valid_note_id};
-pub use crate::time::{format_display_date, format_iso8601_utc, parse_iso8601_utc};
+pub use nitium_core::id::{generate_id as generate_note_id, is_valid_id as is_valid_note_id};
+pub use nitium_core::time::{format_display_date, format_iso8601_utc, parse_iso8601_utc};
 
 /// Encodes a [`Note`] as a Tomet (`.tmt`) file: `::kind` + `::meta` header,
 /// blank line, then raw UTF-8 body so arbitrary in-progress text never corrupts parsing.

@@ -10,11 +10,7 @@ import {
     VerticalTabBar,
 } from "@origiri/widgets.slint";
 import { TablerIcons } from "@origiri-icons/icons.slint";
-import {
-    Tokens,
-    Ground,
-    BrowserLogic,
-} from "@nitium_shell";
+import { Tokens, Ground, SettingsLogic } from "@nitium_shell";
 
 /// A label above a field in a settings section.
 component FieldLabel inherits Text {
@@ -68,8 +64,8 @@ component ShapeSection inherits Section {
             { id: "large", label: "Large (12px)" },
             { id: "circle", label: "Full" },
         ];
-        synced-id: BrowserLogic.settings-corner-radius;
-        selected(id) => { BrowserLogic.set-corner-radius(id); }
+        synced-id: SettingsLogic.settings-corner-radius;
+        selected(id) => { SettingsLogic.set-corner-radius(id); }
     }
 
     FieldLabel {
@@ -83,8 +79,8 @@ component ShapeSection inherits Section {
             { id: "default", label: "Default (1px)" },
             { id: "thick", label: "Thick (2px)" },
         ];
-        synced-id: BrowserLogic.settings-border-width;
-        selected(id) => { BrowserLogic.set-border-width(id); }
+        synced-id: SettingsLogic.settings-border-width;
+        selected(id) => { SettingsLogic.set-border-width(id); }
     }
 }
 
@@ -104,8 +100,8 @@ component DensityMotionSection inherits Section {
             { id: "1.2", label: "1.2x" },
             { id: "1.5", label: "1.5x" },
         ];
-        synced-id: BrowserLogic.settings-ui-scale;
-        selected(id) => { BrowserLogic.set-ui-scale(id); }
+        synced-id: SettingsLogic.settings-ui-scale;
+        selected(id) => { SettingsLogic.set-ui-scale(id); }
     }
 
     FieldLabel {
@@ -119,8 +115,8 @@ component DensityMotionSection inherits Section {
             { id: "normal", label: "Normal" },
             { id: "slow", label: "Slow" },
         ];
-        synced-id: BrowserLogic.settings-animation-speed;
-        selected(id) => { BrowserLogic.set-animation-speed(id); }
+        synced-id: SettingsLogic.settings-animation-speed;
+        selected(id) => { SettingsLogic.set-animation-speed(id); }
     }
 }
 
@@ -246,8 +242,8 @@ export component SettingsPage inherits Rectangle {
                 vertical-stretch: 1;
             }
 
-            if BrowserLogic.settings-status != "": Text {
-                text: BrowserLogic.settings-status;
+            if SettingsLogic.settings-status != "": Text {
+                text: SettingsLogic.settings-status;
                 color: Tokens.on(Ground.background).text-secondary;
                 font-size: Tokens.font-size-small;
                 wrap: word-wrap;
@@ -286,7 +282,7 @@ export component SettingsPage inherits Rectangle {
                                 alignment: center;
                                 ActionButton {
                                     text: "Reset appearance";
-                                    clicked => { BrowserLogic.reset-appearance(); }
+                                    clicked => { SettingsLogic.reset-appearance(); }
                                 }
                             }
                         }
@@ -300,7 +296,7 @@ export component SettingsPage inherits Rectangle {
                             }
 
                             SyncedToggleGroup {
-                                items: BrowserLogic.settings-system-scheme-available
+                                items: SettingsLogic.settings-system-scheme-available
                                     ? [
                                         { id: "system", label: "System" },
                                         { id: "origiri", label: "Origiri" },
@@ -318,11 +314,11 @@ export component SettingsPage inherits Rectangle {
                                         { id: "catppuccin", label: "Catppuccin" },
                                         { id: "flexoki", label: "Flexoki" },
                                     ];
-                                synced-id: BrowserLogic.settings-theme-scheme;
-                                selected(id) => { BrowserLogic.set-theme-scheme(id); }
+                                synced-id: SettingsLogic.settings-theme-scheme;
+                                selected(id) => { SettingsLogic.set-theme-scheme(id); }
                             }
 
-                            if root.scheme-description(BrowserLogic.settings-theme-scheme) != "": Rectangle {
+                            if root.scheme-description(SettingsLogic.settings-theme-scheme) != "": Rectangle {
                                 background: Tokens.surface-raised;
                                 border-radius: Tokens.corner-radius;
 
@@ -330,7 +326,7 @@ export component SettingsPage inherits Rectangle {
                                     padding: Tokens.spacing-medium;
 
                                     Text {
-                                        text: root.scheme-description(BrowserLogic.settings-theme-scheme);
+                                        text: root.scheme-description(SettingsLogic.settings-theme-scheme);
                                         color: Tokens.on(Ground.raised).text-secondary;
                                         font-size: Tokens.font-size-small;
                                         wrap: word-wrap;
@@ -338,12 +334,12 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            if BrowserLogic.settings-theme-scheme != "system": FieldLabel {
+                            if SettingsLogic.settings-theme-scheme != "system": FieldLabel {
                                 text: "Variant";
                             }
 
-                            if BrowserLogic.settings-theme-scheme != "system": SyncedToggleGroup {
-                                items: BrowserLogic.settings-theme-scheme == "origiri"
+                            if SettingsLogic.settings-theme-scheme != "system": SyncedToggleGroup {
+                                items: SettingsLogic.settings-theme-scheme == "origiri"
                                     ? [
                                         { id: "dark", label: "Dark" },
                                         { id: "origiri-rice-card", label: "Rice Card" },
@@ -353,8 +349,8 @@ export component SettingsPage inherits Rectangle {
                                         { id: "dark", label: "Dark" },
                                         { id: "light", label: "Light" },
                                     ];
-                                synced-id: BrowserLogic.settings-theme-variant;
-                                selected(id) => { BrowserLogic.set-theme-variant(id); }
+                                synced-id: SettingsLogic.settings-theme-variant;
+                                selected(id) => { SettingsLogic.set-theme-variant(id); }
                             }
 
                             FieldLabel {
@@ -372,8 +368,8 @@ export component SettingsPage inherits Rectangle {
                                             { id: "system", label: "System" },
                                             { id: "default", label: "Theme default" },
                                         ];
-                                        synced-id: root.accent-mode(BrowserLogic.settings-accent-color);
-                                        selected(id) => { BrowserLogic.set-accent-color(id); }
+                                        synced-id: root.accent-mode(SettingsLogic.settings-accent-color);
+                                        selected(id) => { SettingsLogic.set-accent-color(id); }
                                     }
                                 }
 
@@ -382,8 +378,8 @@ export component SettingsPage inherits Rectangle {
                                     ColorSwatchRow {
                                         ground: Ground.surface;
                                         swatches: root.accent-colors;
-                                        selected-color: root.accent-color(BrowserLogic.settings-accent-color);
-                                        picked(index) => { BrowserLogic.set-accent-color(root.accent-hexes[index]); }
+                                        selected-color: root.accent-color(SettingsLogic.settings-accent-color);
+                                        picked(index) => { SettingsLogic.set-accent-color(root.accent-hexes[index]); }
                                     }
                                 }
                             }
@@ -402,8 +398,8 @@ export component SettingsPage inherits Rectangle {
                                     { id: "horizontal", label: "Horizontal" },
                                     { id: "vertical", label: "Vertical" },
                                 ];
-                                synced-id: BrowserLogic.settings-tab-bar-layout;
-                                selected(id) => { BrowserLogic.set-tab-bar-layout(id); }
+                                synced-id: SettingsLogic.settings-tab-bar-layout;
+                                selected(id) => { SettingsLogic.set-tab-bar-layout(id); }
                             }
                         }
 
@@ -496,8 +492,8 @@ export component SettingsPage inherits Rectangle {
                                     { id: "5", label: "Ecosia" },
                                     { id: "6", label: "Custom" },
                                 ];
-                                synced-id: "\{BrowserLogic.settings-search-preset}";
-                                selected(id) => { BrowserLogic.select-search-preset(id.to-float()); }
+                                synced-id: "\{SettingsLogic.settings-search-preset}";
+                                selected(id) => { SettingsLogic.select-search-preset(id.to-float()); }
                             }
 
                             FieldLabel {
@@ -505,10 +501,10 @@ export component SettingsPage inherits Rectangle {
                             }
 
                             TextField {
-                                text <=> BrowserLogic.settings-search-url;
+                                text <=> SettingsLogic.settings-search-url;
                                 placeholder-text: "https://example.com/search?q=%s";
-                                edited(url) => { BrowserLogic.set-search-url(url); }
-                                accepted => { BrowserLogic.set-search-url(self.text); }
+                                edited(url) => { SettingsLogic.set-search-url(url); }
+                                accepted => { SettingsLogic.set-search-url(self.text); }
                             }
                         }
 
@@ -521,16 +517,16 @@ export component SettingsPage inherits Rectangle {
                             }
 
                             TextField {
-                                text <=> BrowserLogic.settings-home-url;
+                                text <=> SettingsLogic.settings-home-url;
                                 placeholder-text: "https://servo.org";
-                                edited(url) => { BrowserLogic.set-home-url(url); }
-                                accepted => { BrowserLogic.set-home-url(self.text); }
+                                edited(url) => { SettingsLogic.set-home-url(url); }
+                                accepted => { SettingsLogic.set-home-url(self.text); }
                             }
 
                             ToggleSwitch {
                                 text: "Restore the tabs of the previous session";
-                                checked <=> BrowserLogic.settings-restore-session;
-                                toggled(checked) => { BrowserLogic.set-restore-session(checked); }
+                                checked <=> SettingsLogic.settings-restore-session;
+                                toggled(checked) => { SettingsLogic.set-restore-session(checked); }
                             }
                         }
 
@@ -547,7 +543,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Browsing history";
                                 description: "Remove visited pages from your history list.";
                                 action-text: "Clear history";
-                                clicked => { BrowserLogic.clear-history(); }
+                                clicked => { SettingsLogic.clear-history(); }
                             }
 
                             Separator {
@@ -558,7 +554,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Bookmarks";
                                 description: "Remove all saved bookmarks.";
                                 action-text: "Clear bookmarks";
-                                clicked => { BrowserLogic.clear-bookmarks(); }
+                                clicked => { SettingsLogic.clear-bookmarks(); }
                             }
 
                             Separator {
@@ -570,7 +566,7 @@ export component SettingsPage inherits Rectangle {
                                 description: "Clear site storage, cookies, and cached files.";
                                 action-text: "Clear data";
                                 emphasis: ButtonEmphasis.destructive;
-                                clicked => { BrowserLogic.clear-browsing-data(); }
+                                clicked => { SettingsLogic.clear-browsing-data(); }
                             }
                         }
 
@@ -585,8 +581,8 @@ export component SettingsPage inherits Rectangle {
 
                             ToggleSwitch {
                                 text: "Let Firefox DevTools connect";
-                                checked <=> BrowserLogic.settings-remote-debugging;
-                                toggled(checked) => { BrowserLogic.set-remote-debugging(checked); }
+                                checked <=> SettingsLogic.settings-remote-debugging;
+                                toggled(checked) => { SettingsLogic.set-remote-debugging(checked); }
                             }
 
                             FieldLabel {

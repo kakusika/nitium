@@ -1,9 +1,9 @@
 //! Workspace switching, preloading, search, and `.tmt` persistence.
 
 use nitium_core::input::{self, BLANK_URL};
-use nitium_core::session::{Session, SessionTab, reconcile_workspace_session};
+use nitium_store::session::{Session, SessionTab, reconcile_workspace_session};
 use nitium_core::tabs::TabList;
-use nitium_core::workspaces::{Workspace, Workspaces};
+use nitium_store::workspaces::{Workspace, Workspaces};
 use crate::WorkspaceInfo;
 
 use super::BrowserApp;
@@ -84,7 +84,7 @@ impl BrowserApp {
 
     pub(super) fn touch_workspace_mru(&self, id: &str) {
         if let Some(profile) = &self.profile
-            && let Err(err) = nitium_core::session::touch_workspace_used(profile, id)
+            && let Err(err) = nitium_store::session::touch_workspace_used(profile, id)
         {
             eprintln!("nitium: cannot update workspace MRU for {id}: {err}");
         }
@@ -239,7 +239,7 @@ impl BrowserApp {
             if let Err(err) = Workspaces::delete_workspace_file(profile, id) {
                 eprintln!("nitium: cannot delete workspace {id}: {err}");
             }
-            if let Err(err) = nitium_core::session::delete_workspace_state(profile, id) {
+            if let Err(err) = nitium_store::session::delete_workspace_state(profile, id) {
                 eprintln!("nitium: cannot delete workspace session {id}: {err}");
             }
         }

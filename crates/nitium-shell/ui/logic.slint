@@ -2,8 +2,8 @@ import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem,
 
 export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow }
 
-/// Browser state owned by the application (tabs, address bar) and the user
-/// intents the UI raises. The Rust side implements every callback.
+/// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
+/// and user intents raised by the UI.
 export global BrowserLogic {
     in property <[TabInfo]> tabs;
     in property <[SidebarPinnedRow]> sidebar-pinned-rows;
@@ -32,6 +32,64 @@ export global BrowserLogic {
     in-out property <bool> find-focused;
     /// "3/12", "No matches", or empty.
     in property <string> find-status;
+
+    callback find-changed(string);
+    callback find-next();
+    callback find-previous();
+    callback find-close();
+    callback reset-zoom();
+
+    callback new-tab();
+    callback toggle-bookmark();
+    /// The user changed the address text (not raised for programmatic changes).
+    callback address-edited(string);
+    callback close-tab(int);
+    callback select-tab(int);
+    callback toggle-pin-tab(int);
+    callback toggle-pin-active-tab();
+    callback update-tab-meta(int, string, string);
+    callback reload-tab(int);
+    callback duplicate-tab(int);
+    callback close-other-tabs(int);
+    callback reorder-tab(int, int);
+    callback move-tab-to-folder(int, string);
+    callback toggle-folder(string);
+    callback create-folder(string);
+    callback rename-folder(string, string);
+    callback delete-folder(string);
+
+    callback select-workspace(string);
+    callback create-workspace(string);
+    callback rename-workspace(string, string);
+    callback remove-workspace(string);
+    callback workspace-search-changed(string);
+    callback workspace-search-accept(string);
+    callback toggle-sidebar();
+    callback navigate(string);
+    callback back();
+    callback forward();
+    callback reload();
+    /// Returns true when the key press was an application shortcut and must
+    /// not reach the page.
+    callback shortcut(KeyEvent) -> bool;
+
+    // Requests raised by the Rust controller, implemented by the window.
+    callback focus-address();
+    callback focus-content();
+    callback focus-find();
+
+    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"note"`).
+    in property <string> active-page: "";
+    callback open-settings();
+    callback open-bookmarks();
+    callback open-history();
+    callback open-notes();
+    callback create-note();
+}
+
+/// Engine-driven page overlays: JavaScript/permission/auth dialogs, `<input type=color>`,
+/// tooltips, and context/`<select>` popup menus.
+export global PageControlsLogic {
     // A question from the page (script dialog, permission, HTTP authentication).
     // kind: 0 alert, 1 confirm, 2 prompt, 3 permission, 4 authentication.
     in property <bool> dialog-visible;
@@ -40,6 +98,8 @@ export global BrowserLogic {
     in property <string> dialog-message;
     in-out property <string> dialog-input;
     in-out property <string> dialog-password;
+    /// Opens the dialog for the question now in `dialog-*` (again, if one was just answered).
+    callback show-dialog();
     callback dialog-accept();
     callback dialog-cancel();
 
@@ -70,72 +130,10 @@ export global BrowserLogic {
     in property <length> menu-height;
     callback menu-activate(int);
     callback menu-dismiss();
+}
 
-    callback find-changed(string);
-    callback find-next();
-    callback find-previous();
-    callback find-close();
-    callback reset-zoom();
-
-    callback new-tab();
-    callback toggle-bookmark();
-    /// The user changed the address text (not raised for programmatic changes).
-    callback address-edited(string);
-    callback close-tab(int);
-    callback select-tab(int);
-    callback toggle-pin-tab(int);
-    callback toggle-pin-active-tab();
-    callback update-tab-meta(int, string, string);
-    callback reload-tab(int);
-    callback duplicate-tab(int);
-    callback close-other-tabs(int);
-    callback reorder-tab(int, int);
-    callback move-tab-to-folder(int, string);
-    callback toggle-folder(string);
-    callback create-folder(string);
-    callback rename-folder(string, string);
-    callback delete-folder(string);
-
-    // Bookmark popover (URL-global title, note, tags in bookmark.ctmt).
-    in-out property <bool> bookmark-popover-open: false;
-    in-out property <string> bookmark-popover-url: "";
-    in-out property <string> bookmark-popover-title: "";
-    in-out property <string> bookmark-popover-note: "";
-    in-out property <string> bookmark-popover-tags: "";
-    callback open-bookmark-popover();
-    callback save-bookmark-popover(string, string, string);
-    callback remove-bookmark-popover();
-    callback select-workspace(string);
-    callback create-workspace(string);
-    callback rename-workspace(string, string);
-    callback remove-workspace(string);
-    callback workspace-search-changed(string);
-    callback workspace-search-accept(string);
-    callback toggle-sidebar();
-    callback navigate(string);
-    callback back();
-    callback forward();
-    callback reload();
-    /// Returns true when the key press was an application shortcut and must
-    /// not reach the page.
-    callback shortcut(KeyEvent) -> bool;
-
-    // Requests raised by the Rust controller, implemented by the window.
-    callback focus-address();
-    callback focus-content();
-    callback focus-find();
-    /// Opens the dialog for the question now in `dialog-*` (again, if one was just answered).
-    callback show-dialog();
-
-    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"note"`).
-    in property <string> active-page: "";
-    callback open-settings();
-    callback open-bookmarks();
-    callback open-history();
-    callback open-notes();
-    callback create-note();
-
-    // Settings page (live auto-saved state kept in sync by Rust).
+/// Live auto-saved user settings synchronized with `nitium-settings`.
+export global SettingsLogic {
     in property <bool> settings-system-scheme-available: false;
     in-out property <string> settings-home-url: "";
     in-out property <string> settings-search-url: "";
@@ -170,6 +168,19 @@ export global BrowserLogic {
     callback clear-history();
     callback clear-bookmarks();
     callback clear-browsing-data();
+}
+
+/// User library state: bookmark popover, bookmarks page, history page, and notes/editor.
+export global LibraryLogic {
+    // Bookmark popover (URL-global title, note, tags in bookmark.ctmt).
+    in-out property <bool> bookmark-popover-open: false;
+    in-out property <string> bookmark-popover-url: "";
+    in-out property <string> bookmark-popover-title: "";
+    in-out property <string> bookmark-popover-note: "";
+    in-out property <string> bookmark-popover-tags: "";
+    callback open-bookmark-popover();
+    callback save-bookmark-popover(string, string, string);
+    callback remove-bookmark-popover();
 
     // Bookmarks page
     in property <[BookmarkItem]> bookmarks-list;
@@ -200,7 +211,7 @@ export global BrowserLogic {
     in property <string> active-note-id: "";
     in-out property <string> active-note-title: "";
     in-out property <string> active-note-body: "";
-    in property <string> active-note-status: "";
+    in-out property <string> active-note-status: "";
     callback edit-note-title(string);
     callback edit-note-body(string);
     callback delete-active-note();

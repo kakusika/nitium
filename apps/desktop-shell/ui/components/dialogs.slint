@@ -10,27 +10,27 @@ import {
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
-import { Tokens, Ground, MenuRow, BrowserLogic } from "@nitium_shell";
+import { Tokens, Ground, MenuRow, PageControlsLogic } from "@nitium_shell";
 
 export component PageDialog inherits ModalDialog {
     // 0 alert, 1 confirm, 2 prompt, 3 permission, 4 sign-in.
-    property <int> kind: BrowserLogic.dialog-kind;
+    property <int> kind: PageControlsLogic.dialog-kind;
     property <bool> asks-text: root.kind == 2 || root.kind == 4;
     // Bumped to focus the first field: it lives in an `if`, where focusing from its
     // own `init` does not take, so the default button's `init` asks instead.
     property <int> field-focus-requests;
 
-    title: BrowserLogic.dialog-title;
+    title: PageControlsLogic.dialog-title;
     dialog-width: 440px;
-    cancelled => { BrowserLogic.dialog-cancel(); }
+    cancelled => { PageControlsLogic.dialog-cancel(); }
 
     function accept() {
         root.close();
-        BrowserLogic.dialog-accept();
+        PageControlsLogic.dialog-accept();
     }
 
     Text {
-        text: BrowserLogic.dialog-message;
+        text: PageControlsLogic.dialog-message;
         color: Tokens.on(Ground.raised).text-secondary;
         font-size: Tokens.font-size-normal;
         wrap: word-wrap;
@@ -44,13 +44,13 @@ export component PageDialog inherits ModalDialog {
             self.focus();
             self.select-all();
         }
-        text <=> BrowserLogic.dialog-input;
+        text <=> PageControlsLogic.dialog-input;
         placeholder-text: root.kind == 4 ? "User name" : "";
         accepted => { root.accept(); }
     }
 
     if root.kind == 4: TextField {
-        text <=> BrowserLogic.dialog-password;
+        text <=> PageControlsLogic.dialog-password;
         placeholder-text: "Password";
         input-type: InputType.password;
         accepted => { root.accept(); }
@@ -101,22 +101,22 @@ export component ColorDialog inherits ModalDialog {
         #1e293b, #475569, #94a3b8, #e2e8f0, #ffffff,
     ];
     // Reported so the hex field can follow the wheel and the presets.
-    property <color> color: BrowserLogic.color-picker-color;
-    changed color => { BrowserLogic.color-picker-color-changed(self.color); }
+    property <color> color: PageControlsLogic.color-picker-color;
+    changed color => { PageControlsLogic.color-picker-color-changed(self.color); }
 
     title: "Choose a color";
     dialog-width: 260px;
-    cancelled => { BrowserLogic.color-picker-cancel(); }
+    cancelled => { PageControlsLogic.color-picker-cancel(); }
 
     ColorWheel {
         height: self.width;
-        color <=> BrowserLogic.color-picker-color;
+        color <=> PageControlsLogic.color-picker-color;
     }
 
     Rectangle {
         height: 32px;
         border-radius: Tokens.corner-radius;
-        background: BrowserLogic.color-picker-color;
+        background: PageControlsLogic.color-picker-color;
         border-width: Tokens.border-width;
         border-color: Tokens.on(Ground.raised).border;
     }
@@ -127,8 +127,8 @@ export component ColorDialog inherits ModalDialog {
             ground: Ground.raised;
             swatches: root.presets;
             columns: 5;
-            selected-color: BrowserLogic.color-picker-color;
-            picked(index) => { BrowserLogic.color-picker-color = root.presets[index]; }
+            selected-color: PageControlsLogic.color-picker-color;
+            picked(index) => { PageControlsLogic.color-picker-color = root.presets[index]; }
         }
     }
 
@@ -147,12 +147,12 @@ export component ColorDialog inherits ModalDialog {
             horizontal-stretch: 1;
             alignment: center;
             TextField {
-                text <=> BrowserLogic.color-picker-hex;
+                text <=> PageControlsLogic.color-picker-hex;
                 placeholder-text: "#rrggbb";
-                edited(text) => { BrowserLogic.color-picker-hex-edited(text); }
+                edited(text) => { PageControlsLogic.color-picker-hex-edited(text); }
                 accepted => {
                     root.close();
-                    BrowserLogic.color-picker-accept(BrowserLogic.color-picker-color);
+                    PageControlsLogic.color-picker-accept(PageControlsLogic.color-picker-color);
                 }
             }
         }
@@ -183,7 +183,7 @@ export component ColorDialog inherits ModalDialog {
                 init => { self.focus(); }
                 clicked => {
                     root.close();
-                    BrowserLogic.color-picker-accept(BrowserLogic.color-picker-color);
+                    PageControlsLogic.color-picker-accept(PageControlsLogic.color-picker-color);
                 }
             }
         }
@@ -204,23 +204,23 @@ export component MenuLayer inherits Rectangle {
     TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                BrowserLogic.menu-dismiss();
+                PageControlsLogic.menu-dismiss();
             }
         }
     }
 
     Raised {
-        width: min(max(BrowserLogic.menu-width, 180px), root.width - 8px);
-        height: min(BrowserLogic.menu-height, root.height - 8px);
-        x: max(4px, min(root.origin-x + BrowserLogic.menu-x, root.width - self.width - 4px));
-        y: max(4px, min(root.origin-y + BrowserLogic.menu-y, root.height - self.height - 4px));
+        width: min(max(PageControlsLogic.menu-width, 180px), root.width - 8px);
+        height: min(PageControlsLogic.menu-height, root.height - 8px);
+        x: max(4px, min(root.origin-x + PageControlsLogic.menu-x, root.width - self.width - 4px));
+        y: max(4px, min(root.origin-y + PageControlsLogic.menu-y, root.height - self.height - 4px));
         clip: true;
 
         Flickable {
             VerticalLayout {
                 padding: Tokens.spacing-small;
 
-                for row[i] in BrowserLogic.menu-rows: Rectangle {
+                for row[i] in PageControlsLogic.menu-rows: Rectangle {
                     height: row.separator ? Tokens.spacing-medium + Tokens.border-width : root.row-height;
 
                     if row.separator: Separator {
@@ -257,7 +257,7 @@ export component MenuLayer inherits Rectangle {
                         row-touch := TouchArea {
                             enabled: row.enabled && !row.heading;
                             mouse-cursor: pointer;
-                            clicked => { BrowserLogic.menu-activate(i); }
+                            clicked => { PageControlsLogic.menu-activate(i); }
                         }
                     }
                 }

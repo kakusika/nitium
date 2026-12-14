@@ -10,7 +10,7 @@ import {
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
-import { Tokens, Ground, TabInfo, WorkspaceInfo, BrowserLogic } from "@nitium_shell";
+import { Tokens, Ground, TabInfo, WorkspaceInfo, BrowserLogic, LibraryLogic } from "@nitium_shell";
 
 export component WorkspaceMenu inherits Rectangle {
     in property <length> anchor-x;
@@ -596,7 +596,7 @@ export component BookmarkPopover inherits Rectangle {
             }
 
             Text {
-                text: BrowserLogic.bookmark-popover-url;
+                text: LibraryLogic.bookmark-popover-url;
                 color: Tokens.on(Ground.raised).text-secondary;
                 font-size: Tokens.font-size-small;
                 overflow: elide;
@@ -610,17 +610,17 @@ export component BookmarkPopover inherits Rectangle {
 
             TextField {
                 height: Tokens.control-height;
-                text <=> BrowserLogic.bookmark-popover-title;
+                text <=> LibraryLogic.bookmark-popover-title;
                 placeholder-text: "Page title";
                 init => {
                     self.focus();
                     self.select-all();
                 }
                 accepted => {
-                    BrowserLogic.save-bookmark-popover(
-                        BrowserLogic.bookmark-popover-title,
-                        BrowserLogic.bookmark-popover-note,
-                        BrowserLogic.bookmark-popover-tags,
+                    LibraryLogic.save-bookmark-popover(
+                        LibraryLogic.bookmark-popover-title,
+                        LibraryLogic.bookmark-popover-note,
+                        LibraryLogic.bookmark-popover-tags,
                     );
                 }
             }
@@ -633,7 +633,7 @@ export component BookmarkPopover inherits Rectangle {
 
             TextEdit {
                 height: 84px;
-                text <=> BrowserLogic.bookmark-popover-note;
+                text <=> LibraryLogic.bookmark-popover-note;
                 wrap: word-wrap;
             }
 
@@ -645,13 +645,13 @@ export component BookmarkPopover inherits Rectangle {
 
             TextField {
                 height: Tokens.control-height;
-                text <=> BrowserLogic.bookmark-popover-tags;
+                text <=> LibraryLogic.bookmark-popover-tags;
                 placeholder-text: "paper, reference, baseline";
                 accepted => {
-                    BrowserLogic.save-bookmark-popover(
-                        BrowserLogic.bookmark-popover-title,
-                        BrowserLogic.bookmark-popover-note,
-                        BrowserLogic.bookmark-popover-tags,
+                    LibraryLogic.save-bookmark-popover(
+                        LibraryLogic.bookmark-popover-title,
+                        LibraryLogic.bookmark-popover-note,
+                        LibraryLogic.bookmark-popover-tags,
                     );
                 }
             }
@@ -661,7 +661,7 @@ export component BookmarkPopover inherits Rectangle {
 
                 ActionButton {
                     text: "Remove";
-                    clicked => { BrowserLogic.remove-bookmark-popover(); }
+                    clicked => { LibraryLogic.remove-bookmark-popover(); }
                 }
 
                 Rectangle { horizontal-stretch: 1; }
@@ -675,10 +675,10 @@ export component BookmarkPopover inherits Rectangle {
                     text: "Done";
                     emphasis: ButtonEmphasis.primary;
                     clicked => {
-                        BrowserLogic.save-bookmark-popover(
-                            BrowserLogic.bookmark-popover-title,
-                            BrowserLogic.bookmark-popover-note,
-                            BrowserLogic.bookmark-popover-tags,
+                        LibraryLogic.save-bookmark-popover(
+                            LibraryLogic.bookmark-popover-title,
+                            LibraryLogic.bookmark-popover-note,
+                            LibraryLogic.bookmark-popover-tags,
                         );
                     }
                 }

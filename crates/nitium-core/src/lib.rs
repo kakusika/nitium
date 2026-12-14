@@ -1,24 +1,14 @@
-//! Browser logic that does not depend on Servo or Slint.
+//! Pure browser domain logic with zero external crate dependencies.
 //!
 //! Everything here is plain data and pure functions so it can be tested quickly
-//! (`cargo test -p nitium-core`) without building the rendering engine.
+//! (`cargo test -p nitium-core`) without building any UI, storage, or rendering engine.
 
-pub mod bookmarks;
-pub mod favicons;
 pub mod find;
-pub mod history;
 pub mod id;
 pub mod input;
-pub mod notes;
-pub mod profile;
-pub mod session;
-pub mod settings;
 pub mod shortcuts;
-pub mod storage;
-pub mod suggestions;
 pub mod tabs;
 pub mod time;
-pub mod workspaces;
 pub mod zoom;
 
 /// Seconds since the Unix epoch. Stores take the time as a parameter so tests stay deterministic.

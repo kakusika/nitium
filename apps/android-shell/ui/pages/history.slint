@@ -1,7 +1,7 @@
 import { TablerIcons } from "@origiri-icons/icons.slint";
 import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
 import { Card, Divider, PillButton, ScrollView, SelectableRow } from "@origiri-mobile/widgets.slint";
-import { HistoryItem, BrowserLogic } from "@nitium_shell";
+import { HistoryItem, LibraryLogic } from "@nitium_shell";
 import { BrowserPage, PageHeader, MobileField, EmptyNote, LinkActions } from "../components/common.slint";
 
 export component HistoryPage inherits Rectangle {
@@ -16,7 +16,7 @@ export component HistoryPage inherits Rectangle {
                 PillButton {
                     text: "Clear all";
                     text-color: Colors.danger;
-                    clicked => { BrowserLogic.clear-all-history(); }
+                    clicked => { LibraryLogic.clear-all-history(); }
                 }
             }
         }
@@ -25,23 +25,23 @@ export component HistoryPage inherits Rectangle {
             placeholder: "Search history";
             icon: TablerIcons.search;
             has-icon: true;
-            text <=> BrowserLogic.history-filter;
-            edited(query) => { BrowserLogic.filter-history(query); }
+            text <=> LibraryLogic.history-filter;
+            edited(query) => { LibraryLogic.filter-history(query); }
         }
 
         ScrollView {
             vertical-stretch: 1;
 
             VerticalLayout {
-                for item in BrowserLogic.history-list: SelectableRow {
+                for item in LibraryLogic.history-list: SelectableRow {
                     leading-icon: TablerIcons.clock;
                     label-text: item.title != "" ? item.title : item.url;
                     long-press-enabled: true;
-                    clicked => { BrowserLogic.open-history-item(item.url); }
+                    clicked => { LibraryLogic.open-history-item(item.url); }
                     long-pressed => { root.action-url = item.url; }
                 }
 
-                if BrowserLogic.history-list.length == 0: EmptyNote {
+                if LibraryLogic.history-list.length == 0: EmptyNote {
                     text: "No history found.";
                 }
             }
@@ -52,8 +52,8 @@ export component HistoryPage inherits Rectangle {
         open: root.action-url != "";
         url: root.action-url;
         cancel => { root.action-url = ""; }
-        open-in-new-tab(url) => { BrowserLogic.open-history-new-tab(url); }
-        remove(url) => { BrowserLogic.remove-history-item(url); }
+        open-in-new-tab(url) => { LibraryLogic.open-history-new-tab(url); }
+        remove(url) => { LibraryLogic.remove-history-item(url); }
     }
 }
 

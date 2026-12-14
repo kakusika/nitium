@@ -6,7 +6,7 @@ use nitium_webview::controls::DeviceRect;
 use nitium_core::find::{self, FindCommand};
 use nitium_webview::ime::ImeAction;
 use nitium_core::input::{self, InternalPage};
-use nitium_core::notes;
+use nitium_store::notes;
 use nitium_core::shortcuts::{self, Modifiers, Shortcut};
 use nitium_core::unix_now;
 use nitium_core::zoom;
@@ -115,7 +115,7 @@ impl BrowserApp {
     pub(super) fn suggestions_for(&self, text: &str) -> Vec<SuggestionInfo> {
         let bookmarks = self.bookmarks.borrow();
         let history = self.history.borrow();
-        nitium_core::suggestions::collect(&bookmarks, &history, text, MAX_SUGGESTIONS)
+        nitium_store::suggestions::collect(&bookmarks, &history, text, MAX_SUGGESTIONS)
             .into_iter()
             .map(|s| SuggestionInfo {
                 title: s.title.into(),
@@ -148,7 +148,7 @@ impl BrowserApp {
             let Some(browser) = self.browser() else {
                 return false;
             };
-            if browser.get_menu_visible() {
+            if self.controls().is_some_and(|c| c.get_menu_visible()) {
                 self.menu_dismiss();
                 return true;
             }

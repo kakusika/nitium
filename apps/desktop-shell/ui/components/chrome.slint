@@ -1,0 +1,199 @@
+import {
+    ActionButton,
+    IconButton,
+    Raised,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, BrowserLogic } from "@nitium_shell";
+
+/// Workspace switcher button shared by the vertical sidebar and the horizontal tab strip.
+export component WorkspaceTrigger inherits Wash {
+    in property <bool> menu-open;
+    in property <bool> stretch-label: false;
+    callback toggled();
+
+    selected: root.menu-open;
+    highlighted: !root.menu-open && touch.has-hover;
+    accessible-role: button;
+    accessible-label: "Workspace: \{BrowserLogic.active-workspace-name}";
+    accessible-action-default => { root.toggled(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: root.stretch-label ? Tokens.spacing-medium : Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.stack-2;
+                colorize: root.menu-open ? Tokens.accent : Tokens.on(root.ground).text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: root.stretch-label ? 1 : 0;
+            max-width: root.stretch-label ? 1000px : 140px;
+            text: BrowserLogic.active-workspace-name;
+            color: root.menu-open ? Tokens.accent : Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 12px;
+                height: 12px;
+                source: TablerIcons.chevron-down;
+                colorize: Tokens.on(root.ground).text-secondary;
+            }
+        }
+    }
+}
+
+/// Back, Forward, and Reload navigation buttons shared by vertical and horizontal chrome.
+export component NavButtons inherits HorizontalLayout {
+    in property <Ground> ground: Ground.surface;
+    spacing: 2px;
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.arrow-left;
+        enabled: BrowserLogic.can-go-back;
+        accessible-label: "Back";
+        clicked => { BrowserLogic.back(); }
+    }
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.arrow-right;
+        enabled: BrowserLogic.can-go-forward;
+        accessible-label: "Forward";
+        clicked => { BrowserLogic.forward(); }
+    }
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.refresh;
+        accessible-label: "Reload";
+        clicked => { BrowserLogic.reload(); }
+    }
+}
+
+/// Compact zoom reset pill shown whenever page zoom differs from 100%.
+export component ZoomResetButton inherits VerticalLayout {
+    alignment: center;
+    ActionButton {
+        text: "\{BrowserLogic.zoom-percent}%";
+        accessible-label: "Reset zoom";
+        clicked => { BrowserLogic.reset-zoom(); }
+    }
+}
+
+/// Bookmarks, History, and Notes internal-page toggle buttons.
+export component LibraryNavButtons inherits HorizontalLayout {
+    in property <Ground> ground: Ground.surface;
+    spacing: 2px;
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.bookmark;
+        selected: BrowserLogic.active-page == "bookmarks";
+        accessible-label: "Bookmarks";
+        clicked => { BrowserLogic.open-bookmarks(); }
+    }
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.history;
+        selected: BrowserLogic.active-page == "history";
+        accessible-label: "History";
+        clicked => { BrowserLogic.open-history(); }
+    }
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.pencil;
+        selected: BrowserLogic.active-page == "notes" || BrowserLogic.active-page == "note";
+        accessible-label: "Notes";
+        clicked => { BrowserLogic.open-notes(); }
+    }
+}
+
+/// Address bar completion dropdown drawn above page content.
+export component SuggestionsDropdown inherits Raised {
+    height: BrowserLogic.suggestions.length * 34px + Tokens.spacing-small * 2;
+
+    VerticalLayout {
+        padding: Tokens.spacing-small;
+
+        // Rows do not take focus: the address bar keeps it while one is clicked.
+        for suggestion[i] in BrowserLogic.suggestions: Wash {
+            height: 34px;
+            ground: Ground.raised;
+            border-radius: Tokens.corner-radius;
+            selected: i == BrowserLogic.suggestion-index;
+            highlighted: row-touch.has-hover;
+
+            row-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { BrowserLogic.navigate(suggestion.url); }
+            }
+
+            HorizontalLayout {
+                padding-left: Tokens.spacing-medium;
+                padding-right: Tokens.spacing-medium;
+                spacing: Tokens.spacing-medium;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: suggestion.title;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    horizontal-stretch: 2;
+                    text: suggestion.url;
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+/// Floating ghost chip following the pointer while dragging a sidebar tab.
+export component TabDragGhost inherits Raised {
+    in property <string> label;
+
+    width: min(200px, drag-chip-text.preferred-width + Tokens.spacing-medium * 2);
+    height: 28px;
+    opacity: 0.92;
+
+    drag-chip-text := Text {
+        x: Tokens.spacing-medium;
+        width: parent.width - Tokens.spacing-medium * 2;
+        height: parent.height;
+        text: root.label;
+        color: Tokens.text-primary;
+        font-size: Tokens.font-size-small;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

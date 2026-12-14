@@ -17,25 +17,26 @@ use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use nitium_core::bookmarks::Bookmarks;
+use nitium_store::bookmarks::Bookmarks;
 use nitium_webview::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
-use nitium_core::favicons::FaviconCache;
-use nitium_core::history::History;
+use nitium_store::favicons::FaviconCache;
+use nitium_store::history::History;
 use nitium_webview::ime::ImeState;
 use nitium_core::input::{self, InternalPage};
-use nitium_core::notes::NotesStore;
-use nitium_core::profile::Profile;
-use nitium_core::session::{SessionTab, startup_pages};
-use nitium_core::settings::{Settings, SettingsExt};
+use nitium_store::notes::NotesStore;
+use nitium_store::profile::Profile;
+use nitium_store::session::{SessionTab, startup_pages};
+use nitium_store::settings::{Settings, SettingsExt};
 use nitium_core::tabs::{TabEntry, TabList};
-use nitium_core::workspaces::Workspaces;
+use nitium_store::workspaces::Workspaces;
 use nitium_core::zoom;
 use slint::{Global, Image, Model, ModelRc, VecModel};
 
 use nitium_webview::{DialogOwner, EngineFactory, WebEngine};
 
 use crate::{
-    BrowserLogic, MenuRow, SidebarPinnedRow, TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
+    BrowserLogic, LibraryLogic, MenuRow, PageControlsLogic, SettingsLogic, SidebarPinnedRow,
+    TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
 };
 
 use self::controls::Popup;
@@ -170,6 +171,9 @@ pub struct BrowserApp {
     pub(super) weak_self: Weak<BrowserApp>,
     pub(super) host: BrowserHost,
     browser: slint::Weak<BrowserLogic<'static>>,
+    controls: slint::Weak<PageControlsLogic<'static>>,
+    settings_ui: slint::Weak<SettingsLogic<'static>>,
+    library: slint::Weak<LibraryLogic<'static>>,
     webview: slint::Weak<WebviewLogic<'static>>,
     tokens: slint::Weak<Tokens<'static>>,
     pub(super) engine_factory: EngineFactory,
@@ -246,6 +250,18 @@ impl BrowserApp {
         self.browser.upgrade()
     }
 
+    pub fn controls(&self) -> Option<PageControlsLogic<'static>> {
+        self.controls.upgrade()
+    }
+
+    pub fn settings_ui(&self) -> Option<SettingsLogic<'static>> {
+        self.settings_ui.upgrade()
+    }
+
+    pub fn library(&self) -> Option<LibraryLogic<'static>> {
+        self.library.upgrade()
+    }
+
     pub fn webview(&self) -> Option<WebviewLogic<'static>> {
         self.webview.upgrade()
     }
@@ -256,9 +272,13 @@ impl BrowserApp {
 
     /// Wires every UI callback to the browser. The engine itself is created later,
     /// from [`Self::on_rendering_notifier`], once the GPU device exists.
+    #[allow(clippy::too_many_arguments)]
     pub fn install<'a>(
         host: BrowserHost,
         browser: BrowserLogic<'a>,
+        controls: PageControlsLogic<'a>,
+        settings_ui: SettingsLogic<'a>,
+        library: LibraryLogic<'a>,
         webview: WebviewLogic<'a>,
         tokens: Tokens<'a>,
         cli_args: Vec<String>,
@@ -290,6 +310,9 @@ impl BrowserApp {
             weak_self: weak.clone(),
             host,
             browser: browser.as_weak(),
+            controls: controls.as_weak(),
+            settings_ui: settings_ui.as_weak(),
+            library: library.as_weak(),
             webview: webview.as_weak(),
             tokens: tokens.as_weak(),
             engine_factory,
@@ -344,13 +367,16 @@ impl BrowserApp {
         browser.set_tabs(ModelRc::from(this.tabs.clone()));
         browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
         browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
-        browser.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
-        browser.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        controls.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
+        settings_ui.set_settings_system_scheme_available(crate::theme::system_scheme_available());
         this.preload_inactive_workspaces();
         this.sync_workspaces();
         this.sync_settings_ui();
 
         Self::wire_browser_callbacks(&this, &browser);
+        Self::wire_controls_callbacks(&this, &controls);
+        Self::wire_settings_callbacks(&this, &settings_ui);
+        Self::wire_library_callbacks(&this, &library);
         Self::wire_webview_callbacks(&this, &webview);
 
         this
@@ -391,6 +417,7 @@ impl BrowserApp {
             // Navigation, shortcuts, zoom & find
             on_navigate(|text| this.navigate(text.as_str())),
             on_address_edited(|text| this.address_edited(text.as_str())),
+            on_toggle_bookmark(|| this.toggle_bookmark()),
             on_back(|| this.with_web_engine(|engine| engine.go_back())),
             on_forward(|| this.with_web_engine(|engine| engine.go_forward())),
             on_reload(|| this.with_web_engine(|engine| engine.reload())),
@@ -401,7 +428,17 @@ impl BrowserApp {
             on_find_close(|| this.close_find()),
             on_reset_zoom(|| this.zoom_by(|_| zoom::DEFAULT)),
 
-            // Page controls (dialogs, menus, color picker)
+            // Built-in page openers
+            on_open_settings(|| this.open_internal_page(InternalPage::Settings)),
+            on_open_bookmarks(|| this.open_internal_page(InternalPage::Bookmarks)),
+            on_open_history(|| this.open_internal_page(InternalPage::History)),
+            on_open_notes(|| this.open_internal_page(InternalPage::Notes)),
+            on_create_note(|| this.create_and_open_note()),
+        });
+    }
+
+    fn wire_controls_callbacks(this: &Rc<Self>, controls: &PageControlsLogic<'_>) {
+        wire_callbacks!(controls, this, {
             on_dialog_accept(|| this.answer_dialog(true)),
             on_dialog_cancel(|| this.answer_dialog(false)),
             on_menu_activate(|index| this.menu_activate(index.max(0) as usize)),
@@ -410,9 +447,11 @@ impl BrowserApp {
             on_color_picker_cancel(|| this.answer_color_picker(None)),
             on_color_picker_color_changed(|color| this.color_picker_color_changed(color)),
             on_color_picker_hex_edited(|text| this.color_picker_hex_edited(&text)),
+        });
+    }
 
-            // Settings
-            on_open_settings(|| this.open_internal_page(InternalPage::Settings)),
+    fn wire_settings_callbacks(this: &Rc<Self>, settings_ui: &SettingsLogic<'_>) {
+        wire_callbacks!(settings_ui, this, {
             on_set_home_url(|url| this.set_home_url(url.as_str())),
             on_set_search_url(|url| this.set_search_url(url.as_str())),
             on_select_search_preset(|index| {
@@ -434,27 +473,25 @@ impl BrowserApp {
             on_clear_history(|| this.clear_history()),
             on_clear_bookmarks(|| this.clear_bookmarks()),
             on_clear_browsing_data(|| this.clear_browsing_data()),
+        });
+    }
 
-            // Bookmarks, history & notes
+    fn wire_library_callbacks(this: &Rc<Self>, library: &LibraryLogic<'_>) {
+        wire_callbacks!(library, this, {
             on_open_bookmark_popover(|| this.open_bookmark_popover()),
             on_save_bookmark_popover(|title, note, tags| {
                 this.save_bookmark_popover(title.as_str(), note.as_str(), tags.as_str())
             }),
             on_remove_bookmark_popover(|| this.remove_bookmark_popover()),
-            on_toggle_bookmark(|| this.toggle_bookmark()),
-            on_open_bookmarks(|| this.open_internal_page(InternalPage::Bookmarks)),
             on_filter_bookmarks(|query| this.filter_bookmarks(query.as_str())),
             on_open_bookmark(|url| this.open_bookmark(url.as_str())),
             on_open_bookmark_new_tab(|url| this.open_bookmark_new_tab(url.as_str())),
             on_remove_bookmark(|url| this.remove_bookmark(url.as_str())),
-            on_open_history(|| this.open_internal_page(InternalPage::History)),
             on_filter_history(|query| this.filter_history(query.as_str())),
             on_open_history_item(|url| this.open_history_item(url.as_str())),
             on_open_history_new_tab(|url| this.open_history_new_tab(url.as_str())),
             on_remove_history_item(|url| this.remove_history_item(url.as_str())),
             on_clear_all_history(|| this.clear_all_history()),
-            on_open_notes(|| this.open_internal_page(InternalPage::Notes)),
-            on_create_note(|| this.create_and_open_note()),
             on_filter_notes(|query| this.populate_notes(query.as_str())),
             on_open_note(|id| this.open_note_by_id(id.as_str(), false)),
             on_open_note_new_tab(|id| this.open_note_by_id(id.as_str(), true)),
@@ -511,7 +548,7 @@ impl BrowserApp {
         // Without an engine no tab was ever opened; saving would wipe the last session.
         if self.engine.borrow().is_some() {
             let workspace_id = self.workspaces.borrow().active_id().to_string();
-            let session = self.tab_list.borrow().to_session_for(&workspace_id);
+            let session = nitium_store::session::Session::from_tab_list_for(&self.tab_list.borrow(), &workspace_id);
             if let Err(err) = session.save(profile) {
                 eprintln!("nitium: cannot save session: {err}");
             }
@@ -525,7 +562,7 @@ impl BrowserApp {
         if self.engine.borrow().is_some()
             && let Some(list) = self.inactive_tabs.borrow().get(workspace_id)
         {
-            let session = list.to_session_for(workspace_id);
+            let session = nitium_store::session::Session::from_tab_list_for(list, workspace_id);
             if let Err(err) = session.save(profile) {
                 eprintln!("nitium: cannot save session: {err}");
             }

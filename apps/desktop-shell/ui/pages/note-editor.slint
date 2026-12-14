@@ -1,7 +1,7 @@
 import { TextEdit } from "std-widgets.slint";
 import { ActionButton, ButtonEmphasis, IconButton, Separator } from "@origiri/widgets.slint";
 import { TablerIcons } from "@origiri-icons/icons.slint";
-import { BrowserLogic, Ground, Tokens } from "@nitium_shell";
+import { BrowserLogic, Ground, Tokens, LibraryLogic } from "@nitium_shell";
 import { BrowserPage } from "common.slint";
 
 /// Built-in Slint-native note editor (`nitium://note/<id>`).
@@ -26,7 +26,7 @@ export component NoteEditorPage inherits BrowserPage {
             min-width: 0px;
             clip: true;
 
-            if BrowserLogic.active-note-title == "": Text {
+            if LibraryLogic.active-note-title == "": Text {
                 x: 2px;
                 width: parent.width - 4px;
                 height: parent.height;
@@ -41,18 +41,18 @@ export component NoteEditorPage inherits BrowserPage {
                 x: 2px;
                 width: parent.width - 4px;
                 height: parent.height;
-                text <=> BrowserLogic.active-note-title;
+                text <=> LibraryLogic.active-note-title;
                 color: Tokens.text-primary;
                 font-size: Tokens.font-size-large;
                 font-weight: 700;
                 vertical-alignment: center;
                 single-line: true;
-                edited => { BrowserLogic.edit-note-title(self.text); }
+                edited => { LibraryLogic.edit-note-title(self.text); }
             }
         }
 
-        if BrowserLogic.active-note-status != "": Text {
-            text: BrowserLogic.active-note-status;
+        if LibraryLogic.active-note-status != "": Text {
+            text: LibraryLogic.active-note-status;
             color: Tokens.on(Ground.background).text-secondary;
             font-size: Tokens.font-size-small;
             vertical-alignment: center;
@@ -63,7 +63,7 @@ export component NoteEditorPage inherits BrowserPage {
             ActionButton {
                 text: "Delete";
                 emphasis: ButtonEmphasis.destructive;
-                clicked => { BrowserLogic.delete-active-note(); }
+                clicked => { LibraryLogic.delete-active-note(); }
             }
         }
     }
@@ -75,9 +75,9 @@ export component NoteEditorPage inherits BrowserPage {
     TextEdit {
         vertical-stretch: 1;
         min-height: 120px;
-        text <=> BrowserLogic.active-note-body;
+        text <=> LibraryLogic.active-note-body;
         wrap: word-wrap;
         font-size: Tokens.font-size-normal;
-        edited(text) => { BrowserLogic.edit-note-body(text); }
+        edited(text) => { LibraryLogic.edit-note-body(text); }
     }
 }

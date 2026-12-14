@@ -1,6 +1,6 @@
 import { SearchField } from "@origiri/widgets.slint";
 import { TablerIcons } from "@origiri-icons/icons.slint";
-import { BrowserLogic } from "@nitium_shell";
+import { LibraryLogic } from "@nitium_shell";
 import { BrowserPage, PageHeader, LinkRow, EmptyNote } from "common.slint";
 
 /// Built-in bookmarks page (`nitium://bookmarks`) with live search and link actions.
@@ -10,9 +10,9 @@ export component BookmarksPage inherits BrowserPage {
     }
 
     SearchField {
-        text <=> BrowserLogic.bookmarks-filter;
+        text <=> LibraryLogic.bookmarks-filter;
         placeholder-text: "Search bookmarks";
-        edited(query) => { BrowserLogic.filter-bookmarks(query); }
+        edited(query) => { LibraryLogic.filter-bookmarks(query); }
     }
 
     list := Flickable {
@@ -23,16 +23,16 @@ export component BookmarksPage inherits BrowserPage {
             alignment: start;
             spacing: 2px;
 
-            for item in BrowserLogic.bookmarks-list: LinkRow {
+            for item in LibraryLogic.bookmarks-list: LinkRow {
                 icon: TablerIcons.star;
                 title: item.title;
                 url: item.url;
-                open => { BrowserLogic.open-bookmark(item.url); }
-                open-in-new-tab => { BrowserLogic.open-bookmark-new-tab(item.url); }
-                remove => { BrowserLogic.remove-bookmark(item.url); }
+                open => { LibraryLogic.open-bookmark(item.url); }
+                open-in-new-tab => { LibraryLogic.open-bookmark-new-tab(item.url); }
+                remove => { LibraryLogic.remove-bookmark(item.url); }
             }
 
-            if BrowserLogic.bookmarks-list.length == 0: EmptyNote {
+            if LibraryLogic.bookmarks-list.length == 0: EmptyNote {
                 text: "No bookmarks yet.";
             }
         }

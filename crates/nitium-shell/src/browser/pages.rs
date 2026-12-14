@@ -2,7 +2,7 @@
 
 use nitium_webview::controls::TabId;
 use nitium_core::input::{self, InternalPage};
-use nitium_core::notes;
+use nitium_store::notes;
 use nitium_core::time::format_relative_timestamp;
 use nitium_core::unix_now;
 use slint::{Model, ModelRc, VecModel};
@@ -49,14 +49,17 @@ impl BrowserApp {
             return;
         };
         self.save_bookmarks();
-        if let Some(browser) = self.browser() {
-            browser.set_bookmark_popover_url(bm.url.as_str().into());
-            browser.set_bookmark_popover_title(bm.title.as_str().into());
-            browser.set_bookmark_popover_note(bm.note.as_deref().unwrap_or("").into());
-            browser.set_bookmark_popover_tags(bm.tags.join(", ").into());
-            browser.set_bookmark_popover_open(true);
-            if browser.get_active_page() == InternalPage::Bookmarks.id() {
-                let filter = browser.get_bookmarks_filter();
+        if let Some(library) = self.library() {
+            library.set_bookmark_popover_url(bm.url.as_str().into());
+            library.set_bookmark_popover_title(bm.title.as_str().into());
+            library.set_bookmark_popover_note(bm.note.as_deref().unwrap_or("").into());
+            library.set_bookmark_popover_tags(bm.tags.join(", ").into());
+            library.set_bookmark_popover_open(true);
+            if self
+                .browser()
+                .is_some_and(|b| b.get_active_page() == InternalPage::Bookmarks.id())
+            {
+                let filter = library.get_bookmarks_filter();
                 self.populate_bookmarks(filter.as_str());
             }
         }
@@ -65,7 +68,7 @@ impl BrowserApp {
     }
 
     pub(super) fn save_bookmark_popover(&self, title: &str, note: &str, tags_csv: &str) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let url = browser.get_bookmark_popover_url().to_string();
@@ -94,7 +97,10 @@ impl BrowserApp {
         }
         self.save_bookmarks();
         browser.set_bookmark_popover_open(false);
-        if browser.get_active_page() == InternalPage::Bookmarks.id() {
+        if self
+            .browser()
+            .is_some_and(|b| b.get_active_page() == InternalPage::Bookmarks.id())
+        {
             let filter = browser.get_bookmarks_filter();
             self.populate_bookmarks(filter.as_str());
         }
@@ -103,7 +109,7 @@ impl BrowserApp {
     }
 
     pub(super) fn remove_bookmark_popover(&self) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let url = browser.get_bookmark_popover_url().to_string();
@@ -112,7 +118,10 @@ impl BrowserApp {
             self.save_bookmarks();
         }
         browser.set_bookmark_popover_open(false);
-        if browser.get_active_page() == InternalPage::Bookmarks.id() {
+        if self
+            .browser()
+            .is_some_and(|b| b.get_active_page() == InternalPage::Bookmarks.id())
+        {
             let filter = browser.get_bookmarks_filter();
             self.populate_bookmarks(filter.as_str());
         }
@@ -141,11 +150,12 @@ impl BrowserApp {
             }
         }
         self.sync_active(false);
-        if let Some(browser) = self.browser() {
-            if browser.get_active_page() == InternalPage::Bookmarks.id() {
-                let filter = browser.get_bookmarks_filter();
-                self.populate_bookmarks(filter.as_str());
-            }
+        if let Some(browser) = self.browser()
+            && browser.get_active_page() == InternalPage::Bookmarks.id()
+            && let Some(library) = self.library()
+        {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
         }
     }
 
@@ -157,7 +167,7 @@ impl BrowserApp {
     }
 
     pub(super) fn populate_bookmarks(&self, query: &str) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let b = self.bookmarks.borrow();
@@ -192,7 +202,7 @@ impl BrowserApp {
             }
         }
         self.sync_active(false);
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.library() {
             let filter = browser.get_bookmarks_filter();
             self.populate_bookmarks(filter.as_str());
         }
@@ -205,7 +215,7 @@ impl BrowserApp {
     }
 
     pub(super) fn populate_history(&self, query: &str) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let h = self.history.borrow();
@@ -236,7 +246,7 @@ impl BrowserApp {
 
     pub(super) fn remove_history_item(&self, url: &str) {
         self.history.borrow_mut().remove(url);
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.library() {
             let filter = browser.get_history_filter();
             self.populate_history(filter.as_str());
         }
@@ -245,7 +255,7 @@ impl BrowserApp {
     // -- Notes (`nitium://notes` & `nitium://note/<id>`) ---------------------
 
     pub(super) fn populate_notes(&self, query: &str) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let store = self.notes.borrow();
@@ -267,15 +277,17 @@ impl BrowserApp {
             .notes
             .borrow_mut()
             .get_or_create(note_id, self.profile.as_ref(), unix_now());
-        let Some(browser) = self.browser() else {
+        if let Some(browser) = self.browser() {
+            browser.set_active_page("note".into());
+        }
+        let Some(library) = self.library() else {
             return;
         };
-        browser.set_active_page("note".into());
         if let Some(note) = note {
-            browser.set_active_note_id(note.id.into());
-            browser.set_active_note_title(note.title.into());
-            browser.set_active_note_body(note.body.into());
-            browser.set_active_note_status("Saved".into());
+            library.set_active_note_id(note.id.into());
+            library.set_active_note_title(note.title.into());
+            library.set_active_note_body(note.body.into());
+            library.set_active_note_status("Saved".into());
         }
     }
 
@@ -303,7 +315,7 @@ impl BrowserApp {
     }
 
     pub(super) fn edit_active_note(&self, title: Option<String>, body: Option<String>) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let note_id = browser.get_active_note_id().to_string();
@@ -365,18 +377,20 @@ impl BrowserApp {
                 }
             }
         }
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.browser()
+            && let Some(library) = self.library()
+        {
             if browser.get_active_page() == "note" {
-                browser.set_active_note_status("Saved".into());
+                library.set_active_note_status("Saved".into());
             } else if browser.get_active_page() == InternalPage::Notes.id() {
-                let filter = browser.get_notes_filter();
+                let filter = library.get_notes_filter();
                 self.populate_notes(filter.as_str());
             }
         }
     }
 
     pub(super) fn delete_active_note(&self) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.library() else {
             return;
         };
         let note_id = browser.get_active_note_id().to_string();
@@ -411,15 +425,16 @@ impl BrowserApp {
         }
         if let Some(browser) = self.browser()
             && browser.get_active_page() == InternalPage::Notes.id()
+            && let Some(library) = self.library()
         {
-            let filter = browser.get_notes_filter();
+            let filter = library.get_notes_filter();
             self.populate_notes(filter.as_str());
         }
     }
 
     pub(super) fn clear_all_history(&self) {
         self.clear_history();
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.library() {
             let filter = browser.get_history_filter();
             self.populate_history(filter.as_str());
         }

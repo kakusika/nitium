@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::input::{is_pinnable_url, without_fragment};
+use nitium_core::input::{is_pinnable_url, without_fragment};
 
 pub enum PinnedTreeEntry {
     Folder {

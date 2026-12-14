@@ -6,7 +6,7 @@ use std::io;
 
 use cotomet::{Member, Scalar, Scope, Tuple, Value};
 
-use crate::input::{is_web_url, without_fragment};
+use nitium_core::input::{is_web_url, without_fragment};
 use crate::profile::Profile;
 use crate::storage;
 
@@ -27,7 +27,7 @@ pub struct Bookmarks {
     items: BTreeMap<String, Bookmark>,
 }
 
-pub use crate::time::format_iso8601_utc;
+pub use nitium_core::time::format_iso8601_utc;
 
 impl Bookmarks {
     pub fn load(profile: &Profile) -> Self {

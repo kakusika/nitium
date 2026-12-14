@@ -1,7 +1,7 @@
 //! Live settings synchronization, persistence, appearance updates, and browsing data clearing.
 
 use nitium_core::input::InternalPage;
-use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt};
+use nitium_store::settings::{SEARCH_PRESETS, Settings, SettingsExt};
 
 use super::BrowserApp;
 
@@ -9,7 +9,7 @@ impl BrowserApp {
     // -- Settings (live auto-save) -------------------------------------------
 
     pub(super) fn sync_settings_ui(&self) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.settings_ui() else {
             return;
         };
         let settings = self.settings.borrow();
@@ -44,7 +44,7 @@ impl BrowserApp {
             }
         }
         self.sync_settings_ui();
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.settings_ui() {
             browser.set_settings_status(status.into());
         }
     }
@@ -75,7 +75,7 @@ impl BrowserApp {
 
     pub(super) fn set_home_url(&self, url: &str) {
         if let Err(err) = Settings::validate_home_url(url) {
-            if let Some(browser) = self.browser() {
+            if let Some(browser) = self.settings_ui() {
                 browser.set_settings_status(err.to_string().into());
             }
             return;
@@ -86,7 +86,7 @@ impl BrowserApp {
 
     pub(super) fn set_search_url(&self, url: &str) {
         if let Err(err) = Settings::validate_search_url(url) {
-            if let Some(browser) = self.browser() {
+            if let Some(browser) = self.settings_ui() {
                 browser.set_settings_status(err.to_string().into());
             }
             return;
@@ -98,7 +98,7 @@ impl BrowserApp {
     pub(super) fn select_search_preset(&self, index: usize) {
         if self.settings.borrow_mut().set_search_preset(index) {
             self.persist_settings("Saved.");
-        } else if let Some(browser) = self.browser() {
+        } else if let Some(browser) = self.settings_ui() {
             browser.set_settings_search_preset(SEARCH_PRESETS.len() as i32);
         }
     }
@@ -162,12 +162,15 @@ impl BrowserApp {
 
     pub(super) fn clear_history(&self) {
         self.history.borrow_mut().clear();
-        if let Some(browser) = self.browser() {
-            browser.set_settings_status("Browsing history cleared.".into());
-            if browser.get_active_page() == InternalPage::History.id() {
-                let filter = browser.get_history_filter();
-                self.populate_history(filter.as_str());
-            }
+        if let Some(settings_ui) = self.settings_ui() {
+            settings_ui.set_settings_status("Browsing history cleared.".into());
+        }
+        if let Some(browser) = self.browser()
+            && browser.get_active_page() == InternalPage::History.id()
+            && let Some(library) = self.library()
+        {
+            let filter = library.get_history_filter();
+            self.populate_history(filter.as_str());
         }
     }
 
@@ -179,12 +182,15 @@ impl BrowserApp {
             }
         }
         self.sync_active(false);
-        if let Some(browser) = self.browser() {
-            browser.set_settings_status("Bookmarks cleared.".into());
-            if browser.get_active_page() == InternalPage::Bookmarks.id() {
-                let filter = browser.get_bookmarks_filter();
-                self.populate_bookmarks(filter.as_str());
-            }
+        if let Some(settings_ui) = self.settings_ui() {
+            settings_ui.set_settings_status("Bookmarks cleared.".into());
+        }
+        if let Some(browser) = self.browser()
+            && browser.get_active_page() == InternalPage::Bookmarks.id()
+            && let Some(library) = self.library()
+        {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
         }
     }
 
@@ -193,7 +199,7 @@ impl BrowserApp {
         self.favicons.clear();
         self.favicon_images.borrow_mut().clear();
         self.rebuild_tabs_model();
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.settings_ui() {
             browser.set_settings_status("Cookies and cache cleared.".into());
         }
     }

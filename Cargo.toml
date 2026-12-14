@@ -9,6 +9,7 @@ members = [
   "crates/nitium-core",
   "crates/nitium-settings",
   "crates/nitium-shell",
+  "crates/nitium-store",
   "crates/nitium-webview",
   "crates/nitium-webview-cef",
   "crates/nitium-webview-servo",
@@ -29,6 +30,7 @@ nitium-core = { path = "crates/nitium-core" }
 nitium-desktop-shell = { path = "apps/desktop-shell" }
 nitium-settings = { path = "crates/nitium-settings" }
 nitium-shell = { path = "crates/nitium-shell" }
+nitium-store = { path = "crates/nitium-store" }
 nitium-webview = { path = "crates/nitium-webview" }
 nitium-webview-cef = { path = "crates/nitium-webview-cef" }
 nitium-webview-servo = { path = "crates/nitium-webview-servo" }

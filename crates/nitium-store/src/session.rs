@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::input::{self, is_web_url};
+use nitium_core::input::{self, is_web_url};
 use crate::profile::Profile;
 use crate::settings::Settings;
 use crate::storage;
@@ -126,6 +126,38 @@ impl Session {
             active,
             closed_urls: Vec::new(),
         }
+    }
+
+    /// Builds a persistent [`Session`] snapshot from a [`nitium_core::tabs::TabList`] for the
+    /// default workspace.
+    pub fn from_tab_list(list: &nitium_core::tabs::TabList) -> Self {
+        Self::from_tab_list_for(list, DEFAULT_WORKSPACE_ID)
+    }
+
+    /// Builds a persistent [`Session`] snapshot from a [`nitium_core::tabs::TabList`] for
+    /// `workspace_id`, preserving titles, pinned home URLs, custom titles/notes, active
+    /// selection, and recently-closed URLs.
+    pub fn from_tab_list_for(list: &nitium_core::tabs::TabList, workspace_id: &str) -> Self {
+        let active_raw = list.active_index().unwrap_or(0);
+        let (tabs, active) = filter_web_tabs(
+            list.entries(),
+            active_raw,
+            |tab| tab.url.as_str(),
+            |tab| SessionTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                pinned_home_url: tab.pinned_home_url.clone(),
+                custom_title: tab.custom_title.clone(),
+                note: tab.note.clone(),
+            },
+        );
+        Self {
+            workspace_id: workspace_id.to_string(),
+            tabs,
+            active,
+            closed_urls: Vec::new(),
+        }
+        .with_closed_urls(list.closed_urls().to_vec())
     }
 
     pub fn with_workspace(mut self, workspace_id: impl Into<String>) -> Self {
@@ -703,7 +735,7 @@ mod tests {
         assert_eq!(startup.active, 1);
         assert_eq!(startup.closed_urls, saved.closed_urls);
 
-        let mut tab_list = crate::tabs::TabList::new();
+        let mut tab_list = nitium_core::tabs::TabList::new();
         tab_list.restore_closed_urls(startup.closed_urls);
         assert_eq!(
             tab_list.pop_closed_url().as_deref(),
@@ -879,5 +911,75 @@ mod tests {
             ]
         );
         assert_eq!(startup_restored.active, 1);
+    }
+
+    #[test]
+    fn session_from_tab_list_stores_titles() {
+        let mut list = nitium_core::tabs::TabList::new();
+        list.push_lazy(1, "https://a.test/", "Page Alpha");
+        list.push_lazy(2, "https://b.test/", "Page Beta");
+        list.select(2);
+
+        let session = Session::from_tab_list(&list);
+        assert_eq!(session.tabs.len(), 2);
+        assert_eq!(session.tabs[0].title, "Page Alpha");
+        assert_eq!(session.tabs[1].title, "Page Beta");
+        assert_eq!(session.active, 1);
+    }
+
+    #[test]
+    fn session_from_tab_list_and_restore_closed_urls_round_trip() {
+        let mut list = nitium_core::tabs::TabList::new();
+        list.push(1, "https://open.test/");
+        list.push(2, "https://first-closed.test/");
+        list.push(3, "https://second-closed.test/");
+        list.select(1);
+
+        list.close(2);
+        list.close(3);
+
+        let session = Session::from_tab_list(&list);
+        assert_eq!(
+            session.closed_urls,
+            vec![
+                "https://first-closed.test/".to_string(),
+                "https://second-closed.test/".to_string(),
+            ]
+        );
+
+        let mut restored = nitium_core::tabs::TabList::new();
+        restored.restore_closed_urls(session.closed_urls);
+        assert_eq!(
+            restored.pop_closed_url().as_deref(),
+            Some("https://second-closed.test/")
+        );
+        assert_eq!(
+            restored.pop_closed_url().as_deref(),
+            Some("https://first-closed.test/")
+        );
+        assert_eq!(restored.pop_closed_url(), None);
+    }
+
+    #[test]
+    fn session_from_tab_list_for_preserves_pinned_home_url_and_workspace_id() {
+        let mut list = nitium_core::tabs::TabList::new();
+        list.push_lazy_pinned(1, "https://mail.test/inbox", "Mail", "https://mail.test/");
+        list.push(2, "about:blank");
+        list.push_lazy(3, "https://docs.test/", "Docs");
+        list.push(4, "https://closed.test/");
+        list.select(3);
+        list.close(4);
+
+        let session = Session::from_tab_list_for(&list, "work");
+        assert_eq!(session.workspace_id, "work");
+        assert_eq!(session.active, 1);
+        assert_eq!(
+            session.tabs,
+            vec![
+                SessionTab::pinned("https://mail.test/inbox", "Mail", "https://mail.test/"),
+                SessionTab::new("https://docs.test/", "Docs"),
+            ]
+        );
+        assert_eq!(session.closed_urls, vec!["https://closed.test/".to_string()]);
     }
 }

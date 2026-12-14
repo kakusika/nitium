@@ -1,12 +1,12 @@
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
 import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
 import { Card, Divider, PillButton, ScrollView } from "@origiri-mobile/widgets.slint";
-import { MenuRow, BrowserLogic } from "@nitium_shell";
+import { MenuRow, PageControlsLogic } from "@nitium_shell";
 import { MobileField } from "common.slint";
 
 export component DialogLayer inherits Rectangle {
     // 0 alert, 1 confirm, 2 prompt, 3 permission, 4 sign-in.
-    property <int> kind: BrowserLogic.dialog-kind;
+    property <int> kind: PageControlsLogic.dialog-kind;
     property <bool> asks-text: root.kind == 2 || root.kind == 4;
 
     /// Puts the cursor where the user will type, or on the dialog itself.
@@ -27,11 +27,11 @@ export component DialogLayer inherits Rectangle {
     keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape {
-                BrowserLogic.dialog-cancel();
+                PageControlsLogic.dialog-cancel();
                 return accept;
             }
             if event.text == Key.Return {
-                BrowserLogic.dialog-accept();
+                PageControlsLogic.dialog-accept();
                 return accept;
             }
             reject
@@ -44,7 +44,7 @@ export component DialogLayer inherits Rectangle {
             content-spacing: Metrics.spacing-lg;
 
             Text {
-                text: BrowserLogic.dialog-title;
+                text: PageControlsLogic.dialog-title;
                 font-size: Metrics.font-title;
                 font-weight: 600;
                 color: Colors.foreground;
@@ -52,7 +52,7 @@ export component DialogLayer inherits Rectangle {
             }
 
             Text {
-                text: BrowserLogic.dialog-message;
+                text: PageControlsLogic.dialog-message;
                 font-size: Metrics.font-md;
                 color: Colors.muted;
                 wrap: word-wrap;
@@ -63,16 +63,16 @@ export component DialogLayer inherits Rectangle {
             first-field := MobileField {
                 visible: root.asks-text;
                 height: root.asks-text ? Metrics.search-bar-height : 0px;
-                text <=> BrowserLogic.dialog-input;
+                text <=> PageControlsLogic.dialog-input;
                 placeholder: root.kind == 4 ? "User name" : "";
-                accepted => { BrowserLogic.dialog-accept(); }
+                accepted => { PageControlsLogic.dialog-accept(); }
             }
 
             if root.kind == 4: MobileField {
-                text <=> BrowserLogic.dialog-password;
+                text <=> PageControlsLogic.dialog-password;
                 placeholder: "Password";
                 input-type: InputType.password;
-                accepted => { BrowserLogic.dialog-accept(); }
+                accepted => { PageControlsLogic.dialog-accept(); }
             }
 
             HorizontalLayout {
@@ -81,7 +81,7 @@ export component DialogLayer inherits Rectangle {
 
                 if root.kind != 0: PillButton {
                     text: root.kind == 3 ? "Deny" : "Cancel";
-                    clicked => { BrowserLogic.dialog-cancel(); }
+                    clicked => { PageControlsLogic.dialog-cancel(); }
                 }
 
                 PillButton {
@@ -90,7 +90,7 @@ export component DialogLayer inherits Rectangle {
                     fill: Colors.primary;
                     pressed-fill: Colors.primary.darker(0.2);
                     text-color: Colors.on-primary;
-                    clicked => { BrowserLogic.dialog-accept(); }
+                    clicked => { PageControlsLogic.dialog-accept(); }
                 }
             }
         }
@@ -107,16 +107,16 @@ export component MenuLayer inherits Rectangle {
     TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                BrowserLogic.menu-dismiss();
+                PageControlsLogic.menu-dismiss();
             }
         }
     }
 
     Rectangle {
-        width: min(max(BrowserLogic.menu-width, 220px), root.width - 2 * Metrics.spacing-sm);
-        height: min(BrowserLogic.menu-height, root.height - 2 * Metrics.spacing-sm);
-        x: max(Metrics.spacing-sm, min(root.origin-x + BrowserLogic.menu-x, root.width - self.width - Metrics.spacing-sm));
-        y: max(Metrics.spacing-sm, min(root.origin-y + BrowserLogic.menu-y, root.height - self.height - Metrics.spacing-sm));
+        width: min(max(PageControlsLogic.menu-width, 220px), root.width - 2 * Metrics.spacing-sm);
+        height: min(PageControlsLogic.menu-height, root.height - 2 * Metrics.spacing-sm);
+        x: max(Metrics.spacing-sm, min(root.origin-x + PageControlsLogic.menu-x, root.width - self.width - Metrics.spacing-sm));
+        y: max(Metrics.spacing-sm, min(root.origin-y + PageControlsLogic.menu-y, root.height - self.height - Metrics.spacing-sm));
         background: Colors.surface-elevated;
         border-radius: Metrics.radius-md;
         border-width: 1px;
@@ -128,7 +128,7 @@ export component MenuLayer inherits Rectangle {
                 padding-top: Metrics.spacing-xs;
                 padding-bottom: Metrics.spacing-xs;
 
-                for row[i] in BrowserLogic.menu-rows: Rectangle {
+                for row[i] in PageControlsLogic.menu-rows: Rectangle {
                     height: row.separator ? Metrics.spacing-sm + 1px : Metrics.touch;
 
                     if row.separator: Divider {
@@ -162,7 +162,7 @@ export component MenuLayer inherits Rectangle {
 
                         row-touch := TouchArea {
                             enabled: row.enabled && !row.heading;
-                            clicked => { BrowserLogic.menu-activate(i); }
+                            clicked => { PageControlsLogic.menu-activate(i); }
                         }
                     }
                 }

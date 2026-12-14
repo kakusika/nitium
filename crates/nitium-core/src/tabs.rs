@@ -2,7 +2,6 @@
 //! and the recently-closed URL stack.
 
 use crate::input;
-use crate::session::{DEFAULT_WORKSPACE_ID, Session, SessionTab};
 
 /// Unique identifier for a browser tab.
 pub type TabId = u32;
@@ -410,8 +409,9 @@ impl TabList {
 
     /// Builds a persistent [`Session`] snapshot of the current tabs including titles,
     /// pinned home URLs, and the recently-closed URL stack for the default workspace.
-    pub fn to_session(&self) -> Session {
-        self.to_session_for(DEFAULT_WORKSPACE_ID)
+    /// Returns the recently-closed URLs stack (oldest first).
+    pub fn closed_urls(&self) -> &[String] {
+        &self.closed_urls
     }
 
     pub fn set_tab_meta(
@@ -450,31 +450,6 @@ impl TabList {
         let item = self.tabs.remove(from);
         self.tabs.insert(to, item);
         true
-    }
-
-    /// Builds a persistent [`Session`] snapshot for `workspace_id`, preserving titles,
-    /// pinned home URLs, custom titles/notes, active selection, and recently-closed URLs.
-    pub fn to_session_for(&self, workspace_id: &str) -> Session {
-        let active_raw = self.active_index().unwrap_or(0);
-        let (tabs, active) = crate::session::filter_web_tabs(
-            &self.tabs,
-            active_raw,
-            |tab| tab.url.as_str(),
-            |tab| SessionTab {
-                url: tab.url.clone(),
-                title: tab.title.clone(),
-                pinned_home_url: tab.pinned_home_url.clone(),
-                custom_title: tab.custom_title.clone(),
-                note: tab.note.clone(),
-            },
-        );
-        Session {
-            workspace_id: workspace_id.to_string(),
-            tabs,
-            active,
-            closed_urls: Vec::new(),
-        }
-        .with_closed_urls(self.closed_urls.clone())
     }
 }
 
@@ -540,68 +515,6 @@ mod tests {
         assert!(list.replace_id(100, 200));
         assert_eq!(list.get(200).unwrap().title, "Lazy Page");
         assert!(!list.replace_id(999, 300));
-    }
-
-    #[test]
-    fn session_stores_titles() {
-        let mut list = TabList::new();
-        list.push_lazy(1, "https://a.test/", "Page Alpha");
-        list.push_lazy(2, "https://b.test/", "Page Beta");
-        list.select(2);
-
-        let session = list.to_session();
-        assert_eq!(session.tabs.len(), 2);
-        assert_eq!(session.tabs[0].title, "Page Alpha");
-        assert_eq!(session.tabs[1].title, "Page Beta");
-        assert_eq!(session.active, 1);
-    }
-
-    #[test]
-    fn to_session_and_restore_closed_urls_round_trip() {
-        let mut list = TabList::new();
-        list.push(1, "https://open.test/");
-        list.push(2, "https://first-closed.test/");
-        list.push(3, "https://second-closed.test/");
-        list.select(1);
-
-        list.close(2);
-        list.close(3);
-
-        let session = list.to_session();
-        assert_eq!(
-            session.closed_urls,
-            vec![
-                "https://first-closed.test/".to_string(),
-                "https://second-closed.test/".to_string(),
-            ]
-        );
-
-        let mut restored = TabList::new();
-        restored.restore_closed_urls(session.closed_urls);
-        assert_eq!(
-            restored.pop_closed_url().as_deref(),
-            Some("https://second-closed.test/")
-        );
-        assert_eq!(
-            restored.pop_closed_url().as_deref(),
-            Some("https://first-closed.test/")
-        );
-        assert_eq!(restored.pop_closed_url(), None);
-
-        // Non-web URLs are filtered and only the last MAX_CLOSED_TABS entries are retained.
-        let mut overflow: Vec<String> = (0..(MAX_CLOSED_TABS + 5))
-            .map(|i| format!("https://example.test/{i}"))
-            .collect();
-        overflow.push("about:blank".to_string());
-        restored.restore_closed_urls(overflow);
-        assert_eq!(
-            restored.pop_closed_url().as_deref(),
-            Some(format!("https://example.test/{}", MAX_CLOSED_TABS + 4).as_str())
-        );
-        for _ in 1..MAX_CLOSED_TABS {
-            assert!(restored.pop_closed_url().is_some());
-        }
-        assert_eq!(restored.pop_closed_url(), None);
     }
 
     #[test]
@@ -745,29 +658,6 @@ mod tests {
         assert_eq!(list.close(1), CloseOutcome::PinnedAtHome(1));
         assert_eq!(list.len(), 2);
         assert_eq!(list.pop_closed_url(), None);
-    }
-
-    #[test]
-    fn to_session_for_preserves_pinned_home_url_and_workspace_id() {
-        let mut list = TabList::new();
-        list.push_lazy_pinned(1, "https://mail.test/inbox", "Mail", "https://mail.test/");
-        list.push(2, "about:blank");
-        list.push_lazy(3, "https://docs.test/", "Docs");
-        list.push(4, "https://closed.test/");
-        list.select(3);
-        list.close(4);
-
-        let session = list.to_session_for("work");
-        assert_eq!(session.workspace_id, "work");
-        assert_eq!(session.active, 1);
-        assert_eq!(
-            session.tabs,
-            vec![
-                SessionTab::pinned("https://mail.test/inbox", "Mail", "https://mail.test/"),
-                SessionTab::new("https://docs.test/", "Docs"),
-            ]
-        );
-        assert_eq!(session.closed_urls, vec!["https://closed.test/".to_string()]);
     }
 
     #[test]

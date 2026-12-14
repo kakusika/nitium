@@ -181,8 +181,8 @@ impl Workspaces {
         } else {
             trimmed.to_string()
         };
-        let now_unix = crate::unix_now();
-        let id = crate::id::generate_id(now_unix, |candidate| self.has_id(candidate));
+        let now_unix = nitium_core::unix_now();
+        let id = nitium_core::id::generate_id(now_unix, |candidate| self.has_id(candidate));
         self.items.insert(
             0,
             Workspace {

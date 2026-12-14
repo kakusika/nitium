@@ -1,5 +1,4 @@
 import {
-    ActionButton,
     IconButton,
     ProgressBar,
     Raised,
@@ -11,17 +10,7 @@ import {
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
-import {
-    Tokens,
-    Ground,
-    TabInfo,
-    WorkspaceInfo,
-    SidebarPinnedRow,
-    SuggestionInfo,
-    BrowserLogic,
-    Webview,
-    WebviewLogic,
-} from "@nitium_shell";
+import { Tokens, Ground, TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BrowserLogic, Webview, WebviewLogic, LibraryLogic, PageControlsLogic, SettingsLogic } from "@nitium_shell";
 import { BookmarksPage } from "pages/bookmarks.slint";
 import { HistoryPage } from "pages/history.slint";
 import { NotesPage } from "pages/notes.slint";
@@ -31,6 +20,14 @@ import { TabVisuals, BrowserTab, SidebarTab, SidebarFolderRow } from "components
 import { BrowserBar, FindBar } from "components/bars.slint";
 import { PageDialog, ColorDialog, MenuLayer } from "components/dialogs.slint";
 import { WorkspaceMenu, TabContextMenu, TabEditPopover, BookmarkPopover } from "components/menus.slint";
+import {
+    LibraryNavButtons,
+    NavButtons,
+    SuggestionsDropdown,
+    TabDragGhost,
+    WorkspaceTrigger,
+    ZoomResetButton,
+} from "components/chrome.slint";
 
 export component AppWindow inherits Window {
     title: BrowserLogic.window-title;
@@ -40,7 +37,7 @@ export component AppWindow inherits Window {
     min-height: 320px;
     background: Tokens.window-background;
 
-    property <bool> vertical-mode: BrowserLogic.settings-tab-bar-layout == "vertical";
+    property <bool> vertical-mode: SettingsLogic.settings-tab-bar-layout == "vertical";
     property <length> sidebar-width: 248px;
     property <bool> workspace-menu-open: false;
     property <bool> tab-menu-open: false;
@@ -137,8 +134,8 @@ export component AppWindow inherits Window {
                 root.tab-edit-open = false;
                 return accept;
             }
-            if BrowserLogic.bookmark-popover-open && event.text == Key.Escape {
-                BrowserLogic.bookmark-popover-open = false;
+            if LibraryLogic.bookmark-popover-open && event.text == Key.Escape {
+                LibraryLogic.bookmark-popover-open = false;
                 return accept;
             }
             if root.tab-menu-open && event.text == Key.Escape {
@@ -188,27 +185,8 @@ export component AppWindow inherits Window {
                             clicked => { BrowserLogic.toggle-sidebar(); }
                         }
 
-                        IconButton {
+                        NavButtons {
                             ground: Ground.surface;
-                            icon: TablerIcons.arrow-left;
-                            enabled: BrowserLogic.can-go-back;
-                            accessible-label: "Back";
-                            clicked => { BrowserLogic.back(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.arrow-right;
-                            enabled: BrowserLogic.can-go-forward;
-                            accessible-label: "Forward";
-                            clicked => { BrowserLogic.forward(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.refresh;
-                            accessible-label: "Reload";
-                            clicked => { BrowserLogic.reload(); }
                         }
 
                         Rectangle {
@@ -216,21 +194,14 @@ export component AppWindow inherits Window {
                             min-width: 0px;
                         }
 
-                        if BrowserLogic.zoom-percent != 100: VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                text: "\{BrowserLogic.zoom-percent}%";
-                                accessible-label: "Reset zoom";
-                                clicked => { BrowserLogic.reset-zoom(); }
-                            }
-                        }
+                        if BrowserLogic.zoom-percent != 100: ZoomResetButton {}
 
                         sidebar-star-button := IconButton {
                             ground: Ground.surface;
                             icon: TablerIcons.star;
                             selected: BrowserLogic.bookmarked;
                             accessible-label: "Bookmark this page";
-                            clicked => { BrowserLogic.open-bookmark-popover(); }
+                            clicked => { LibraryLogic.open-bookmark-popover(); }
                         }
                     }
 
@@ -271,56 +242,13 @@ export component AppWindow inherits Window {
                     }
 
                     // 3. Workspace switcher button.
-                    sidebar-workspace-button := Wash {
+                    sidebar-workspace-button := WorkspaceTrigger {
                         vertical-stretch: 0;
                         height: Tokens.control-height;
                         ground: Ground.surface;
-                        selected: root.workspace-menu-open;
-                        highlighted: !root.workspace-menu-open && sidebar-ws-touch.has-hover;
-                        accessible-role: button;
-                        accessible-label: "Workspace: \{BrowserLogic.active-workspace-name}";
-                        accessible-action-default => { root.workspace-menu-open = !root.workspace-menu-open; }
-
-                        sidebar-ws-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.workspace-menu-open = !root.workspace-menu-open; }
-                        }
-
-                        HorizontalLayout {
-                            padding-left: Tokens.spacing-medium;
-                            padding-right: Tokens.spacing-medium;
-                            spacing: Tokens.spacing-small;
-
-                            VerticalLayout {
-                                alignment: center;
-                                Icon {
-                                    width: 14px;
-                                    height: 14px;
-                                    source: TablerIcons.stack-2;
-                                    colorize: root.workspace-menu-open ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
-                                }
-                            }
-
-                            Text {
-                                horizontal-stretch: 1;
-                                text: BrowserLogic.active-workspace-name;
-                                color: root.workspace-menu-open ? Tokens.accent : Tokens.text-primary;
-                                font-size: Tokens.font-size-small;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                Icon {
-                                    width: 12px;
-                                    height: 12px;
-                                    source: TablerIcons.chevron-down;
-                                    colorize: Tokens.on(Ground.surface).text-secondary;
-                                }
-                            }
-                        }
+                        stretch-label: true;
+                        menu-open: root.workspace-menu-open;
+                        toggled => { root.workspace-menu-open = !root.workspace-menu-open; }
                     }
 
                     // 4. Pinned tabs & Tomet section folders.
@@ -646,28 +574,8 @@ export component AppWindow inherits Window {
                         vertical-stretch: 0;
                         spacing: 2px;
 
-                        IconButton {
+                        LibraryNavButtons {
                             ground: Ground.surface;
-                            icon: TablerIcons.bookmark;
-                            selected: BrowserLogic.active-page == "bookmarks";
-                            accessible-label: "Bookmarks";
-                            clicked => { BrowserLogic.open-bookmarks(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.history;
-                            selected: BrowserLogic.active-page == "history";
-                            accessible-label: "History";
-                            clicked => { BrowserLogic.open-history(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.pencil;
-                            selected: BrowserLogic.active-page == "notes" || BrowserLogic.active-page == "note";
-                            accessible-label: "Notes";
-                            clicked => { BrowserLogic.open-notes(); }
                         }
 
                         Rectangle {
@@ -726,55 +634,11 @@ export component AppWindow inherits Window {
                         padding-left: Tokens.spacing-small;
                         padding-right: Tokens.spacing-small;
 
-                        workspace-button := Wash {
+                        workspace-button := WorkspaceTrigger {
                             ground: Ground.background;
                             horizontal-stretch: 0;
-                            selected: root.workspace-menu-open;
-                            highlighted: !root.workspace-menu-open && ws-btn-touch.has-hover;
-                            accessible-role: button;
-                            accessible-label: "Workspace: \{BrowserLogic.active-workspace-name}";
-                            accessible-action-default => { root.workspace-menu-open = !root.workspace-menu-open; }
-
-                            ws-btn-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.workspace-menu-open = !root.workspace-menu-open; }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: Tokens.spacing-medium;
-                                padding-right: Tokens.spacing-small;
-                                spacing: Tokens.spacing-small;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Icon {
-                                        width: 14px;
-                                        height: 14px;
-                                        source: TablerIcons.stack-2;
-                                        colorize: root.workspace-menu-open ? Tokens.accent : Tokens.on(Ground.background).text-secondary;
-                                    }
-                                }
-
-                                Text {
-                                    text: BrowserLogic.active-workspace-name;
-                                    color: root.workspace-menu-open ? Tokens.accent : Tokens.text-primary;
-                                    font-size: Tokens.font-size-small;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    max-width: 140px;
-                                    overflow: elide;
-                                }
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Icon {
-                                        width: 12px;
-                                        height: 12px;
-                                        source: TablerIcons.chevron-down;
-                                        colorize: Tokens.on(Ground.background).text-secondary;
-                                    }
-                                }
-                            }
+                            menu-open: root.workspace-menu-open;
+                            toggled => { root.workspace-menu-open = !root.workspace-menu-open; }
                         }
 
                         Rectangle {
@@ -839,27 +703,8 @@ export component AppWindow inherits Window {
                     clip: true;
 
                     toolbar := BrowserBar {
-                        IconButton {
+                        NavButtons {
                             ground: Ground.surface;
-                            icon: TablerIcons.arrow-left;
-                            enabled: BrowserLogic.can-go-back;
-                            accessible-label: "Back";
-                            clicked => { BrowserLogic.back(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.arrow-right;
-                            enabled: BrowserLogic.can-go-forward;
-                            accessible-label: "Forward";
-                            clicked => { BrowserLogic.forward(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.refresh;
-                            accessible-label: "Reload";
-                            clicked => { BrowserLogic.reload(); }
                         }
 
                         address := SearchField {
@@ -889,45 +734,18 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if BrowserLogic.zoom-percent != 100: VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                text: "\{BrowserLogic.zoom-percent}%";
-                                accessible-label: "Reset zoom";
-                                clicked => { BrowserLogic.reset-zoom(); }
-                            }
-                        }
+                        if BrowserLogic.zoom-percent != 100: ZoomResetButton {}
 
                         toolbar-star-button := IconButton {
                             ground: Ground.surface;
                             icon: TablerIcons.star;
                             selected: BrowserLogic.bookmarked;
                             accessible-label: "Bookmark this page";
-                            clicked => { BrowserLogic.open-bookmark-popover(); }
+                            clicked => { LibraryLogic.open-bookmark-popover(); }
                         }
 
-                        IconButton {
+                        LibraryNavButtons {
                             ground: Ground.surface;
-                            icon: TablerIcons.bookmark;
-                            selected: BrowserLogic.active-page == "bookmarks";
-                            accessible-label: "Bookmarks";
-                            clicked => { BrowserLogic.open-bookmarks(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.history;
-                            selected: BrowserLogic.active-page == "history";
-                            accessible-label: "History";
-                            clicked => { BrowserLogic.open-history(); }
-                        }
-
-                        IconButton {
-                            ground: Ground.surface;
-                            icon: TablerIcons.pencil;
-                            selected: BrowserLogic.active-page == "notes" || BrowserLogic.active-page == "note";
-                            accessible-label: "Notes";
-                            clicked => { BrowserLogic.open-notes(); }
                         }
 
                         IconButton {
@@ -1025,7 +843,7 @@ export component AppWindow inherits Window {
     }
 
     // Address bar suggestions, drawn last so they sit above the page.
-    if root.address-has-focus && BrowserLogic.suggestions.length > 0: Raised {
+    if root.address-has-focus && BrowserLogic.suggestions.length > 0: SuggestionsDropdown {
         x: root.vertical-mode ? sidebar-address.absolute-position.x : address.absolute-position.x;
         y: (root.vertical-mode
             ? (sidebar-address.absolute-position.y + sidebar-address.height)
@@ -1033,49 +851,6 @@ export component AppWindow inherits Window {
         width: root.vertical-mode
             ? min(max(sidebar-address.width, 360px), root.width - sidebar-address.absolute-position.x - 8px)
             : address.width;
-        height: BrowserLogic.suggestions.length * 34px + Tokens.spacing-small * 2;
-
-        VerticalLayout {
-            padding: Tokens.spacing-small;
-
-            // Rows do not take the focus: the address bar keeps it while one is clicked.
-            for suggestion[i] in BrowserLogic.suggestions: Wash {
-                height: 34px;
-                ground: Ground.raised;
-                border-radius: Tokens.corner-radius;
-                selected: i == BrowserLogic.suggestion-index;
-                highlighted: row-touch.has-hover;
-
-                row-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { BrowserLogic.navigate(suggestion.url); }
-                }
-
-                HorizontalLayout {
-                    padding-left: Tokens.spacing-medium;
-                    padding-right: Tokens.spacing-medium;
-                    spacing: Tokens.spacing-medium;
-
-                    Text {
-                        horizontal-stretch: 1;
-                        text: suggestion.title;
-                        color: Tokens.text-primary;
-                        font-size: Tokens.font-size-small;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    Text {
-                        horizontal-stretch: 2;
-                        text: suggestion.url;
-                        color: Tokens.on(Ground.raised).text-secondary;
-                        font-size: Tokens.font-size-small;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
-        }
     }
 
     if root.workspace-menu-open: WorkspaceMenu {
@@ -1119,7 +894,7 @@ export component AppWindow inherits Window {
         close => { root.tab-edit-open = false; }
     }
 
-    if BrowserLogic.bookmark-popover-open: BookmarkPopover {
+    if LibraryLogic.bookmark-popover-open: BookmarkPopover {
         x: 0px;
         y: 0px;
         width: 100%;
@@ -1128,29 +903,16 @@ export component AppWindow inherits Window {
         anchor-y: (root.vertical-mode
             ? (sidebar-star-button.absolute-position.y + sidebar-star-button.height)
             : (toolbar-star-button.absolute-position.y + toolbar-star-button.height)) + 4px;
-        close => { BrowserLogic.bookmark-popover-open = false; }
+        close => { LibraryLogic.bookmark-popover-open = false; }
     }
 
-    if root.dragging-tab: Raised {
+    if root.dragging-tab: TabDragGhost {
         x: max(4px, min(root.drag-pointer-x + 12px, root.width - self.width - 4px));
         y: max(4px, min(root.drag-pointer-y + 12px, root.height - self.height - 4px));
-        width: min(200px, drag-chip-text.preferred-width + Tokens.spacing-medium * 2);
-        height: 28px;
-        opacity: 0.92;
-
-        drag-chip-text := Text {
-            x: Tokens.spacing-medium;
-            width: parent.width - Tokens.spacing-medium * 2;
-            height: parent.height;
-            text: root.drag-tab-label;
-            color: Tokens.text-primary;
-            font-size: Tokens.font-size-small;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+        label: root.drag-tab-label;
     }
 
-    if BrowserLogic.menu-visible: MenuLayer {
+    if PageControlsLogic.menu-visible: MenuLayer {
         x: 0px;
         y: 0px;
         width: 100%;
@@ -1170,7 +932,7 @@ export component AppWindow inherits Window {
     }
 
     // A color request withdrawn by the engine closes the picker.
-    property <bool> color-picker-visible: BrowserLogic.color-picker-visible;
+    property <bool> color-picker-visible: PageControlsLogic.color-picker-visible;
     changed color-picker-visible => {
         if !self.color-picker-visible {
             color-dialog.close();
@@ -1179,14 +941,14 @@ export component AppWindow inherits Window {
 
     // An element's tooltip, below and right of the pointer, kept inside the window.
     ToolTip {
-        x: min(webview.absolute-position.x + BrowserLogic.tooltip-x + 12px, root.width - self.width - 4px);
-        y: min(webview.absolute-position.y + BrowserLogic.tooltip-y + 20px, root.height - self.height - 4px);
-        text: BrowserLogic.tooltip-text;
-        showing: BrowserLogic.tooltip-text != "";
+        x: min(webview.absolute-position.x + PageControlsLogic.tooltip-x + 12px, root.width - self.width - 4px);
+        y: min(webview.absolute-position.y + PageControlsLogic.tooltip-y + 20px, root.height - self.height - 4px);
+        text: PageControlsLogic.tooltip-text;
+        showing: PageControlsLogic.tooltip-text != "";
     }
 
     // A question withdrawn by the engine (or the last one answered) closes the dialog.
-    property <bool> dialog-visible: BrowserLogic.dialog-visible;
+    property <bool> dialog-visible: PageControlsLogic.dialog-visible;
     changed dialog-visible => {
         if !self.dialog-visible {
             page-dialog.close();

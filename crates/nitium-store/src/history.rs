@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use crate::input::{is_web_url, without_fragment};
+use nitium_core::input::{is_web_url, without_fragment};
 use crate::profile::Profile;
 use crate::storage;
 

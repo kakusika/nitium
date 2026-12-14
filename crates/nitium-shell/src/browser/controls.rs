@@ -55,7 +55,7 @@ impl BrowserApp {
 
     pub(super) fn queue_dialog(&self, owner: DialogOwner, dialog: PageDialog) {
         self.dialogs.borrow_mut().push((owner, dialog));
-        let showing = self.browser().map_or(false, |b| b.get_dialog_visible());
+        let showing = self.controls().map_or(false, |b| b.get_dialog_visible());
         if !showing {
             self.refresh_dialog();
         }
@@ -64,7 +64,7 @@ impl BrowserApp {
     /// Shows the oldest question asked by the browser or the active tab, or hides the
     /// dialog if there is none.
     pub(super) fn refresh_dialog(&self) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.controls() else {
             return;
         };
         let active = self.active_tab_id();
@@ -101,17 +101,17 @@ impl BrowserApp {
         browser.set_dialog_visible(true);
         // Opened once the current event is done: answering the previous question closes
         // the dialog after this runs, and the next one must open after that.
-        let weak_browser = self.browser.clone();
+        let weak_controls = self.controls.clone();
         slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(browser) = weak_browser.upgrade() {
-                browser.invoke_show_dialog();
+            if let Some(controls) = weak_controls.upgrade() {
+                controls.invoke_show_dialog();
             }
         });
     }
 
     /// OK / Allow / Sign in (`accept`) or Cancel / Deny for the dialog on screen.
     pub(super) fn answer_dialog(&self, accept: bool) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.controls() else {
             return;
         };
         let active = self.active_tab_id();
@@ -135,7 +135,7 @@ impl BrowserApp {
         browser.set_dialog_password(SharedString::new());
         self.refresh_dialog();
         if !browser.get_dialog_visible() {
-            browser.invoke_focus_content();
+            self.focus_page();
         }
     }
 
@@ -200,7 +200,7 @@ impl BrowserApp {
     }
 
     pub(super) fn open_color_picker(&self, tab: TabId, picker: PageColorPicker) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.controls() else {
             return;
         };
         let start = picker.current().unwrap_or(Rgb {
@@ -216,10 +216,10 @@ impl BrowserApp {
         browser.set_color_picker_hex(start.to_hex().into());
         browser.set_color_picker_visible(true);
         // Opened once the current event is done, like the page dialog.
-        let weak_browser = self.browser.clone();
+        let weak_controls = self.controls.clone();
         slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(browser) = weak_browser.upgrade() {
-                browser.invoke_show_color_picker();
+            if let Some(controls) = weak_controls.upgrade() {
+                controls.invoke_show_color_picker();
             }
         });
     }
@@ -227,7 +227,7 @@ impl BrowserApp {
     /// OK (`Some`) or Cancel (`None`) in the color picker, or the request went away.
     pub(super) fn answer_color_picker(&self, color: Option<slint::Color>) {
         let picker = self.color_picker.borrow_mut().take();
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.controls() {
             browser.set_color_picker_visible(false);
         }
         let Some((_, picker)) = picker else {
@@ -244,13 +244,13 @@ impl BrowserApp {
         if self.color_hex_typed.replace(false) {
             return;
         }
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.controls() {
             browser.set_color_picker_hex(rgb_of(color).to_hex().into());
         }
     }
 
     pub(super) fn color_picker_hex_edited(&self, text: &str) {
-        let (Some(rgb), Some(browser)) = (Rgb::from_hex(text), self.browser()) else {
+        let (Some(rgb), Some(browser)) = (Rgb::from_hex(text), self.controls()) else {
             return;
         };
         let color = slint_color(rgb);
@@ -262,7 +262,7 @@ impl BrowserApp {
 
     /// Shows `text` at the pointer, or hides the tooltip.
     pub(super) fn show_tooltip(&self, text: Option<String>) {
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.controls() else {
             return;
         };
         match text {
@@ -337,7 +337,7 @@ impl BrowserApp {
 
     pub(super) fn show_popup(&self, rows: Vec<MenuRow>, x: f32, y: f32, min_width: f32, popup: Popup) {
         self.dismiss_popup();
-        let Some(browser) = self.browser() else {
+        let Some(browser) = self.controls() else {
             return;
         };
         // Rows are 28px (9px for separators) plus 4px padding above and below.
@@ -416,7 +416,7 @@ impl BrowserApp {
     }
 
     pub(super) fn hide_popup(&self) {
-        if let Some(browser) = self.browser() {
+        if let Some(browser) = self.controls() {
             browser.set_menu_visible(false);
         }
     }

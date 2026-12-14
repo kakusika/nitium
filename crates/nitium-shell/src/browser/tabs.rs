@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use nitium_webview::controls::TabId;
 use nitium_core::input::{self, BLANK_URL, InternalPage};
-use nitium_core::notes;
+use nitium_store::notes;
 use nitium_core::tabs::{CloseOutcome, PinOutcome, TabEntry};
 use nitium_core::unix_now;
-use nitium_core::workspaces::PinnedTreeEntry;
+use nitium_store::workspaces::PinnedTreeEntry;
 use slint::{Model, SharedString};
 
 use nitium_webview::DialogOwner;
@@ -81,12 +81,26 @@ impl BrowserApp {
     }
 
     pub(super) fn reset_internal_page_ephemeral_ui(&self, page: InternalPage) {
-        if let Some(browser) = self.browser() {
-            match page {
-                InternalPage::Settings => browser.set_settings_status(SharedString::new()),
-                InternalPage::Bookmarks => browser.set_bookmarks_filter(SharedString::new()),
-                InternalPage::History => browser.set_history_filter(SharedString::new()),
-                InternalPage::Notes => browser.set_notes_filter(SharedString::new()),
+        match page {
+            InternalPage::Settings => {
+                if let Some(settings_ui) = self.settings_ui() {
+                    settings_ui.set_settings_status(SharedString::new());
+                }
+            }
+            InternalPage::Bookmarks => {
+                if let Some(library) = self.library() {
+                    library.set_bookmarks_filter(SharedString::new());
+                }
+            }
+            InternalPage::History => {
+                if let Some(library) = self.library() {
+                    library.set_history_filter(SharedString::new());
+                }
+            }
+            InternalPage::Notes => {
+                if let Some(library) = self.library() {
+                    library.set_notes_filter(SharedString::new());
+                }
             }
         }
     }
@@ -336,16 +350,22 @@ impl BrowserApp {
                 match page {
                     InternalPage::Settings => self.sync_settings_ui(),
                     InternalPage::Bookmarks => {
-                        let filter = browser.get_bookmarks_filter();
-                        self.populate_bookmarks(filter.as_str());
+                        if let Some(library) = self.library() {
+                            let filter = library.get_bookmarks_filter();
+                            self.populate_bookmarks(filter.as_str());
+                        }
                     }
                     InternalPage::History => {
-                        let filter = browser.get_history_filter();
-                        self.populate_history(filter.as_str());
+                        if let Some(library) = self.library() {
+                            let filter = library.get_history_filter();
+                            self.populate_history(filter.as_str());
+                        }
                     }
                     InternalPage::Notes => {
-                        let filter = browser.get_notes_filter();
-                        self.populate_notes(filter.as_str());
+                        if let Some(library) = self.library() {
+                            let filter = library.get_notes_filter();
+                            self.populate_notes(filter.as_str());
+                        }
                     }
                 }
             }
