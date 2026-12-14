@@ -31,6 +31,11 @@ impl BrowserApp {
         browser.set_settings_animation_speed(settings.animation_speed.as_str().into());
         browser.set_settings_tab_bar_layout(settings.tab_bar_layout.as_str().into());
         browser.set_settings_remote_debugging(settings.remote_debugging);
+        if let Some(library) = self.library() {
+            library.set_bookmarks_view_mode(settings.bookmarks_view_mode.as_str().into());
+            library.set_bookmarks_card_size(settings.bookmarks_card_size.as_str().into());
+            library.set_bookmarks_show_thumbnails(settings.bookmarks_show_thumbnails);
+        }
     }
 
     pub(super) fn persist_settings(&self, status: &str) {

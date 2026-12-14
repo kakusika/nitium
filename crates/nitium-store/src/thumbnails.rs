@@ -21,7 +21,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_HTML_BYTES: u64 = 256 * 1024;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const THUMB_MAX_W: u32 = 480;
-const THUMB_MAX_H: u32 = 300;
+const THUMB_MAX_H: u32 = 600;
 
 /// Cached OGP description + decoded thumbnail bytes (JPEG/PNG) for a bookmarked URL.
 #[derive(Debug, Clone)]

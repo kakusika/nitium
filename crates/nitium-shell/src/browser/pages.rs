@@ -1,25 +1,100 @@
 //! Built-in pages and popovers: bookmarks, history, and markdown notes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nitium_webview::controls::TabId;
 use nitium_core::input::{self, InternalPage};
 use nitium_store::notes;
 use nitium_store::thumbnails;
+use nitium_store::workspaces::PinnedTreeEntry;
 use nitium_core::time::format_relative_timestamp;
 use nitium_core::unix_now;
 use slint::{Global, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::{
-    BookmarkCollectionRow, BookmarkItem, BookmarkTagRow, HistoryItem, NoteItem, StartSiteItem,
-    SuggestionInfo,
+    BookmarkCollectionRow, BookmarkItem, BookmarkTagRow, BookmarkWorkspaceRow, HistoryItem,
+    NoteItem, StartSiteItem, SuggestionInfo,
 };
 
 use super::{BrowserApp, NOTE_AUTOSAVE_DEBOUNCE};
 
 fn format_timestamp(unix_secs: u64) -> String {
     format_relative_timestamp(unix_secs, unix_now())
+}
+
+/// Parses a Bookmarks sidebar workspace selection key:
+/// - `"ws:<workspace_id>"` -> `Some((workspace_id, None))`
+/// - `"ws:<workspace_id>/<folder_path>"` -> `Some((workspace_id, Some(folder_path)))`
+fn parse_workspace_key(key: &str) -> Option<(&str, Option<&str>)> {
+    let rest = key.strip_prefix("ws:")?;
+    if rest.is_empty() {
+        return None;
+    }
+    match rest.split_once('/') {
+        Some((ws_id, folder)) if !ws_id.is_empty() && !folder.is_empty() => {
+            Some((ws_id, Some(folder)))
+        }
+        Some((ws_id, _)) if !ws_id.is_empty() => Some((ws_id, None)),
+        None => Some((rest, None)),
+        _ => None,
+    }
+}
+
+fn estimate_masonry_card_height(item: &BookmarkItem, show_thumbnails: bool) -> f32 {
+    let mut h = 76.0_f32;
+    if show_thumbnails && item.has_thumbnail {
+        let thumb_h = if item.thumb_width > 0 && item.thumb_height > 0 {
+            (240.0 * (item.thumb_height as f32 / item.thumb_width as f32)).clamp(96.0, 320.0)
+        } else {
+            140.0
+        };
+        h += thumb_h;
+    }
+    let title_chars = item.title.chars().count().max(1) as f32;
+    h += (title_chars / 26.0).ceil().clamp(1.0, 3.0) * 20.0;
+    let body = if !item.note.is_empty() {
+        item.note.as_str()
+    } else {
+        item.description.as_str()
+    };
+    if !body.is_empty() {
+        let body_chars = body.chars().count() as f32;
+        h += (body_chars / 34.0).ceil().clamp(1.0, 5.0) * 17.0 + 6.0;
+    }
+    if !item.tags_label.is_empty() {
+        h += 22.0;
+    }
+    h
+}
+
+fn build_masonry_columns(
+    items: &[BookmarkItem],
+    col_count: usize,
+    show_thumbnails: bool,
+) -> ModelRc<ModelRc<BookmarkItem>> {
+    let cols = col_count.clamp(1, 8);
+    let mut columns: Vec<Vec<BookmarkItem>> = vec![Vec::new(); cols];
+    let mut heights: Vec<f32> = vec![0.0; cols];
+
+    for item in items {
+        let mut best_col = 0usize;
+        let mut best_h = heights[0];
+        for (idx, &h) in heights.iter().enumerate().skip(1) {
+            if h < best_h {
+                best_h = h;
+                best_col = idx;
+            }
+        }
+        heights[best_col] += estimate_masonry_card_height(item, show_thumbnails);
+        columns[best_col].push(item.clone());
+    }
+
+    let col_models: Vec<ModelRc<BookmarkItem>> = columns
+        .into_iter()
+        .map(|col| ModelRc::new(VecModel::from(col)))
+        .collect();
+    ModelRc::new(VecModel::from(col_models))
 }
 
 /// Collapses multi-paragraph newlines and excess whitespace into a single clean snippet
@@ -98,15 +173,29 @@ impl BrowserApp {
     }
 
     pub(super) fn open_bookmark_popover_for_url(&self, url: &str) {
-        let bookmark = self.bookmarks.borrow().get(url).cloned();
-        let Some(bm) = bookmark else {
-            return;
+        let (title, note, tags) = if let Some(bm) = self.bookmarks.borrow().get(url).cloned() {
+            (bm.title, bm.note.unwrap_or_default(), bm.tags.join(", "))
+        } else {
+            let ws_meta = self.library().and_then(|lib| {
+                let active_col = lib.get_active_bookmark_collection();
+                let (ws_id, _) = parse_workspace_key(active_col.as_str())?;
+                let workspaces = self.workspaces.borrow();
+                let ws = workspaces.get(ws_id)?;
+                ws.pinned_meta(url).map(|(t, n)| {
+                    (
+                        t.unwrap_or(url).to_string(),
+                        n.unwrap_or("").to_string(),
+                    )
+                })
+            });
+            let (t, n) = ws_meta.unwrap_or_else(|| (url.to_string(), String::new()));
+            (t, n, String::new())
         };
         if let Some(library) = self.library() {
-            library.set_bookmark_popover_url(bm.url.as_str().into());
-            library.set_bookmark_popover_title(bm.title.as_str().into());
-            library.set_bookmark_popover_note(bm.note.as_deref().unwrap_or("").into());
-            library.set_bookmark_popover_tags(bm.tags.join(", ").into());
+            library.set_bookmark_popover_url(url.into());
+            library.set_bookmark_popover_title(title.as_str().into());
+            library.set_bookmark_popover_note(note.as_str().into());
+            library.set_bookmark_popover_tags(tags.as_str().into());
             library.set_bookmark_popover_open(true);
             if self
                 .browser()
@@ -140,11 +229,38 @@ impl BrowserApp {
                 Some(trimmed)
             }
         };
-        {
+        let added_to_pages = {
             let mut bm = self.bookmarks.borrow_mut();
-            bm.rename(&url, title);
+            let was_missing = bm.get(&url).is_none();
+            if was_missing {
+                bm.add(&url, title, unix_now());
+            } else {
+                bm.rename(&url, title);
+            }
             bm.set_note(&url, note_opt);
             bm.set_tags(&url, tags);
+            was_missing
+        };
+        if added_to_pages {
+            self.bookmark_tree.borrow_mut().add_url(&url, None);
+        }
+        // If editing while viewing a workspace, also keep workspace-scoped metadata in sync.
+        let active_col = browser.get_active_bookmark_collection().to_string();
+        if let Some((ws_id, _)) = parse_workspace_key(&active_col) {
+            let title_opt = {
+                let t = title.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            };
+            let updated = self
+                .workspaces
+                .borrow_mut()
+                .get_mut(ws_id)
+                .is_some_and(|ws| {
+                    ws.set_pinned_meta(&url, title_opt, note_opt.map(str::to_string))
+                });
+            if updated {
+                self.save_workspace_file(ws_id);
+            }
         }
         self.save_bookmarks();
         browser.set_bookmark_popover_open(false);
@@ -249,9 +365,161 @@ impl BrowserApp {
     }
 
     pub(super) fn set_bookmarks_view_mode(&self, mode: &str) {
+        let normalized = match mode {
+            "list" => "list",
+            "masonry" => "masonry",
+            _ => "grid",
+        };
+        self.settings.borrow_mut().bookmarks_view_mode = normalized.to_string();
+        self.persist_settings("Saved.");
         if let Some(library) = self.library() {
-            let normalized = if mode == "list" { "list" } else { "grid" };
-            library.set_bookmarks_view_mode(normalized.into());
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+    }
+
+    pub(super) fn set_bookmarks_card_size(&self, size: &str) {
+        let normalized = match size {
+            "small" => "small",
+            "large" => "large",
+            _ => "medium",
+        };
+        self.settings.borrow_mut().bookmarks_card_size = normalized.to_string();
+        self.persist_settings("Saved.");
+        if let Some(library) = self.library() {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+    }
+
+    pub(super) fn set_bookmarks_show_thumbnails(&self, show: bool) {
+        self.settings.borrow_mut().bookmarks_show_thumbnails = show;
+        self.persist_settings("Saved.");
+        if let Some(library) = self.library() {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+    }
+
+    pub(super) fn set_bookmarks_masonry_columns(&self, cols: i32) {
+        let clamped = cols.clamp(1, 8) as usize;
+        if self.masonry_column_count.get() == clamped {
+            return;
+        }
+        self.masonry_column_count.set(clamped);
+        if let Some(library) = self.library() {
+            let list = library.get_bookmarks_list();
+            let items: Vec<BookmarkItem> = list.iter().collect();
+            let show_thumbs = library.get_bookmarks_show_thumbnails();
+            library.set_bookmark_masonry_columns(build_masonry_columns(
+                &items,
+                clamped,
+                show_thumbs,
+            ));
+        }
+    }
+
+    pub(super) fn toggle_bookmark_workspace(&self, key: &str) {
+        {
+            let mut collapsed = self.collapsed_bookmark_workspaces.borrow_mut();
+            if !collapsed.remove(key) {
+                collapsed.insert(key.to_string());
+            }
+        }
+        if let Some(library) = self.library() {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+    }
+
+    pub(super) fn add_bookmark_to_workspace(&self, url: &str, ws_id: &str, folder_path: &str) {
+        let norm_url = input::without_fragment(url).to_string();
+        if !input::is_pinnable_url(&norm_url) {
+            return;
+        }
+        let (title, note) = self
+            .bookmarks
+            .borrow()
+            .get(&norm_url)
+            .map(|bm| (Some(bm.title.clone()), bm.note.clone()))
+            .unwrap_or((None, None));
+        let folder = {
+            let trimmed = folder_path.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        };
+
+        let (added_new, changed) = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            let Some(ws) = workspaces.get_mut(ws_id) else {
+                return;
+            };
+            let already = ws.pinned_urls().iter().any(|u| u == &norm_url);
+            let added = if !already {
+                ws.add_pinned_with_meta(&norm_url, title.clone(), note.clone())
+            } else {
+                false
+            };
+            let moved = if folder.is_some() || already {
+                ws.move_pinned_to_folder(&norm_url, folder)
+            } else {
+                false
+            };
+            (added, added || moved)
+        };
+
+        if !changed {
+            return;
+        }
+        self.save_workspace_file(ws_id);
+
+        if added_new {
+            let is_active_ws = self.workspaces.borrow().active_id() == ws_id;
+            let display_title = title.as_deref().unwrap_or(&norm_url);
+            if is_active_ws {
+                let already_in_tabs = self
+                    .tab_list
+                    .borrow()
+                    .entries()
+                    .iter()
+                    .any(|e| e.pinned_home_url.as_deref() == Some(norm_url.as_str()));
+                if !already_in_tabs {
+                    let lazy_id = self.next_lazy_id();
+                    self.tab_list.borrow_mut().push_lazy_pinned(
+                        lazy_id,
+                        &norm_url,
+                        display_title,
+                        &norm_url,
+                    );
+                    if title.is_some() || note.is_some() {
+                        self.tab_list
+                            .borrow_mut()
+                            .set_tab_meta(lazy_id, title.clone(), note.clone());
+                    }
+                    self.rebuild_tabs_model();
+                    self.save_session();
+                }
+            } else if let Some(list) = self.inactive_tabs.borrow_mut().get_mut(ws_id) {
+                let already_in_tabs = list
+                    .entries()
+                    .iter()
+                    .any(|e| e.pinned_home_url.as_deref() == Some(norm_url.as_str()));
+                if !already_in_tabs {
+                    let lazy_id = self.next_lazy_id();
+                    list.push_lazy_pinned(lazy_id, &norm_url, display_title, &norm_url);
+                    if title.is_some() || note.is_some() {
+                        list.set_tab_meta(lazy_id, title, note);
+                    }
+                }
+                self.save_inactive_session(ws_id);
+            }
+        } else if self.workspaces.borrow().active_id() == ws_id {
+            self.rebuild_tabs_model();
+        }
+
+        self.sync_workspaces();
+        if let Some(library) = self.library() {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
         }
     }
 
@@ -363,7 +631,30 @@ impl BrowserApp {
             "" | "__unsorted__" => None,
             other => Some(other),
         };
-        if !self.bookmark_tree.borrow_mut().move_url(url, dest) {
+        let norm = input::without_fragment(url).to_string();
+        // Ensure workspace-only pinned URLs are added to `pages.ctmt` when dropped on a collection.
+        if self.bookmarks.borrow().get(&norm).is_none() {
+            let fallback_title = self
+                .workspaces
+                .borrow()
+                .list()
+                .iter()
+                .find_map(|ws| ws.pinned_meta(&norm).and_then(|(t, _)| t.map(str::to_string)))
+                .unwrap_or_else(|| norm.clone());
+            self.bookmarks
+                .borrow_mut()
+                .add(&norm, &fallback_title, unix_now());
+        }
+        let changed = {
+            let mut tree = self.bookmark_tree.borrow_mut();
+            if tree.collection_of(&norm).is_some() || tree.unsorted_urls().iter().any(|u| u == &norm)
+            {
+                tree.move_url(&norm, dest)
+            } else {
+                tree.add_url(&norm, dest)
+            }
+        };
+        if !changed {
             return;
         }
         if let Some(p) = dest {
@@ -421,6 +712,99 @@ impl BrowserApp {
         }
         library.set_bookmark_collections(ModelRc::new(VecModel::from(col_rows)));
 
+        // Populate workspaces tree rows (workspaces + their pinned folders).
+        let workspaces = self.workspaces.borrow();
+        let active_ws_id = workspaces.active_id();
+        let collapsed_ws = self.collapsed_bookmark_workspaces.borrow();
+        let mut ws_rows = Vec::new();
+        for ws in workspaces.list() {
+            let ws_key = format!("ws:{}", ws.id);
+            let entries = ws.pinned_tree_entries();
+            let mut folder_counts: HashMap<String, usize> = HashMap::new();
+            let mut total_ws_bookmarks = 0usize;
+            for entry in &entries {
+                if let PinnedTreeEntry::Bookmark { folder_path, .. } = entry {
+                    total_ws_bookmarks += 1;
+                    if let Some(fp) = folder_path {
+                        let mut acc = String::new();
+                        for seg in fp.split('/') {
+                            if !acc.is_empty() {
+                                acc.push('/');
+                            }
+                            acc.push_str(seg);
+                            *folder_counts.entry(acc.clone()).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            let has_folders = entries
+                .iter()
+                .any(|e| matches!(e, PinnedTreeEntry::Folder { .. }));
+            let ws_collapsed = collapsed_ws.contains(&ws_key);
+            ws_rows.push(BookmarkWorkspaceRow {
+                key: ws_key.as_str().into(),
+                workspace_id: ws.id.as_str().into(),
+                folder_path: Default::default(),
+                name: ws.name.as_str().into(),
+                depth: 0,
+                count: total_ws_bookmarks as i32,
+                is_workspace: true,
+                has_children: has_folders,
+                collapsed: ws_collapsed,
+                selected: active_col == ws_key,
+                active_workspace: ws.id == active_ws_id,
+            });
+            if ws_collapsed {
+                continue;
+            }
+            let folder_paths: HashSet<String> = entries
+                .iter()
+                .filter_map(|e| match e {
+                    PinnedTreeEntry::Folder { path, .. } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+            for entry in &entries {
+                let PinnedTreeEntry::Folder { path, name, depth } = entry else {
+                    continue;
+                };
+                let mut hidden = false;
+                let mut prefix = String::new();
+                let segs: Vec<&str> = path.split('/').collect();
+                for ancestor in &segs[..segs.len().saturating_sub(1)] {
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(ancestor);
+                    let anc_key = format!("ws:{}/{}", ws.id, prefix);
+                    if collapsed_ws.contains(&anc_key) {
+                        hidden = true;
+                        break;
+                    }
+                }
+                if hidden {
+                    continue;
+                }
+                let folder_key = format!("ws:{}/{}", ws.id, path);
+                let child_prefix = format!("{path}/");
+                let has_sub = folder_paths.iter().any(|p| p.starts_with(&child_prefix));
+                ws_rows.push(BookmarkWorkspaceRow {
+                    key: folder_key.as_str().into(),
+                    workspace_id: ws.id.as_str().into(),
+                    folder_path: path.as_str().into(),
+                    name: name.as_str().into(),
+                    depth: (*depth as i32) + 1,
+                    count: folder_counts.get(path).copied().unwrap_or(0) as i32,
+                    is_workspace: false,
+                    has_children: has_sub,
+                    collapsed: collapsed_ws.contains(&folder_key),
+                    selected: active_col == folder_key,
+                    active_workspace: ws.id == active_ws_id,
+                });
+            }
+        }
+        library.set_bookmark_workspaces(ModelRc::new(VecModel::from(ws_rows)));
+
         // Populate tags sidebar.
         let tag_rows: Vec<BookmarkTagRow> = b
             .tags_with_counts()
@@ -433,28 +817,124 @@ impl BrowserApp {
             .collect();
         library.set_bookmark_tags(ModelRc::new(VecModel::from(tag_rows)));
 
-        // Select candidate URLs based on active collection.
-        let allowed_urls: Option<HashSet<String>> = match active_col.as_str() {
-            "" => None,
-            "__unsorted__" => Some(tree.unsorted_urls().into_iter().collect()),
-            path => Some(tree.urls_in_collection(path).into_iter().collect()),
-        };
+        struct DisplayEntry {
+            url: String,
+            title: String,
+            note: Option<String>,
+            tags: Vec<String>,
+            added: String,
+            order: usize,
+            preview: Option<nitium_store::thumbnails::CachedPreview>,
+        }
 
         let q = query.trim().to_lowercase();
-        let mut matched: Vec<(&nitium_store::bookmarks::Bookmark, Option<nitium_store::thumbnails::CachedPreview>)> = b
-            .iter()
-            .filter(|bm| {
+        let mut matched: Vec<DisplayEntry> = Vec::new();
+
+        if let Some((ws_id, folder_filter)) = parse_workspace_key(&active_col)
+            && let Some(ws) = workspaces.get(ws_id)
+        {
+            library.set_active_bookmark_is_workspace(true);
+            let header = match folder_filter {
+                Some(fp) => format!("{} / {}", ws.name, fp),
+                None => ws.name.clone(),
+            };
+            library.set_active_bookmark_header_title(header.into());
+
+            let folder_prefix = folder_filter.map(|fp| format!("{fp}/"));
+            let mut seen = HashSet::new();
+            for (idx, entry) in ws.pinned_tree_entries().into_iter().enumerate() {
+                let PinnedTreeEntry::Bookmark {
+                    url, folder_path, ..
+                } = entry
+                else {
+                    continue;
+                };
+                if let Some(fp) = folder_filter {
+                    let in_folder = folder_path.as_deref().is_some_and(|p| {
+                        p == fp || folder_prefix.as_deref().is_some_and(|pre| p.starts_with(pre))
+                    });
+                    if !in_folder {
+                        continue;
+                    }
+                }
+                if !seen.insert(url.clone()) {
+                    continue;
+                }
+                let bm_meta = b.get(&url);
+                let tags = bm_meta.map(|bm| bm.tags.clone()).unwrap_or_default();
+                if !active_tag.is_empty() && !tags.iter().any(|t| t == &active_tag) {
+                    continue;
+                }
+                let preview = self.thumbnails.get(&url);
+                let (ws_title, ws_note) = ws.pinned_meta(&url).unwrap_or((None, None));
+                let title = ws_title
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| bm_meta.map(|bm| bm.title.clone()))
+                    .or_else(|| {
+                        preview
+                            .as_ref()
+                            .map(|p| p.og_title.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| url.clone());
+                let note = ws_note
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| bm_meta.and_then(|bm| bm.note.clone()));
+                let added = bm_meta.map(|bm| bm.added.clone()).unwrap_or_default();
+
+                if !q.is_empty() {
+                    let og_desc = preview
+                        .as_ref()
+                        .map(|p| p.og_description.as_str())
+                        .unwrap_or("");
+                    let hay_match = title.to_lowercase().contains(&q)
+                        || url.to_lowercase().contains(&q)
+                        || note
+                            .as_deref()
+                            .is_some_and(|n| n.to_lowercase().contains(&q))
+                        || tags.iter().any(|t| t.to_lowercase().contains(&q))
+                        || og_desc.to_lowercase().contains(&q);
+                    if !hay_match {
+                        continue;
+                    }
+                }
+                matched.push(DisplayEntry {
+                    url,
+                    title,
+                    note,
+                    tags,
+                    added,
+                    order: idx,
+                    preview,
+                });
+            }
+        } else {
+            library.set_active_bookmark_is_workspace(false);
+            let header = match active_col.as_str() {
+                "" => "All Bookmarks",
+                "__unsorted__" => "Unsorted",
+                other => other,
+            };
+            library.set_active_bookmark_header_title(header.into());
+
+            let allowed_urls: Option<HashSet<String>> = match active_col.as_str() {
+                "" => None,
+                "__unsorted__" => Some(tree.unsorted_urls().into_iter().collect()),
+                path => Some(tree.urls_in_collection(path).into_iter().collect()),
+            };
+
+            for (idx, bm) in b.iter().enumerate() {
                 if let Some(ref set) = allowed_urls
                     && !set.contains(&bm.url)
                 {
-                    return false;
+                    continue;
                 }
                 if !active_tag.is_empty() && !bm.tags.iter().any(|t| t == &active_tag) {
-                    return false;
+                    continue;
                 }
-                true
-            })
-            .filter_map(|bm| {
                 let preview = self.thumbnails.get(&bm.url);
                 if !q.is_empty() {
                     let og_desc = preview
@@ -470,50 +950,84 @@ impl BrowserApp {
                         || bm.tags.iter().any(|t| t.to_lowercase().contains(&q))
                         || og_desc.to_lowercase().contains(&q);
                     if !hay_match {
-                        return None;
+                        continue;
                     }
                 }
-                Some((bm, preview))
-            })
-            .collect();
+                matched.push(DisplayEntry {
+                    url: bm.url.clone(),
+                    title: bm.title.clone(),
+                    note: bm.note.clone(),
+                    tags: bm.tags.clone(),
+                    added: bm.added.clone(),
+                    order: idx,
+                    preview,
+                });
+            }
+        }
+        drop(workspaces);
 
         match sort_mode.as_str() {
-            "oldest" => matched.sort_by(|a, b| a.0.added.cmp(&b.0.added).then_with(|| a.0.url.cmp(&b.0.url))),
-            "title" => matched.sort_by(|a, b| {
-                a.0.title
-                    .to_lowercase()
-                    .cmp(&b.0.title.to_lowercase())
-                    .then_with(|| a.0.url.cmp(&b.0.url))
+            "oldest" => matched.sort_by(|a, b| {
+                a.added
+                    .cmp(&b.added)
+                    .then_with(|| a.order.cmp(&b.order))
+                    .then_with(|| a.url.cmp(&b.url))
             }),
-            _ => matched.sort_by(|a, b| b.0.added.cmp(&a.0.added).then_with(|| a.0.url.cmp(&b.0.url))),
+            "title" => matched.sort_by(|a, b| {
+                a.title
+                    .to_lowercase()
+                    .cmp(&b.title.to_lowercase())
+                    .then_with(|| a.url.cmp(&b.url))
+            }),
+            _ => matched.sort_by(|a, b| {
+                b.added
+                    .cmp(&a.added)
+                    .then_with(|| a.order.cmp(&b.order))
+                    .then_with(|| a.url.cmp(&b.url))
+            }),
         }
 
         let mut to_fetch = Vec::new();
         let mut items = Vec::with_capacity(matched.len());
-        for (entry, preview) in matched {
+        let is_masonry = library.get_bookmarks_view_mode() == "masonry";
+        let desc_cap = if is_masonry { 260 } else { 120 };
+        let title_cap = if is_masonry { 140 } else { 80 };
+        for entry in matched {
             let parsed_url = url::Url::parse(&entry.url).ok();
             let domain = parsed_url
                 .as_ref()
                 .and_then(|u| u.host_str().map(str::to_string))
                 .unwrap_or_default();
-            let description = preview
+            let description = entry
+                .preview
                 .as_ref()
-                .map(|p| summarize_snippet(&p.og_description, 120))
+                .map(|p| summarize_snippet(&p.og_description, desc_cap))
                 .unwrap_or_default();
             let note_snippet = entry
                 .note
                 .as_deref()
-                .map(|n| summarize_snippet(n, 120))
+                .map(|n| summarize_snippet(n, desc_cap))
                 .unwrap_or_default();
-            let thumb_img = self.decode_cached_thumbnail(&entry.url, preview.as_ref());
-            let is_missing_yt_thumb = preview
+            let thumb_img = self.decode_cached_thumbnail(&entry.url, entry.preview.as_ref());
+            let (thumb_w, thumb_h) = match (&thumb_img, entry.preview.as_ref()) {
+                (Some(_), Some(p)) if p.thumb_width > 0 && p.thumb_height > 0 => {
+                    (p.thumb_width as i32, p.thumb_height as i32)
+                }
+                (Some(img), _) => {
+                    let s = img.size();
+                    (s.width as i32, s.height as i32)
+                }
+                _ => (0, 0),
+            };
+            let is_missing_yt_thumb = entry
+                .preview
                 .as_ref()
                 .is_some_and(|p| p.thumb_bytes.is_none())
                 && parsed_url
                     .as_ref()
                     .and_then(thumbnails::extract_youtube_video_id)
                     .is_some();
-            if (preview.is_none() || is_missing_yt_thumb) && to_fetch.len() < 8 {
+            if (entry.preview.is_none() || is_missing_yt_thumb) && to_fetch.len() < 8 {
                 to_fetch.push(entry.url.clone());
             }
             let favicon = self.resolve_favicon(&entry.url);
@@ -521,7 +1035,7 @@ impl BrowserApp {
             let col_path = tree.collection_of(&entry.url).unwrap_or_default();
             items.push(BookmarkItem {
                 url: entry.url.as_str().into(),
-                title: summarize_snippet(&entry.title, 80).into(),
+                title: summarize_snippet(&entry.title, title_cap).into(),
                 domain: domain.into(),
                 description: description.into(),
                 note: note_snippet.into(),
@@ -530,11 +1044,16 @@ impl BrowserApp {
                 collection_path: col_path.into(),
                 has_thumbnail: thumb_img.is_some(),
                 thumbnail: thumb_img.unwrap_or_default(),
+                thumb_width: thumb_w,
+                thumb_height: thumb_h,
                 has_favicon: favicon.is_some(),
                 favicon: favicon.unwrap_or_default(),
             });
         }
+        let show_thumbs = library.get_bookmarks_show_thumbnails();
+        let masonry_cols = build_masonry_columns(&items, self.masonry_column_count.get(), show_thumbs);
         library.set_bookmarks_list(ModelRc::new(VecModel::from(items)));
+        library.set_bookmark_masonry_columns(masonry_cols);
 
         if !to_fetch.is_empty() {
             self.spawn_thumbnail_fetches(to_fetch);
@@ -687,6 +1206,8 @@ impl BrowserApp {
                     collection_path: Default::default(),
                     has_thumbnail: false,
                     thumbnail: Default::default(),
+                    thumb_width: 0,
+                    thumb_height: 0,
                     has_favicon: favicon.is_some(),
                     favicon: favicon.unwrap_or_default(),
                 }
@@ -709,6 +1230,51 @@ impl BrowserApp {
     }
 
     pub(super) fn remove_bookmark(&self, url: &str) {
+        // When viewing a workspace, removing an item unpins it from that workspace only
+        // without deleting the bookmark from `pages.ctmt` / Collections.
+        if let Some(library) = self.library() {
+            let active_col = library.get_active_bookmark_collection().to_string();
+            if let Some((ws_id, _)) = parse_workspace_key(&active_col) {
+                let norm = input::without_fragment(url);
+                let removed = self
+                    .workspaces
+                    .borrow_mut()
+                    .get_mut(ws_id)
+                    .is_some_and(|ws| ws.remove_pinned(norm));
+                if removed {
+                    self.save_workspace_file(ws_id);
+                    let is_active_ws = self.workspaces.borrow().active_id() == ws_id;
+                    if is_active_ws {
+                        let tab_id = self
+                            .tab_list
+                            .borrow()
+                            .entries()
+                            .iter()
+                            .find(|e| e.pinned_home_url.as_deref() == Some(norm))
+                            .map(|e| e.id);
+                        if let Some(id) = tab_id {
+                            self.tab_list.borrow_mut().toggle_pin(id);
+                            self.rebuild_tabs_model();
+                            self.save_session();
+                        }
+                    } else if let Some(list) = self.inactive_tabs.borrow_mut().get_mut(ws_id) {
+                        let tab_id = list
+                            .entries()
+                            .iter()
+                            .find(|e| e.pinned_home_url.as_deref() == Some(norm))
+                            .map(|e| e.id);
+                        if let Some(id) = tab_id {
+                            list.toggle_pin(id);
+                        }
+                        self.save_inactive_session(ws_id);
+                    }
+                    self.sync_workspaces();
+                    let filter = library.get_bookmarks_filter();
+                    self.populate_bookmarks(filter.as_str());
+                }
+                return;
+            }
+        }
         self.bookmarks.borrow_mut().remove(url);
         self.bookmark_tree.borrow_mut().remove_url(url);
         self.thumbnails.remove(url);

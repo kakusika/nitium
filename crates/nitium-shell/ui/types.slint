@@ -51,6 +51,8 @@ export struct BookmarkItem {
     collection-path: string,
     has-thumbnail: bool,
     thumbnail: image,
+    thumb-width: int,
+    thumb-height: int,
     has-favicon: bool,
     favicon: image,
 }
@@ -62,6 +64,21 @@ export struct BookmarkCollectionRow {
     count: int,
     collapsed: bool,
     selected: bool,
+}
+
+export struct BookmarkWorkspaceRow {
+    /// Unique selection key: `"ws:<workspace_id>"` or `"ws:<workspace_id>/<folder_path>"`.
+    key: string,
+    workspace-id: string,
+    folder-path: string,
+    name: string,
+    depth: int,
+    count: int,
+    is-workspace: bool,
+    has-children: bool,
+    collapsed: bool,
+    selected: bool,
+    active-workspace: bool,
 }
 
 export struct BookmarkTagRow {

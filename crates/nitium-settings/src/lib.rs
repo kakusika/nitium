@@ -40,6 +40,12 @@ pub struct Settings {
     pub animation_speed: String,
     /// Tab bar layout preset (`"horizontal"`, `"vertical"`).
     pub tab_bar_layout: String,
+    /// Bookmarks page view mode (`"grid"`, `"masonry"`, `"list"`).
+    pub bookmarks_view_mode: String,
+    /// Bookmarks page card size (`"small"`, `"medium"`, `"large"`).
+    pub bookmarks_card_size: String,
+    /// Whether to display page preview thumbnails on the bookmarks page.
+    pub bookmarks_show_thumbnails: bool,
     /// Let Firefox DevTools connect to inspect pages; each connection still asks first.
     /// Read when the web engine starts.
     pub remote_debugging: bool,
@@ -59,6 +65,9 @@ impl Default for Settings {
             ui_scale: "1.0".to_string(),
             animation_speed: "normal".to_string(),
             tab_bar_layout: "horizontal".to_string(),
+            bookmarks_view_mode: "grid".to_string(),
+            bookmarks_card_size: "medium".to_string(),
+            bookmarks_show_thumbnails: true,
             remote_debugging: false,
         }
     }
@@ -82,6 +91,9 @@ mod tests {
         assert_eq!(settings.ui_scale, "1.0");
         assert_eq!(settings.animation_speed, "normal");
         assert_eq!(settings.tab_bar_layout, "horizontal");
+        assert_eq!(settings.bookmarks_view_mode, "grid");
+        assert_eq!(settings.bookmarks_card_size, "medium");
+        assert!(settings.bookmarks_show_thumbnails);
         assert!(!settings.remote_debugging, "DevTools stay closed unless asked for");
         assert!(SEARCH_PRESETS.iter().all(|preset| preset.url_template.contains("%s")));
         assert!(THEME_SCHEMES.iter().any(|(id, _)| *id == "system"));
@@ -135,6 +147,9 @@ mod tests {
             ui_scale: "1.5".into(),
             animation_speed: "none".into(),
             tab_bar_layout: "vertical".into(),
+            bookmarks_view_mode: "masonry".into(),
+            bookmarks_card_size: "large".into(),
+            bookmarks_show_thumbnails: false,
             remote_debugging: true,
         };
 
@@ -145,6 +160,9 @@ mod tests {
         assert_eq!(settings.search_url, "https://duckduckgo.com/?q=%s");
         assert!(!settings.restore_session);
         assert_eq!(settings.tab_bar_layout, "vertical");
+        assert_eq!(settings.bookmarks_view_mode, "masonry");
+        assert_eq!(settings.bookmarks_card_size, "large");
+        assert!(!settings.bookmarks_show_thumbnails);
         assert!(settings.remote_debugging);
         assert_eq!(settings.theme_scheme, defaults.theme_scheme);
         assert_eq!(settings.theme_variant, defaults.theme_variant);
@@ -169,6 +187,9 @@ mod tests {
             ui_scale: "3.0".into(),
             animation_speed: "instant".into(),
             tab_bar_layout: "diagonal".into(),
+            bookmarks_view_mode: "carousel".into(),
+            bookmarks_card_size: "giant".into(),
+            bookmarks_show_thumbnails: true,
             remote_debugging: false,
         };
         let sanitized = broken.sanitized();

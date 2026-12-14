@@ -47,6 +47,12 @@ impl BrowserApp {
         if let Some(browser) = self.browser() {
             browser.set_active_workspace_id(active_id.into());
             browser.set_active_workspace_name(active_name.into());
+            if browser.get_active_page() == input::InternalPage::Bookmarks.id()
+                && let Some(library) = self.library()
+            {
+                let filter = library.get_bookmarks_filter();
+                self.populate_bookmarks(filter.as_str());
+            }
         }
     }
 

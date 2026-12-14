@@ -265,6 +265,8 @@ pub struct BrowserApp {
     pub(super) bookmarks: RefCell<Bookmarks>,
     pub(super) bookmark_tree: RefCell<BookmarkTree>,
     pub(super) collapsed_collections: RefCell<HashSet<String>>,
+    pub(super) collapsed_bookmark_workspaces: RefCell<HashSet<String>>,
+    pub(super) masonry_column_count: Cell<usize>,
     pub(super) thumbnails: ThumbnailCache,
     pub(super) thumbnail_images: RefCell<HashMap<String, Option<Image>>>,
     pub(super) thumbnail_fetching: Arc<Mutex<HashSet<String>>>,
@@ -429,6 +431,8 @@ impl BrowserApp {
             bookmarks: RefCell::new(bookmarks),
             bookmark_tree: RefCell::new(bookmark_tree),
             collapsed_collections: RefCell::new(HashSet::new()),
+            collapsed_bookmark_workspaces: RefCell::new(HashSet::new()),
+            masonry_column_count: Cell::new(3),
             thumbnails,
             thumbnail_images: RefCell::new(HashMap::new()),
             thumbnail_fetching: Arc::new(Mutex::new(HashSet::new())),
@@ -594,8 +598,12 @@ impl BrowserApp {
             on_select_bookmark_collection(|path| this.select_bookmark_collection(path.as_str())),
             on_select_bookmark_tag(|tag| this.select_bookmark_tag(tag.as_str())),
             on_set_bookmarks_view_mode(|mode| this.set_bookmarks_view_mode(mode.as_str())),
+            on_set_bookmarks_card_size(|size| this.set_bookmarks_card_size(size.as_str())),
+            on_set_bookmarks_show_thumbnails(|show| this.set_bookmarks_show_thumbnails(show)),
+            on_set_bookmarks_masonry_columns(|cols| this.set_bookmarks_masonry_columns(cols)),
             on_set_bookmarks_sort(|sort| this.set_bookmarks_sort(sort.as_str())),
             on_toggle_bookmark_collection(|path| this.toggle_bookmark_collection(path.as_str())),
+            on_toggle_bookmark_workspace(|key| this.toggle_bookmark_workspace(key.as_str())),
             on_create_bookmark_collection(|parent, name| {
                 this.create_bookmark_collection(parent.as_str(), name.as_str())
             }),
@@ -608,6 +616,9 @@ impl BrowserApp {
             }),
             on_move_bookmark_to_collection(|url, dest| {
                 this.move_bookmark_to_collection(url.as_str(), dest.as_str())
+            }),
+            on_add_bookmark_to_workspace(|url, ws_id, folder| {
+                this.add_bookmark_to_workspace(url.as_str(), ws_id.as_str(), folder.as_str())
             }),
             on_edit_bookmark(|url| this.open_bookmark_popover_for_url(url.as_str())),
             on_open_bookmark(|url| this.open_bookmark(url.as_str())),

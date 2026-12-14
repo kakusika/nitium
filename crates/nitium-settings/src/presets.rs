@@ -88,6 +88,20 @@ pub const TAB_BAR_LAYOUT_PRESETS: &[(&str, &str)] = &[
     ("vertical", "Vertical"),
 ];
 
+/// Bookmarks view mode presets as `(id, display_name)`.
+pub const BOOKMARKS_VIEW_MODE_PRESETS: &[(&str, &str)] = &[
+    ("grid", "Grid"),
+    ("masonry", "Masonry"),
+    ("list", "List"),
+];
+
+/// Bookmarks card size presets as `(id, display_name)`.
+pub const BOOKMARKS_CARD_SIZE_PRESETS: &[(&str, &str)] = &[
+    ("small", "Small"),
+    ("medium", "Medium"),
+    ("large", "Large"),
+];
+
 /// Accent color presets as `(value, display_name)`.
 pub const ACCENT_COLOR_PRESETS: &[(&str, &str)] = &[
     ("system", "System"),

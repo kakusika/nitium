@@ -5,6 +5,9 @@ import {
     SearchField,
     Separator,
     TextField,
+    ToggleGroup,
+    ToggleSwitch,
+    VerticalSeparator,
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
@@ -13,6 +16,7 @@ import {
     Ground,
     BookmarkItem,
     BookmarkCollectionRow,
+    BookmarkWorkspaceRow,
     BookmarkTagRow,
     LibraryLogic,
 } from "@nitium_shell";
@@ -42,7 +46,7 @@ component CollectionRow inherits Wash {
     selected: root.info.selected;
     highlighted: root.drop-highlighted || (!root.editing && touch.has-hover);
     border-radius: Tokens.corner-radius;
-    border-width: root.drop-highlighted ? 1px : 0px;
+    border-width: root.drop-highlighted ? Tokens.border-width : 0px;
     border-color: Tokens.accent;
     clip: true;
 
@@ -227,10 +231,92 @@ component CollectionRow inherits Wash {
     }
 }
 
+component WorkspaceRow inherits Wash {
+    in property <BookmarkWorkspaceRow> info;
+    in property <bool> drop-highlighted: false;
+
+    callback select();
+    callback toggle();
+
+    property <int> clamped-depth: min(root.info.depth, 5);
+
+    height: 30px;
+    ground: Ground.surface;
+    selected: root.info.selected;
+    highlighted: root.drop-highlighted || touch.has-hover;
+    border-radius: Tokens.corner-radius;
+    border-width: root.drop-highlighted ? Tokens.border-width : 0px;
+    border-color: Tokens.accent;
+    clip: true;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.clamped-depth * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: 4px;
+
+        Rectangle {
+            width: 16px;
+            height: 100%;
+
+            if root.info.has-children: TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle(); }
+            }
+            if root.info.has-children: Icon {
+                x: 2px;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                source: root.info.collapsed ? TablerIcons.chevron-right : TablerIcons.chevron-down;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: root.info.is-workspace ? TablerIcons.stack-2 : TablerIcons.folder;
+                colorize: (root.info.selected || root.drop-highlighted || (root.info.is-workspace && root.info.active-workspace))
+                    ? Tokens.accent
+                    : Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.info.name;
+            color: (root.info.selected || root.drop-highlighted) ? Tokens.accent : Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            font-weight: (root.info.selected || (root.info.is-workspace && root.info.active-workspace)) ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.info.count > 0: Text {
+            text: root.info.count;
+            color: Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component BookmarkCard inherits Rectangle {
     in property <BookmarkItem> item;
+    in property <bool> show-thumbnail: true;
+    in property <bool> masonry: false;
+    in property <string> card-size: "medium";
+    in property <bool> in-workspace: false;
 
-    background: Tokens.surface;
+    background: Tokens.layer;
 
     callback open();
     callback open-new-tab();
@@ -243,11 +329,17 @@ component BookmarkCard inherits Rectangle {
     property <bool> dragging: false;
     property <length> press-x: 0px;
     property <length> press-y: 0px;
+    property <length> grid-thumb-h: root.card-size == "small" ? 92px : root.card-size == "large" ? 168px : 124px;
+    property <length> masonry-thumb-h: (root.item.thumb-width > 0 && root.item.thumb-height > 0 && root.width > 0px)
+        ? max(90px, min(320px, root.width * root.item.thumb-height / root.item.thumb-width))
+        : 140px;
 
     border-radius: Tokens.corner-radius;
-    border-width: 1px;
-    border-color: card-touch.has-hover ? Tokens.accent : Tokens.on(Ground.surface).border;
+    border-width: Tokens.border-width;
+    border-color: card-touch.has-hover ? Tokens.on(Ground.surface).border-hover : Tokens.on(Ground.surface).border;
     clip: true;
+
+    animate border-color { duration: Tokens.anim-very-short * 1ms; }
 
     card-touch := TouchArea {
         mouse-cursor: root.dragging ? grabbing : pointer;
@@ -300,12 +392,12 @@ component BookmarkCard inherits Rectangle {
 
     VerticalLayout {
         width: 100%;
-        height: 100%;
+        height: root.masonry ? self.preferred-height : parent.height;
         spacing: 0px;
 
-        // Cover thumbnail area
-        Rectangle {
-            height: 124px;
+        // Cover thumbnail area (in masonry mode, omit empty placeholder so text-only cards stay compact)
+        if root.show-thumbnail && (!root.masonry || root.item.has-thumbnail): Rectangle {
+            height: root.masonry ? root.masonry-thumb-h : root.grid-thumb-h;
             background: Tokens.surface-raised;
             clip: true;
 
@@ -318,7 +410,7 @@ component BookmarkCard inherits Rectangle {
 
             if !root.item.has-thumbnail: VerticalLayout {
                 alignment: center;
-                spacing: 6px;
+                spacing: Tokens.spacing-small;
 
                 HorizontalLayout {
                     alignment: center;
@@ -344,55 +436,21 @@ component BookmarkCard inherits Rectangle {
                     overflow: elide;
                 }
             }
-
-            // Floating hover actions on top-right of card
-            if card-touch.has-hover: Raised {
-                x: parent.width - self.width - Tokens.spacing-medium;
-                y: Tokens.spacing-medium;
-                width: actions-row.preferred-width;
-                height: actions-row.preferred-height;
-
-                actions-row := HorizontalLayout {
-                    padding: Tokens.spacing-small;
-                    spacing: Tokens.spacing-small;
-
-                    IconButton {
-                        ground: Ground.raised;
-                        size: 24px;
-                        icon-size: 12px;
-                        icon: TablerIcons.external-link;
-                        accessible-label: "Open in new tab";
-                        clicked => { root.open-new-tab(); }
-                    }
-                    IconButton {
-                        ground: Ground.raised;
-                        size: 24px;
-                        icon-size: 12px;
-                        icon: TablerIcons.pencil;
-                        accessible-label: "Edit bookmark";
-                        clicked => { root.edit(); }
-                    }
-                    IconButton {
-                        ground: Ground.raised;
-                        size: 24px;
-                        icon-size: 12px;
-                        icon: TablerIcons.trash;
-                        accessible-label: "Remove bookmark";
-                        clicked => { root.remove(); }
-                    }
-                }
-            }
         }
 
-        // Card metadata body (strict line-clamped slots with Origiri spacing)
+        if root.show-thumbnail && (!root.masonry || root.item.has-thumbnail): Separator {
+            ground: Ground.surface;
+        }
+
+        // Card metadata body
         VerticalLayout {
-            vertical-stretch: 1;
-            padding: Tokens.spacing-medium;
+            vertical-stretch: root.masonry ? 0 : 1;
+            padding: root.card-size == "small" ? Tokens.spacing-small : Tokens.spacing-medium;
             spacing: Tokens.spacing-small;
 
-            // Title slot: strictly capped to 2 lines
-            Rectangle {
-                height: 40px;
+            // Title slot: fixed 2-line box in Grid, natural wrapping in Masonry
+            if !root.masonry: Rectangle {
+                height: root.card-size == "small" ? 36px : 40px;
                 clip: true;
 
                 Text {
@@ -400,17 +458,25 @@ component BookmarkCard inherits Rectangle {
                     height: 100%;
                     text: root.item.title != "" ? root.item.title : root.item.url;
                     color: Tokens.text-primary;
-                    font-size: Tokens.font-size-normal;
+                    font-size: root.card-size == "small" ? Tokens.font-size-small : Tokens.font-size-normal;
                     font-weight: 600;
                     wrap: word-wrap;
                     overflow: elide;
                 }
             }
 
-            // Note / OGP description slot: strictly capped to 2 lines
-            Rectangle {
+            if root.masonry: Text {
+                text: root.item.title != "" ? root.item.title : root.item.url;
+                color: Tokens.text-primary;
+                font-size: root.card-size == "small" ? Tokens.font-size-small : Tokens.font-size-normal;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            // Note / OGP description slot (stretches in Grid so footer stays anchored at bottom)
+            if !root.masonry: Rectangle {
                 vertical-stretch: 1;
-                max-height: 36px;
+                min-height: 0px;
                 clip: true;
 
                 if root.item.note != "" || root.item.description != "": Text {
@@ -422,6 +488,13 @@ component BookmarkCard inherits Rectangle {
                     wrap: word-wrap;
                     overflow: elide;
                 }
+            }
+
+            if root.masonry && (root.item.note != "" || root.item.description != ""): Text {
+                text: root.item.note != "" ? root.item.note : root.item.description;
+                color: Tokens.on(Ground.surface).text-secondary;
+                font-size: Tokens.font-size-small;
+                wrap: word-wrap;
             }
 
             // Tags slot: single line
@@ -465,7 +538,7 @@ component BookmarkCard inherits Rectangle {
                     overflow: elide;
                 }
 
-                Text {
+                if root.item.added-label != "": Text {
                     text: root.item.added-label;
                     color: Tokens.on(Ground.surface).text-secondary;
                     font-size: Tokens.font-size-small;
@@ -474,10 +547,50 @@ component BookmarkCard inherits Rectangle {
             }
         }
     }
+
+    // Floating hover actions on top-right of card (works both with and without thumbnails)
+    if card-touch.has-hover: Raised {
+        x: parent.width - self.width - Tokens.spacing-small;
+        y: Tokens.spacing-small;
+        width: actions-row.preferred-width;
+        height: actions-row.preferred-height;
+
+        actions-row := HorizontalLayout {
+            padding: 4px;
+            spacing: 4px;
+
+            IconButton {
+                ground: Ground.raised;
+                size: 24px;
+                icon-size: 12px;
+                icon: TablerIcons.external-link;
+                accessible-label: "Open in new tab";
+                clicked => { root.open-new-tab(); }
+            }
+            IconButton {
+                ground: Ground.raised;
+                size: 24px;
+                icon-size: 12px;
+                icon: TablerIcons.pencil;
+                accessible-label: "Edit bookmark";
+                clicked => { root.edit(); }
+            }
+            IconButton {
+                ground: Ground.raised;
+                size: 24px;
+                icon-size: 12px;
+                icon: root.in-workspace ? TablerIcons.pinned-off : TablerIcons.trash;
+                accessible-label: root.in-workspace ? "Unpin from workspace" : "Remove bookmark";
+                clicked => { root.remove(); }
+            }
+        }
+    }
 }
 
 component BookmarkListRow inherits Wash {
     in property <BookmarkItem> item;
+    in property <bool> show-thumbnail: true;
+    in property <bool> in-workspace: false;
 
     callback open();
     callback open-new-tab();
@@ -491,7 +604,7 @@ component BookmarkListRow inherits Wash {
     property <length> press-x: 0px;
     property <length> press-y: 0px;
 
-    height: 60px;
+    height: root.show-thumbnail ? 60px : 44px;
     ground: Ground.background;
     highlighted: row-touch.has-hover;
     border-radius: Tokens.corner-radius;
@@ -550,12 +663,12 @@ component BookmarkListRow inherits Wash {
         padding-right: Tokens.spacing-small;
         spacing: Tokens.spacing-medium;
 
-        VerticalLayout {
+        if root.show-thumbnail: VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 64px;
                 height: 42px;
-                border-radius: 6px;
+                border-radius: Tokens.corner-radius;
                 background: Tokens.surface-raised;
                 clip: true;
 
@@ -574,6 +687,22 @@ component BookmarkListRow inherits Wash {
                     source: root.item.favicon;
                     image-fit: contain;
                 }
+            }
+        }
+
+        if !root.show-thumbnail: VerticalLayout {
+            alignment: center;
+            if root.item.has-favicon: Image {
+                width: 18px;
+                height: 18px;
+                source: root.item.favicon;
+                image-fit: contain;
+            }
+            if !root.item.has-favicon: Icon {
+                width: 16px;
+                height: 16px;
+                source: TablerIcons.bookmark;
+                colorize: Tokens.on(Ground.background).text-secondary;
             }
         }
 
@@ -649,8 +778,8 @@ component BookmarkListRow inherits Wash {
                 ground: Ground.background;
                 size: 26px;
                 icon-size: 13px;
-                icon: TablerIcons.trash;
-                accessible-label: "Remove bookmark";
+                icon: root.in-workspace ? TablerIcons.pinned-off : TablerIcons.trash;
+                accessible-label: root.in-workspace ? "Unpin from workspace" : "Remove bookmark";
                 clicked => { root.remove(); }
             }
         }
@@ -658,14 +787,17 @@ component BookmarkListRow inherits Wash {
 }
 
 export component BookmarksPage inherits Rectangle {
-    background: Tokens.background;
+    background: Tokens.window-background;
+
+    // Display options popover state
+    property <bool> display-menu-open: false;
 
     // Collection creation state
     property <bool> creating-col: false;
     property <string> new-col-parent: "";
     property <string> new-col-name: "";
 
-    // Drag & drop state (bookmarks or collections -> collections / Unsorted)
+    // Drag & drop state (bookmarks or collections -> collections / workspaces / Unsorted)
     property <bool> dragging: false;
     property <bool> drag-is-col: false;
     property <string> drag-payload: "";
@@ -674,6 +806,8 @@ export component BookmarksPage inherits Rectangle {
     property <length> drag-y: 0px;
     property <string> drop-target-col: "";
     property <bool> drop-target-unsorted: false;
+    property <string> drop-target-ws-id: "";
+    property <string> drop-target-ws-folder: "";
 
     function finish-drag() {
         if root.dragging && root.drag-payload != "" {
@@ -684,7 +818,13 @@ export component BookmarksPage inherits Rectangle {
                     LibraryLogic.move-bookmark-collection(root.drag-payload, "");
                 }
             } else {
-                if root.drop-target-col != "" {
+                if root.drop-target-ws-id != "" {
+                    LibraryLogic.add-bookmark-to-workspace(
+                        root.drag-payload,
+                        root.drop-target-ws-id,
+                        root.drop-target-ws-folder,
+                    );
+                } else if root.drop-target-col != "" {
                     LibraryLogic.move-bookmark-to-collection(root.drag-payload, root.drop-target-col);
                 } else if root.drop-target-unsorted {
                     LibraryLogic.move-bookmark-to-collection(root.drag-payload, "__unsorted__");
@@ -697,6 +837,8 @@ export component BookmarksPage inherits Rectangle {
         root.drag-label = "";
         root.drop-target-col = "";
         root.drop-target-unsorted = false;
+        root.drop-target-ws-id = "";
+        root.drop-target-ws-folder = "";
     }
 
     HorizontalLayout {
@@ -704,11 +846,11 @@ export component BookmarksPage inherits Rectangle {
         height: 100%;
         spacing: 0px;
 
-        // Left pane: Smart filters, nested Collections tree, and Tags
+        // Left pane: Smart filters, nested Collections tree, Workspaces, and Tags
         Rectangle {
             width: 244px;
             height: 100%;
-            background: Tokens.surface;
+            background: Tokens.layer;
             clip: true;
 
             VerticalLayout {
@@ -775,13 +917,15 @@ export component BookmarksPage inherits Rectangle {
                         if self.is-drop {
                             root.drop-target-unsorted = true;
                             root.drop-target-col = "";
+                            root.drop-target-ws-id = "";
+                            root.drop-target-ws-folder = "";
                         } else if root.drop-target-unsorted {
                             root.drop-target-unsorted = false;
                         }
                     }
                     highlighted: self.is-drop || unsorted-touch.has-hover;
                     border-radius: Tokens.corner-radius;
-                    border-width: self.is-drop ? 1px : 0px;
+                    border-width: self.is-drop ? Tokens.border-width : 0px;
                     border-color: Tokens.accent;
 
                     unsorted-touch := TouchArea {
@@ -908,6 +1052,8 @@ export component BookmarksPage inherits Rectangle {
                                 if self.is-drop {
                                     root.drop-target-col = col.path;
                                     root.drop-target-unsorted = false;
+                                    root.drop-target-ws-id = "";
+                                    root.drop-target-ws-folder = "";
                                 } else if root.drop-target-col == col.path {
                                     root.drop-target-col = "";
                                 }
@@ -934,6 +1080,50 @@ export component BookmarksPage inherits Rectangle {
                                 root.drag-x = px;
                                 root.drag-y = py;
                                 root.finish-drag();
+                            }
+                        }
+
+                        if LibraryLogic.bookmark-workspaces.length > 0: VerticalLayout {
+                            padding-top: Tokens.spacing-medium;
+                            spacing: 2px;
+
+                            Separator { ground: Ground.surface; }
+
+                            HorizontalLayout {
+                                padding-left: Tokens.spacing-small;
+                                padding-top: Tokens.spacing-small;
+                                Text {
+                                    text: "Workspaces";
+                                    color: Tokens.on(Ground.surface).text-secondary;
+                                    font-size: Tokens.font-size-small;
+                                    font-weight: 600;
+                                }
+                            }
+
+                            for ws in LibraryLogic.bookmark-workspaces: WorkspaceRow {
+                                info: ws;
+                                property <bool> is-drop: root.dragging
+                                    && !root.drag-is-col
+                                    && root.drag-x >= self.absolute-position.x
+                                    && root.drag-x <= self.absolute-position.x + self.width
+                                    && root.drag-y >= self.absolute-position.y
+                                    && root.drag-y <= self.absolute-position.y + self.height;
+                                changed is-drop => {
+                                    if self.is-drop {
+                                        root.drop-target-ws-id = ws.workspace-id;
+                                        root.drop-target-ws-folder = ws.folder-path;
+                                        root.drop-target-col = "";
+                                        root.drop-target-unsorted = false;
+                                    } else if root.drop-target-ws-id == ws.workspace-id
+                                        && root.drop-target-ws-folder == ws.folder-path
+                                    {
+                                        root.drop-target-ws-id = "";
+                                        root.drop-target-ws-folder = "";
+                                    }
+                                }
+                                drop-highlighted: self.is-drop;
+                                select => { LibraryLogic.select-bookmark-collection(ws.key); }
+                                toggle => { LibraryLogic.toggle-bookmark-workspace(ws.key); }
                             }
                         }
 
@@ -1005,7 +1195,9 @@ export component BookmarksPage inherits Rectangle {
             }
         }
 
-        // Right main pane: Toolbar + Grid / List content
+        VerticalSeparator { ground: Ground.background; }
+
+        // Right main pane: Toolbar + Grid / Masonry / List content
         VerticalLayout {
             horizontal-stretch: 1;
             padding: Tokens.spacing-large;
@@ -1017,11 +1209,7 @@ export component BookmarksPage inherits Rectangle {
                 alignment: stretch;
 
                 Text {
-                    text: LibraryLogic.active-bookmark-collection == ""
-                        ? "All Bookmarks"
-                        : LibraryLogic.active-bookmark-collection == "__unsorted__"
-                            ? "Unsorted"
-                            : LibraryLogic.active-bookmark-collection;
+                    text: LibraryLogic.active-bookmark-header-title;
                     color: Tokens.text-primary;
                     font-size: Tokens.font-size-large;
                     font-weight: 600;
@@ -1119,10 +1307,26 @@ export component BookmarksPage inherits Rectangle {
 
                 IconButton {
                     ground: Ground.background;
+                    icon: TablerIcons.layout-board;
+                    selected: LibraryLogic.bookmarks-view-mode == "masonry";
+                    accessible-label: "Board (Masonry) view";
+                    clicked => { LibraryLogic.set-bookmarks-view-mode("masonry"); }
+                }
+
+                IconButton {
+                    ground: Ground.background;
                     icon: TablerIcons.list;
                     selected: LibraryLogic.bookmarks-view-mode == "list";
                     accessible-label: "List view";
                     clicked => { LibraryLogic.set-bookmarks-view-mode("list"); }
+                }
+
+                IconButton {
+                    ground: Ground.background;
+                    icon: TablerIcons.adjustments;
+                    selected: root.display-menu-open;
+                    accessible-label: "Display options";
+                    clicked => { root.display-menu-open = !root.display-menu-open; }
                 }
             }
 
@@ -1131,9 +1335,11 @@ export component BookmarksPage inherits Rectangle {
                 alignment: center;
 
                 Text {
-                    text: LibraryLogic.bookmarks-filter == ""
-                        ? "No bookmarks here yet. Drag items onto collections or press Ctrl+D on any page."
-                        : "No matching bookmarks.";
+                    text: LibraryLogic.bookmarks-filter != ""
+                        ? "No matching bookmarks."
+                        : LibraryLogic.active-bookmark-is-workspace
+                            ? "No pinned bookmarks in this workspace yet. Drag items here or pin a tab."
+                            : "No bookmarks here yet. Drag items onto collections or press Ctrl+D on any page.";
                     color: Tokens.on(Ground.background).text-secondary;
                     font-size: Tokens.font-size-normal;
                     horizontal-alignment: center;
@@ -1144,15 +1350,34 @@ export component BookmarksPage inherits Rectangle {
             if LibraryLogic.bookmarks-list.length > 0 && LibraryLogic.bookmarks-view-mode == "grid": grid-scroll := Flickable {
                 vertical-stretch: 1;
                 property <length> gutter: Tokens.spacing-large;
-                property <int> cols: max(1, floor((self.width + self.gutter) / 264px));
+                property <length> target-w: LibraryLogic.bookmarks-card-size == "small"
+                    ? 204px
+                    : LibraryLogic.bookmarks-card-size == "large"
+                        ? 340px
+                        : 264px;
+                property <int> cols: max(1, floor((self.width + self.gutter) / self.target-w));
                 property <length> card-w: (self.width - (self.cols - 1) * self.gutter) / self.cols;
-                property <length> card-h: 256px;
+                property <length> card-h: LibraryLogic.bookmarks-show-thumbnails
+                    ? (LibraryLogic.bookmarks-card-size == "small"
+                        ? 212px
+                        : LibraryLogic.bookmarks-card-size == "large"
+                            ? 296px
+                            : 256px)
+                    : (LibraryLogic.bookmarks-card-size == "small"
+                        ? 120px
+                        : LibraryLogic.bookmarks-card-size == "large"
+                            ? 140px
+                            : 132px);
                 property <int> rows: ceil(LibraryLogic.bookmarks-list.length / self.cols);
-                content-height: self.rows * (self.card-h + self.gutter);
+                content-height: self.rows * self.card-h + max(0, self.rows - 1) * self.gutter;
                 content-width: self.width;
 
                 for item[idx] in LibraryLogic.bookmarks-list: BookmarkCard {
                     item: item;
+                    show-thumbnail: LibraryLogic.bookmarks-show-thumbnails;
+                    card-size: LibraryLogic.bookmarks-card-size;
+                    masonry: false;
+                    in-workspace: LibraryLogic.active-bookmark-is-workspace;
                     x: mod(idx, grid-scroll.cols) * (grid-scroll.card-w + grid-scroll.gutter);
                     y: floor(idx / grid-scroll.cols) * (grid-scroll.card-h + grid-scroll.gutter);
                     width: grid-scroll.card-w;
@@ -1177,6 +1402,60 @@ export component BookmarksPage inherits Rectangle {
                 }
             }
 
+            // Masonry (Board) view: equal-width columns with natural per-card height
+            if LibraryLogic.bookmarks-list.length > 0 && LibraryLogic.bookmarks-view-mode == "masonry": masonry-host := ScrollView {
+                vertical-stretch: 1;
+                property <length> gutter: Tokens.spacing-large;
+                property <length> target-w: LibraryLogic.bookmarks-card-size == "small"
+                    ? 204px
+                    : LibraryLogic.bookmarks-card-size == "large"
+                        ? 340px
+                        : 264px;
+                property <int> computed-cols: max(1, min(8, floor((self.width + self.gutter) / self.target-w)));
+                init => {
+                    LibraryLogic.set-bookmarks-masonry-columns(self.computed-cols);
+                }
+                changed computed-cols => {
+                    LibraryLogic.set-bookmarks-masonry-columns(self.computed-cols);
+                }
+
+                HorizontalLayout {
+                    spacing: masonry-host.gutter;
+                    alignment: stretch;
+
+                    for col in LibraryLogic.bookmark-masonry-columns: VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: masonry-host.gutter;
+                        alignment: start;
+
+                        for item in col: BookmarkCard {
+                            item: item;
+                            show-thumbnail: LibraryLogic.bookmarks-show-thumbnails;
+                            card-size: LibraryLogic.bookmarks-card-size;
+                            masonry: true;
+                            in-workspace: LibraryLogic.active-bookmark-is-workspace;
+                            open => { LibraryLogic.open-bookmark(item.url); }
+                            open-new-tab => { LibraryLogic.open-bookmark-new-tab(item.url); }
+                            edit => { LibraryLogic.edit-bookmark(item.url); }
+                            remove => { LibraryLogic.remove-bookmark(item.url); }
+                            drag-move(px, py) => {
+                                root.dragging = true;
+                                root.drag-is-col = false;
+                                root.drag-payload = item.url;
+                                root.drag-label = item.title != "" ? item.title : item.domain;
+                                root.drag-x = px;
+                                root.drag-y = py;
+                            }
+                            drag-end(px, py) => {
+                                root.drag-x = px;
+                                root.drag-y = py;
+                                root.finish-drag();
+                            }
+                        }
+                    }
+                }
+            }
+
             // List view
             if LibraryLogic.bookmarks-list.length > 0 && LibraryLogic.bookmarks-view-mode == "list": ScrollView {
                 vertical-stretch: 1;
@@ -1187,6 +1466,8 @@ export component BookmarksPage inherits Rectangle {
 
                     for item in LibraryLogic.bookmarks-list: BookmarkListRow {
                         item: item;
+                        show-thumbnail: LibraryLogic.bookmarks-show-thumbnails;
+                        in-workspace: LibraryLogic.active-bookmark-is-workspace;
                         open => { LibraryLogic.open-bookmark(item.url); }
                         open-new-tab => { LibraryLogic.open-bookmark-new-tab(item.url); }
                         edit => { LibraryLogic.edit-bookmark(item.url); }
@@ -1206,6 +1487,60 @@ export component BookmarksPage inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Display options popover (backdrop + panel)
+    if root.display-menu-open: TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.display-menu-open = false; }
+    }
+
+    if root.display-menu-open: Raised {
+        x: root.width - self.width - Tokens.spacing-large;
+        y: Tokens.spacing-large + Tokens.control-height + Tokens.spacing-small;
+        width: max(240px, display-panel.preferred-width);
+        height: display-panel.preferred-height;
+
+        // Absorb clicks inside the popover so the backdrop does not close it.
+        TouchArea {}
+
+        display-panel := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-medium;
+
+            // Card size selector (Origiri ToggleGroup)
+            VerticalLayout {
+                spacing: Tokens.spacing-small;
+
+                Text {
+                    text: "Card size";
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    font-weight: 600;
+                }
+
+                ToggleGroup {
+                    items: [
+                        { id: "small", label: "Small" },
+                        { id: "medium", label: "Medium" },
+                        { id: "large", label: "Large" },
+                    ];
+                    selected-id: LibraryLogic.bookmarks-card-size;
+                    selected(id) => { LibraryLogic.set-bookmarks-card-size(id); }
+                }
+            }
+
+            Separator { ground: Ground.raised; }
+
+            // Thumbnails toggle (Origiri ToggleSwitch)
+            ToggleSwitch {
+                ground: Ground.raised;
+                text: "Show thumbnails";
+                checked: LibraryLogic.bookmarks-show-thumbnails;
+                toggled(v) => { LibraryLogic.set-bookmarks-show-thumbnails(v); }
             }
         }
     }

@@ -1,8 +1,9 @@
 //! Sanitization, preset matching, and input validation for [`Settings`].
 
 use crate::presets::{
-    ANIMATION_SPEED_PRESETS, BORDER_WIDTH_PRESETS, CORNER_RADIUS_PRESETS, SEARCH_PRESETS,
-    TAB_BAR_LAYOUT_PRESETS, THEME_SCHEMES, UI_SCALE_PRESETS,
+    ANIMATION_SPEED_PRESETS, BOOKMARKS_CARD_SIZE_PRESETS, BOOKMARKS_VIEW_MODE_PRESETS,
+    BORDER_WIDTH_PRESETS, CORNER_RADIUS_PRESETS, SEARCH_PRESETS, TAB_BAR_LAYOUT_PRESETS,
+    THEME_SCHEMES, UI_SCALE_PRESETS,
 };
 use crate::{Settings, SettingsError};
 
@@ -73,6 +74,12 @@ impl Settings {
         }
         if !is_in_presets(TAB_BAR_LAYOUT_PRESETS, &self.tab_bar_layout) {
             self.tab_bar_layout = defaults.tab_bar_layout;
+        }
+        if !is_in_presets(BOOKMARKS_VIEW_MODE_PRESETS, &self.bookmarks_view_mode) {
+            self.bookmarks_view_mode = defaults.bookmarks_view_mode;
+        }
+        if !is_in_presets(BOOKMARKS_CARD_SIZE_PRESETS, &self.bookmarks_card_size) {
+            self.bookmarks_card_size = defaults.bookmarks_card_size;
         }
         self
     }

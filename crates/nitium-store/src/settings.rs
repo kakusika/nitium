@@ -63,6 +63,19 @@ fn from_scope(body: &Scope) -> Settings {
         lookup_nested(body, "layout", "tab_bar"),
     );
 
+    assign_str(
+        &mut settings.bookmarks_view_mode,
+        lookup_nested(body, "bookmarks", "view_mode"),
+    );
+    assign_str(
+        &mut settings.bookmarks_card_size,
+        lookup_nested(body, "bookmarks", "card_size"),
+    );
+    assign_bool(
+        &mut settings.bookmarks_show_thumbnails,
+        lookup_nested(body, "bookmarks", "show_thumbnails"),
+    );
+
     assign_bool(
         &mut settings.remote_debugging,
         lookup_nested(body, "developer", "remote_debugging"),
@@ -97,6 +110,20 @@ fn to_scope(settings: &Settings) -> Scope {
         "tab_bar".to_string(),
         Member::Value(text_value(&settings.tab_bar_layout)),
     )]);
+    let bookmarks = Scope::from_entries([
+        (
+            "view_mode".to_string(),
+            Member::Value(text_value(&settings.bookmarks_view_mode)),
+        ),
+        (
+            "card_size".to_string(),
+            Member::Value(text_value(&settings.bookmarks_card_size)),
+        ),
+        (
+            "show_thumbnails".to_string(),
+            Member::Value(bool_value(settings.bookmarks_show_thumbnails)),
+        ),
+    ]);
     let developer = Scope::from_entries([(
         "remote_debugging".to_string(),
         Member::Value(bool_value(settings.remote_debugging)),
@@ -114,6 +141,7 @@ fn to_scope(settings: &Settings) -> Scope {
         ),
         ("theme".to_string(), Member::Scope(theme)),
         ("layout".to_string(), Member::Scope(layout)),
+        ("bookmarks".to_string(), Member::Scope(bookmarks)),
         ("developer".to_string(), Member::Scope(developer)),
     ])
 }
@@ -194,6 +222,9 @@ mod tests {
             ui_scale: "1.2".into(),
             animation_speed: "fast".into(),
             tab_bar_layout: "vertical".into(),
+            bookmarks_view_mode: "masonry".into(),
+            bookmarks_card_size: "small".into(),
+            bookmarks_show_thumbnails: false,
             remote_debugging: true,
         };
         settings.save(&profile).expect("save");

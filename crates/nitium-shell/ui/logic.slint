@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -186,15 +186,23 @@ export global LibraryLogic {
 
     // Bookmarks page (Raindrop-style)
     in property <[BookmarkItem]> bookmarks-list;
+    in property <[[BookmarkItem]]> bookmark-masonry-columns;
     in property <[BookmarkCollectionRow]> bookmark-collections;
+    in property <[BookmarkWorkspaceRow]> bookmark-workspaces;
     in property <[BookmarkTagRow]> bookmark-tags;
     in property <int> bookmarks-total-count: 0;
     in property <int> bookmarks-unsorted-count: 0;
-    /// "" = All, "__unsorted__" = Unsorted, or a collection path ("Research/Papers").
+    /// "" = All, "__unsorted__" = Unsorted, collection path ("Research/Papers"),
+    /// or workspace key ("ws:<id>" / "ws:<id>/<folder>").
     in-out property <string> active-bookmark-collection: "";
+    in property <string> active-bookmark-header-title: "All Bookmarks";
+    in property <bool> active-bookmark-is-workspace: false;
     in-out property <string> active-bookmark-tag: "";
-    /// "grid" | "list"
+    /// "grid" | "masonry" | "list"
     in-out property <string> bookmarks-view-mode: "grid";
+    /// "small" | "medium" | "large"
+    in-out property <string> bookmarks-card-size: "medium";
+    in-out property <bool> bookmarks-show-thumbnails: true;
     /// "newest" | "oldest" | "title"
     in-out property <string> bookmarks-sort: "newest";
     in-out property <string> bookmarks-filter: "";
@@ -202,13 +210,18 @@ export global LibraryLogic {
     callback select-bookmark-collection(string);
     callback select-bookmark-tag(string);
     callback set-bookmarks-view-mode(string);
+    callback set-bookmarks-card-size(string);
+    callback set-bookmarks-show-thumbnails(bool);
+    callback set-bookmarks-masonry-columns(int);
     callback set-bookmarks-sort(string);
     callback toggle-bookmark-collection(string);
+    callback toggle-bookmark-workspace(string);
     callback create-bookmark-collection(string, string);
     callback rename-bookmark-collection(string, string);
     callback delete-bookmark-collection(string);
     callback move-bookmark-collection(string, string);
     callback move-bookmark-to-collection(string, string);
+    callback add-bookmark-to-workspace(string, string, string);
     callback edit-bookmark(string);
     callback open-bookmark(string);
     callback open-bookmark-new-tab(string);
