@@ -4,12 +4,10 @@
 //! (`cargo test -p nitium-core`) without building the rendering engine.
 
 pub mod bookmarks;
-pub mod controls;
 pub mod favicons;
 pub mod find;
 pub mod history;
 pub mod id;
-pub mod ime;
 pub mod input;
 pub mod notes;
 pub mod profile;

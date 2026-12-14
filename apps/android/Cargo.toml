@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 nitium-android-shell = { workspace = true }
-nitium-webview = { workspace = true }
+nitium-webview-servo = { workspace = true }
 
 [features]
 default = ["renderer-femtovg"]

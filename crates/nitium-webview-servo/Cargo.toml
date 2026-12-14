@@ -1,0 +1,49 @@
+[package]
+name = "nitium-webview-servo"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+nitium-webview = { workspace = true }
+# --- Crates.io ---
+servo = { workspace = true }
+surfman = { workspace = true }
+smol = { workspace = true }
+glow = { workspace = true }
+gl = { workspace = true }
+gleam = { workspace = true }
+image = { workspace = true }
+winit = { workspace = true }
+rustls = { workspace = true }
+euclid = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+url = { workspace = true }
+slint = { workspace = true }
+origiri-viewport = { workspace = true }
+
+[features]
+# Audio and video playback through the system GStreamer. Servo does not support it on
+# Android, so only the desktop app enables it.
+media-gstreamer = ["servo/media-gstreamer"]
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+ash = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+servo = { workspace = true, features = ["no-wgl"] }
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D12",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Security",
+] }
+wio = { workspace = true }
+
+[build-dependencies]
+gl_generator = { workspace = true }

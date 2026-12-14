@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         nitium_desktop_shell::run(
             cli_args,
             Box::new(|config, on_event| {
-                Ok(Box::new(nitium_webview::ServoBrowser::new(
+                Ok(Box::new(nitium_webview_servo::ServoBrowser::new(
                     config, on_event,
                 )?))
             }),

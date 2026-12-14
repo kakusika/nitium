@@ -18,10 +18,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use nitium_core::bookmarks::Bookmarks;
-use nitium_core::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
+use nitium_webview::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
 use nitium_core::favicons::FaviconCache;
 use nitium_core::history::History;
-use nitium_core::ime::ImeState;
+use nitium_webview::ime::ImeState;
 use nitium_core::input::{self, InternalPage};
 use nitium_core::notes::NotesStore;
 use nitium_core::profile::Profile;
@@ -32,9 +32,10 @@ use nitium_core::workspaces::Workspaces;
 use nitium_core::zoom;
 use slint::{Global, Image, Model, ModelRc, VecModel};
 
+use nitium_webview::{DialogOwner, EngineFactory, WebEngine};
+
 use crate::{
-    BrowserLogic, DialogOwner, EngineFactory, MenuRow, SidebarPinnedRow, TabInfo, Tokens,
-    WebEngine, WebviewLogic, WorkspaceInfo,
+    BrowserLogic, MenuRow, SidebarPinnedRow, TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
 };
 
 use self::controls::Popup;

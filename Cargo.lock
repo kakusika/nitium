@@ -6531,13 +6531,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nitium-adblock"
+version = "0.1.0"
+dependencies = [
+ "adblock",
+ "ureq",
+]
+
+[[package]]
 name = "nitium-android"
 version = "0.1.0"
 dependencies = [
  "i-slint-backend-android-activity",
  "jni 0.21.1",
  "nitium-android-shell",
- "nitium-webview",
+ "nitium-webview-servo",
  "slint",
 ]
 
@@ -6546,9 +6554,8 @@ name = "nitium-android-shell"
 version = "0.1.0"
 dependencies = [
  "log",
- "nitium-core",
- "nitium-settings",
  "nitium-shell",
+ "nitium-webview",
  "origiri",
  "origiri-build",
  "origiri-mobile",
@@ -6576,8 +6583,8 @@ name = "nitium-desktop"
 version = "0.1.0"
 dependencies = [
  "nitium-desktop-shell",
- "nitium-webview",
  "nitium-webview-cef",
+ "nitium-webview-servo",
  "servo-allocator",
 ]
 
@@ -6586,9 +6593,8 @@ name = "nitium-desktop-shell"
 version = "0.1.0"
 dependencies = [
  "log",
- "nitium-core",
- "nitium-settings",
  "nitium-shell",
+ "nitium-webview",
  "origiri",
  "origiri-build",
  "origiri-theme",
@@ -6613,6 +6619,7 @@ dependencies = [
  "log",
  "nitium-core",
  "nitium-settings",
+ "nitium-webview",
  "origiri",
  "origiri-build",
  "origiri-theme",
@@ -6624,6 +6631,31 @@ dependencies = [
 name = "nitium-webview"
 version = "0.1.0"
 dependencies = [
+ "slint",
+]
+
+[[package]]
+name = "nitium-webview-cef"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "dirs",
+ "dpi",
+ "libc",
+ "log",
+ "nitium-adblock",
+ "nitium-webview",
+ "serde",
+ "serde_json",
+ "slint",
+ "smol",
+ "welding",
+]
+
+[[package]]
+name = "nitium-webview-servo"
+version = "0.1.0"
+dependencies = [
  "ash",
  "euclid",
  "gl",
@@ -6632,8 +6664,7 @@ dependencies = [
  "glow 0.17.0",
  "image",
  "log",
- "nitium-core",
- "nitium-shell",
+ "nitium-webview",
  "origiri-viewport",
  "rustls",
  "servo",
@@ -6645,26 +6676,6 @@ dependencies = [
  "windows",
  "winit",
  "wio",
-]
-
-[[package]]
-name = "nitium-webview-cef"
-version = "0.1.0"
-dependencies = [
- "adblock",
- "arboard",
- "dirs",
- "dpi",
- "libc",
- "log",
- "nitium-core",
- "nitium-shell",
- "serde",
- "serde_json",
- "slint",
- "smol",
- "ureq",
- "welding",
 ]
 
 [[package]]

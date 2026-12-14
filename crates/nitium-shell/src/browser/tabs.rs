@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use nitium_core::controls::TabId;
+use nitium_webview::controls::TabId;
 use nitium_core::input::{self, BLANK_URL, InternalPage};
 use nitium_core::notes;
 use nitium_core::tabs::{CloseOutcome, PinOutcome, TabEntry};
@@ -11,7 +11,9 @@ use nitium_core::unix_now;
 use nitium_core::workspaces::PinnedTreeEntry;
 use slint::{Model, SharedString};
 
-use crate::{DialogOwner, SidebarPinnedRow, TabInfo};
+use nitium_webview::DialogOwner;
+
+use crate::{SidebarPinnedRow, TabInfo};
 
 use super::BrowserApp;
 

@@ -14,11 +14,11 @@ run-servo *args:
 
 # Type-check UI shells and core logic without building Servo.
 check-fast:
-    cargo check -p nitium-settings -p nitium-core -p nitium-shell -p nitium-desktop-shell -p nitium-android-shell
+    cargo check -p nitium-adblock -p nitium-settings -p nitium-core -p nitium-webview -p nitium-shell -p nitium-desktop-shell -p nitium-android-shell
 
 # Run unit tests in core and shells without building Servo.
 test-fast:
-    cargo test -p nitium-settings -p nitium-core -p nitium-shell -p nitium-desktop-shell -p nitium-android-shell
+    cargo test -p nitium-adblock -p nitium-settings -p nitium-core -p nitium-webview -p nitium-shell -p nitium-desktop-shell -p nitium-android-shell
 
 # Type-check the full workspace (including Servo).
 check:

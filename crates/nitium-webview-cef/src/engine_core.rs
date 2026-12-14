@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dpi::PhysicalSize;
-use nitium_core::controls::TabId;
+use nitium_webview::controls::TabId;
 use welding::{
     CefRuntime, CefRuntimeConfig, CefSurfaceConfig, CefSurfaceEvent, CefSurfaceProducer,
     ContextMenuTarget, NativeFrame, NavigationEvent, PlatformCefConfig, PlatformCefProducer,
     WebRequestId,
 };
 
-use crate::adblock::{AdBlocker, AdblockManager};
+use nitium_adblock::{AdBlocker, AdblockManager};
 use crate::input::cursor_to_css;
 use crate::ipc::{HostCommand, HostEvent, IpcContextAction, IpcEditAction, IpcImeAction};
 use crate::scripts::{
@@ -39,6 +39,7 @@ pub(crate) struct CefEngineInit {
     pub frame_rate: u32,
     pub dark_mode: bool,
     pub profile_dir: Option<PathBuf>,
+    pub adblock_dir: Option<PathBuf>,
 }
 
 struct CefTab {
@@ -88,9 +89,6 @@ impl CefEngineCore {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| init.profile_dir.map(|d| d.join("cef")))
-            .or_else(|| {
-                nitium_core::profile::Profile::default_location().map(|p| p.engine_dir().join("cef"))
-            })
             .map(|dir| {
                 if dir.is_absolute() {
                     dir
@@ -119,7 +117,7 @@ impl CefEngineCore {
             let _ = std::fs::create_dir_all(dir);
         }
 
-        let (request_filter, cosmetic_blocker) = init_adblock();
+        let (request_filter, cosmetic_blocker) = init_adblock(init.adblock_dir);
 
         Ok(Self {
             runtime,
@@ -894,7 +892,7 @@ fn default_cef_switches() -> Vec<(String, Option<String>)> {
     ]
 }
 
-fn init_adblock() -> (Option<welding::surface::RequestFilter>, Option<AdBlocker>) {
+fn init_adblock(adblock_dir: Option<PathBuf>) -> (Option<welding::surface::RequestFilter>, Option<AdBlocker>) {
     let adblock_enabled = !std::env::var("NITIUM_ADBLOCK")
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
         .unwrap_or(false);
@@ -904,9 +902,7 @@ fn init_adblock() -> (Option<welding::surface::RequestFilter>, Option<AdBlocker>
     let adblock_dir = std::env::var_os("NITIUM_PROFILE_DIR")
         .filter(|v| !v.is_empty())
         .map(|d| PathBuf::from(d).join("adblock"))
-        .or_else(|| {
-            nitium_core::profile::Profile::default_location().map(|p| p.adblock_dir())
-        });
+        .or(adblock_dir);
     let adblock_mgr = AdblockManager::start(adblock_dir);
     let mgr_io = Arc::clone(&adblock_mgr);
     thread_local! {

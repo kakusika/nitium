@@ -109,7 +109,7 @@ const BASELINE_RULES: &str = r#"
 "#;
 
 /// Shared, hot-reloadable serialized `adblock::Engine` snapshot across the IO and UI threads.
-pub(crate) struct AdblockManager {
+pub struct AdblockManager {
     generation: AtomicU64,
     snapshot: RwLock<Vec<u8>>,
     log_blocks: bool,
@@ -153,7 +153,7 @@ impl AdblockManager {
                             mgr.generation.fetch_add(1, Ordering::Release);
                         }
                         eprintln!(
-                            "nitium-webview-cef: adblock filter lists updated and hot-reloaded"
+                            "nitium-adblock: adblock filter lists updated and hot-reloaded"
                         );
                     }
                 });
@@ -173,7 +173,7 @@ impl AdblockManager {
     }
 }
 
-pub(crate) struct AdBlocker {
+pub struct AdBlocker {
     manager: Option<Arc<AdblockManager>>,
     local_gen: u64,
     engine: Engine,
@@ -363,7 +363,7 @@ fn download_stale_lists(dir: &Path) -> bool {
                 _ => {}
             },
             Err(err) => {
-                eprintln!("nitium-webview-cef: failed to fetch adblock list {filename}: {err}");
+                eprintln!("nitium-adblock: failed to fetch adblock list {filename}: {err}");
             }
         }
     }

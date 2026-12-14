@@ -8,9 +8,8 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
-nitium-core = { workspace = true }
-nitium-settings = { workspace = true }
 nitium-shell = { workspace = true }
+nitium-webview = { workspace = true }
 origiri = { workspace = true }
 origiri-mobile = { workspace = true }
 origiri-theme = { workspace = true }

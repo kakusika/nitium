@@ -332,7 +332,7 @@ impl ServoBrowser {
     }
 }
 
-impl nitium_shell::WebEngine for ServoBrowser {
+impl nitium_webview::WebEngine for ServoBrowser {
     fn open_tab(&self, url: &str, activate: bool) -> TabId {
         Self::open_tab(self, url, activate)
     }

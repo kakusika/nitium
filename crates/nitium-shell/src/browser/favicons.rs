@@ -1,6 +1,6 @@
 //! Favicon decoding, in-memory image cache, and tab-model synchronization.
 
-use nitium_core::controls::TabId;
+use nitium_webview::controls::TabId;
 use nitium_core::favicons;
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 

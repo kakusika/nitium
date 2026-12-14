@@ -5,11 +5,13 @@ members = [
   "apps/android-shell",
   "apps/desktop",
   "apps/desktop-shell",
+  "crates/nitium-adblock",
   "crates/nitium-core",
   "crates/nitium-settings",
   "crates/nitium-shell",
   "crates/nitium-webview",
   "crates/nitium-webview-cef",
+  "crates/nitium-webview-servo",
 ]
 default-members = ["apps/desktop"]
 
@@ -21,6 +23,7 @@ license-file = "LICENSE"
 publish = false
 
 [workspace.dependencies]
+nitium-adblock = { path = "crates/nitium-adblock" }
 nitium-android-shell = { path = "apps/android-shell" }
 nitium-core = { path = "crates/nitium-core" }
 nitium-desktop-shell = { path = "apps/desktop-shell" }
@@ -28,6 +31,7 @@ nitium-settings = { path = "crates/nitium-settings" }
 nitium-shell = { path = "crates/nitium-shell" }
 nitium-webview = { path = "crates/nitium-webview" }
 nitium-webview-cef = { path = "crates/nitium-webview-cef" }
+nitium-webview-servo = { path = "crates/nitium-webview-servo" }
 
 # --- Origiri Frameworks ---
 origiri = { git = "https://github.com/kakusika/origiri-frameworks.git" }
@@ -48,7 +52,7 @@ tomet-spelling = { git = "https://github.com/tomet-lang/tomet.git" }
 
 # --- Servo & Webview ---
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,
-# which `nitium-webview` installs. `media-gstreamer` is enabled by `nitium-webview`'s
+# which `nitium-webview-servo` installs. `media-gstreamer` is enabled by `nitium-webview-servo`'s
 # feature of the same name, for the desktop app only.
 servo = { version = "0.9", default-features = false, features = [
   "brotli-compression-stream",

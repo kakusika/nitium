@@ -1,9 +1,11 @@
 //! Pure tab-strip model: open tabs, active selection, relative/indexed switching,
 //! and the recently-closed URL stack.
 
-use crate::controls::TabId;
 use crate::input;
 use crate::session::{DEFAULT_WORKSPACE_ID, Session, SessionTab};
+
+/// Unique identifier for a browser tab.
+pub type TabId = u32;
 
 const MAX_CLOSED_TABS: usize = 25;
 

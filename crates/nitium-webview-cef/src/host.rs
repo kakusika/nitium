@@ -103,6 +103,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
                 frame_rate,
                 dark_mode,
                 profile_dir,
+                adblock_dir,
             },
             _,
         )) => CefEngineInit {
@@ -112,6 +113,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             frame_rate,
             dark_mode,
             profile_dir,
+            adblock_dir,
         },
         Ok(_) => {
             let _ = send_msg(

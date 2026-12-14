@@ -1,4 +1,4 @@
-//! Out-of-process CEF client implementing [`nitium_shell::WebEngine`] (Linux).
+//! Out-of-process CEF client implementing [`nitium_webview::WebEngine`] (Linux).
 //!
 //! Spawns `nitium --cef-host <fd>` over an anonymous `UnixStream::pair()` socket.
 //! All `WebEngine` calls enqueue commands non-blockingly; a background reader thread
@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use dpi::PhysicalSize;
-use nitium_core::controls::{ControlId, DeviceRect, TabId};
-use nitium_shell::{BrowserEvent, DialogOwner, EngineConfig, ImeAction, WebEngine};
+use nitium_webview::controls::{ControlId, DeviceRect, TabId};
+use nitium_webview::ime::ImeAction;
+use nitium_webview::{BrowserEvent, DialogOwner, EngineConfig, WebEngine};
 use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use welding::native_frame::{DmaBufImage, DmaBufPlane, HostWgpuContext, NativeFrame, WgpuTextureImporter};
@@ -359,6 +360,7 @@ impl CefBrowser {
                 frame_rate: config.refresh_rate,
                 dark_mode: config.dark_mode,
                 profile_dir: config.profile_dir,
+                adblock_dir: config.adblock_dir,
             },
             None,
         )

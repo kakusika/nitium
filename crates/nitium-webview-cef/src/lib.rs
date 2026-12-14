@@ -4,7 +4,6 @@
 //! On Linux, CEF runs out-of-process (`nitium --cef-host <fd>`) over an anonymous Unix
 //! socket with `SCM_RIGHTS` `memfd` frame passing so CEF never blocks Slint's main thread.
 
-mod adblock;
 mod blit;
 #[cfg(not(target_os = "linux"))]
 mod browser;

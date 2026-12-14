@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use nitium_core::controls::DeviceRect;
+use nitium_webview::controls::DeviceRect;
 use nitium_core::find::{self, FindCommand};
-use nitium_core::ime::ImeAction;
+use nitium_webview::ime::ImeAction;
 use nitium_core::input::{self, InternalPage};
 use nitium_core::notes;
 use nitium_core::shortcuts::{self, Modifiers, Shortcut};

@@ -7,7 +7,7 @@ use nitium_core::input::{self, BLANK_URL, InternalPage};
 use nitium_core::notes;
 use nitium_core::unix_now;
 
-use crate::{BrowserEvent, EngineConfig};
+use nitium_webview::{BrowserEvent, EngineConfig};
 
 use super::{BrowserApp, trace_startup};
 
@@ -72,6 +72,7 @@ impl BrowserApp {
             scale_factor: scale,
             refresh_rate,
             profile_dir: self.profile.as_ref().map(|p| p.engine_dir()),
+            adblock_dir: self.profile.as_ref().map(|p| p.adblock_dir()),
             dark_mode: self.dark_mode.get(),
             remote_debugging: self.settings.borrow().remote_debugging,
         };

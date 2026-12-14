@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use nitium_core::controls::{
+use nitium_webview::controls::{
     ControlId, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog, PageMenu, TabId,
 };
 

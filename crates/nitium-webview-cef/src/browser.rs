@@ -1,4 +1,4 @@
-//! In-process CEF backend implementing [`nitium_shell::WebEngine`] (Windows / macOS).
+//! In-process CEF backend implementing [`nitium_webview::WebEngine`] (Windows / macOS).
 //!
 //! Thin Slint `Timer` wrapper around [`CefEngineCore`], sharing the exact same tab lifecycle,
 //! adblock filter, cosmetic CSS, clipboard JS, and control responders as the Linux host.
@@ -8,8 +8,9 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use nitium_core::controls::{ControlId, DeviceRect, TabId};
-use nitium_shell::{BrowserEvent, DialogOwner, EngineConfig, ImeAction, WebEngine};
+use nitium_webview::controls::{ControlId, DeviceRect, TabId};
+use nitium_webview::ime::ImeAction;
+use nitium_webview::{BrowserEvent, DialogOwner, EngineConfig, WebEngine};
 use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use welding::NativeFrame;
@@ -263,6 +264,7 @@ impl CefBrowser {
             frame_rate: config.refresh_rate,
             dark_mode: config.dark_mode,
             profile_dir: config.profile_dir,
+            adblock_dir: config.adblock_dir,
         })?;
 
         let blitter = RgbaBlitter::new(&config.device);

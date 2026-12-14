@@ -1,6 +1,6 @@
 //! Typed command/event protocol shared by out-of-process (Linux) and in-process CEF backends.
 
-use nitium_core::controls::TabId;
+use nitium_webview::controls::TabId;
 use serde::{Deserialize, Serialize};
 use welding::{EventModifiers, KeyEvent as CefKeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent};
 
@@ -204,6 +204,8 @@ pub(crate) enum HostCommand {
         dark_mode: bool,
         #[serde(default)]
         profile_dir: Option<std::path::PathBuf>,
+        #[serde(default)]
+        adblock_dir: Option<std::path::PathBuf>,
     },
     OpenTab {
         tab: TabId,

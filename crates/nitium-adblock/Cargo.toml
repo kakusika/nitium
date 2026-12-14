@@ -1,0 +1,11 @@
+[package]
+name = "nitium-adblock"
+description = "Engine-agnostic network and cosmetic adblocker powered by Brave adblock-rust"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+adblock = { workspace = true }
+ureq = { workspace = true }

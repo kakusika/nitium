@@ -10,7 +10,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     if let Err(e) = nitium_android_shell::run(
         cli_args,
         Box::new(|config, on_event| {
-            Ok(Box::new(nitium_webview::ServoBrowser::new(config, on_event)?))
+            Ok(Box::new(nitium_webview_servo::ServoBrowser::new(config, on_event)?))
         }),
     ) {
         eprintln!("nitium-android: error running app: {e}");

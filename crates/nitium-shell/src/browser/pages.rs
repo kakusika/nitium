@@ -1,6 +1,6 @@
 //! Built-in pages and popovers: bookmarks, history, and markdown notes.
 
-use nitium_core::controls::TabId;
+use nitium_webview::controls::TabId;
 use nitium_core::input::{self, InternalPage};
 use nitium_core::notes;
 use nitium_core::time::format_relative_timestamp;

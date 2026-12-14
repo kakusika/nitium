@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nitium_core::controls::{
+use nitium_webview::controls::{
     ControlId, DialogKind, PageColorPicker, PageDialog, PageFilePicker, PageMenu, PageSelect, Rgb,
     TabId,
 };
 use slint::{Model, SharedString};
 
-use crate::{DialogOwner, MenuRow};
+use nitium_webview::DialogOwner;
+
+use crate::MenuRow;
 
 use super::BrowserApp;
 
