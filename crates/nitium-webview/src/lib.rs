@@ -99,6 +99,12 @@ pub enum BrowserEvent {
     },
     /// A download was cancelled.
     DownloadCancelled { tab: TabId, id: u32 },
+    /// Media playback state reported for `tab` (e.g. playing `<video>`/`<audio>` and optional MediaSession title).
+    MediaState {
+        tab: TabId,
+        playing: bool,
+        title: Option<String>,
+    },
 }
 
 /// Who asked a [`BrowserEvent::Dialog`] question, which decides when it is on screen.
@@ -167,6 +173,12 @@ pub trait WebEngine {
     fn supports_tab_transfer(&self) -> bool {
         false
     }
+    /// Mutes or unmutes audio output for `tab`.
+    fn set_tab_muted(&self, _tab: TabId, _muted: bool) {}
+    /// Toggles play/pause on active `<video>`/`<audio>` elements in `tab`.
+    fn toggle_tab_media(&self, _tab: TabId) {}
+    /// Probes media playback state across all live tabs and emits [`BrowserEvent::MediaState`].
+    fn probe_media_states(&self) {}
 }
 
 /// What the web engine starts with.

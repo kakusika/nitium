@@ -377,6 +377,13 @@ impl BrowserApp {
             BrowserEvent::DownloadCancelled { tab, id } => {
                 self.handle_download_cancelled(tab, id);
             }
+            BrowserEvent::MediaState {
+                tab,
+                playing,
+                title,
+            } => {
+                self.handle_media_state(tab, playing, title);
+            }
             BrowserEvent::Dialog { owner, dialog } => self.queue_dialog(owner, dialog),
             BrowserEvent::ContextMenu { tab, menu } => self.open_menu(tab, menu),
             BrowserEvent::SelectPopup { tab, select } => self.open_select(tab, select),

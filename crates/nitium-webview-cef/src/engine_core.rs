@@ -81,6 +81,7 @@ pub(crate) struct CefEngineCore {
     download_dir: Option<PathBuf>,
     script_req_map: HashMap<WebRequestId, u64>,
     clipboard_req_ids: HashSet<WebRequestId>,
+    media_req_ids: HashSet<WebRequestId>,
 }
 
 impl CefEngineCore {
@@ -151,6 +152,7 @@ impl CefEngineCore {
             download_dir,
             script_req_map: HashMap::new(),
             clipboard_req_ids: HashSet::new(),
+            media_req_ids: HashSet::new(),
         })
     }
 
@@ -680,6 +682,35 @@ impl CefEngineCore {
                 }
                 self.download_dir = resolved;
             }
+            HostCommand::SetTabMuted { tab, muted } => {
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    let _ = t.producer.set_audio_muted(muted);
+                }
+            }
+            HostCommand::ToggleTabMedia { tab } => {
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    let req_id = WebRequestId::new(self.next_internal_req_id);
+                    self.next_internal_req_id += 1;
+                    if t.producer
+                        .request_script_result(req_id, MEDIA_TOGGLE_JS)
+                        .is_ok()
+                    {
+                        self.media_req_ids.insert(req_id);
+                    }
+                }
+            }
+            HostCommand::ProbeMediaStates => {
+                for t in self.tabs.values_mut() {
+                    let req_id = WebRequestId::new(self.next_internal_req_id);
+                    self.next_internal_req_id += 1;
+                    if t.producer
+                        .request_script_result(req_id, MEDIA_PROBE_JS)
+                        .is_ok()
+                    {
+                        self.media_req_ids.insert(req_id);
+                    }
+                }
+            }
             HostCommand::Shutdown => return false,
         }
         true
@@ -869,6 +900,16 @@ impl CefEngineCore {
                                     }
                                 }
                             }
+                        } else if self.media_req_ids.remove(&id) {
+                            if let Ok(json) = result
+                                && let Some((playing, title)) = parse_media_state(&json)
+                            {
+                                tab_events.push(HostEvent::MediaState {
+                                    tab: tab_id,
+                                    playing,
+                                    title,
+                                });
+                            }
                         } else if let Some(caller_id) = self.script_req_map.remove(&id) {
                             tab_events.push(HostEvent::ScriptResult {
                                 id: caller_id,
@@ -1020,10 +1061,48 @@ impl CefEngineCore {
     }
 }
 
+const MEDIA_PROBE_JS: &str = r#"(() => {
+  const els = Array.from(document.querySelectorAll('video, audio'));
+  const playing = els.some(m => !m.paused && !m.ended && m.readyState > 0);
+  const title = (navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title) || '';
+  return JSON.stringify({ playing, title });
+})()"#;
+
+const MEDIA_TOGGLE_JS: &str = r#"(() => {
+  const els = Array.from(document.querySelectorAll('video, audio'));
+  const active = els.filter(m => !m.paused && !m.ended);
+  let playing = false;
+  if (active.length > 0) {
+    active.forEach(m => m.pause());
+    playing = false;
+  } else if (els.length > 0) {
+    const target = els.find(m => m.readyState > 0) || els[0];
+    const p = target.play();
+    if (p && p.catch) p.catch(() => {});
+    playing = true;
+  }
+  const title = (navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title) || '';
+  return JSON.stringify({ playing, title });
+})()"#;
+
+fn parse_media_state(raw: &str) -> Option<(bool, Option<String>)> {
+    // CDP Runtime.evaluate returns a JSON-encoded string when JS returns JSON.stringify(...).
+    let inner: String = serde_json::from_str(raw).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&inner).ok()?;
+    let playing = val.get("playing")?.as_bool()?;
+    let title = val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some((playing, title))
+}
+
 /// Chromium switches that trim unused browser-chrome background services and
 /// cap disk cache growth for embedded CEF usage.
 fn default_cef_switches() -> Vec<(String, Option<String>)> {
-    vec![
+    let mut switches = vec![
         ("disable-background-networking".into(), None),
         ("disable-component-update".into(), None),
         ("disable-default-apps".into(), None),
@@ -1034,7 +1113,14 @@ fn default_cef_switches() -> Vec<(String, Option<String>)> {
         ("no-first-run".into(), None),
         ("disk-cache-size".into(), Some((100 * 1024 * 1024).to_string())),
         ("enable-features".into(), Some("BackForwardCache".into())),
-    ]
+    ];
+    if let Ok(path) = std::env::var("NITIUM_NET_LOG")
+        && !path.is_empty()
+    {
+        switches.push(("log-net-log".into(), Some(path)));
+        switches.push(("net-log-capture-mode".into(), Some("Default".into())));
+    }
+    switches
 }
 
 fn init_adblock(adblock_dir: Option<PathBuf>) -> (Option<welding::surface::RequestFilter>, Option<AdBlocker>) {

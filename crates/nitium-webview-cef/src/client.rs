@@ -321,6 +321,13 @@ impl ClientUiState {
                 HostEvent::DownloadCancelled { tab, id } => {
                     self.dispatch_to_tab(tab, BrowserEvent::DownloadCancelled { tab, id });
                 }
+                HostEvent::MediaState {
+                    tab,
+                    playing,
+                    title,
+                } => {
+                    self.dispatch_to_tab(tab, BrowserEvent::MediaState { tab, playing, title });
+                }
             }
         }
 
@@ -937,6 +944,18 @@ impl WebEngine for CefBrowser {
 
     fn supports_tab_transfer(&self) -> bool {
         true
+    }
+
+    fn set_tab_muted(&self, tab: TabId, muted: bool) {
+        self.send(HostCommand::SetTabMuted { tab, muted });
+    }
+
+    fn toggle_tab_media(&self, tab: TabId) {
+        self.send(HostCommand::ToggleTabMedia { tab });
+    }
+
+    fn probe_media_states(&self) {
+        self.send(HostCommand::ProbeMediaStates);
     }
 }
 

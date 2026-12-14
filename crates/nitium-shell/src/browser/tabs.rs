@@ -27,14 +27,7 @@ impl BrowserApp {
     /// Opens `url` (already resolved to an absolute URL) in a new tab.
     pub(super) fn open_tab(&self, url: &str, activate: bool) {
         if let Some(page) = InternalPage::from_url(url) {
-            if activate {
-                self.open_internal_page(page);
-            } else {
-                let id = self.next_lazy_id();
-                self.push_lazy_tab_row(id, page.url(), page.title());
-                self.sync_workspaces();
-                self.save_session();
-            }
+            self.open_internal_page(page);
             return;
         }
         if let Some(note_id) = input::parse_note_id(url) {
@@ -72,19 +65,85 @@ impl BrowserApp {
         }
     }
 
-    /// Switches to an existing tab for `page`, or opens a new internal tab for it.
+    /// Displays a built-in chrome page (`nitium://settings`, `nitium://bookmarks`, etc.)
+    /// in this window without adding a workspace tab. Clicking the same page button again
+    /// toggles back to the underlying active tab.
     pub(super) fn open_internal_page(&self, page: InternalPage) {
-        if let Some(existing_id) = self.with_active_list(|list| list.find_internal_page(page)) {
-            self.select_tab(existing_id);
+        if self.active_internal_page.get() == Some(page) {
+            self.leave_internal_page();
             return;
         }
+        self.flush_dirty_notes();
+        self.close_find();
+        self.dismiss_popup();
+        self.show_tooltip(None);
+        self.set_ime_field(None);
+        self.clear_suggestions();
+        if let Some(w) = self.webview() {
+            w.set_cursor("default".into());
+        }
+
+        self.active_internal_page.set(Some(page));
         self.reset_internal_page_ephemeral_ui(page);
-        let id = self.next_lazy_id();
-        self.push_lazy_tab_row(id, page.url(), page.title());
-        let ws_id = self.active_workspace_id();
-        self.sync_workspaces();
-        self.sync_peers_for_workspace(&ws_id);
-        self.select_tab(id);
+
+        if let Some(browser) = self.browser() {
+            browser.set_active_page(page.id().into());
+            match page {
+                InternalPage::Settings => {
+                    self.sync_settings_ui();
+                    self.sync_menu_editor_ui();
+                }
+                InternalPage::Bookmarks => {
+                    if let Some(library) = self.library() {
+                        let filter = library.get_bookmarks_filter();
+                        self.populate_bookmarks(filter.as_str());
+                    }
+                }
+                InternalPage::History => {
+                    if let Some(library) = self.library() {
+                        let filter = library.get_history_filter();
+                        self.populate_history(filter.as_str());
+                    }
+                }
+                InternalPage::Downloads => {
+                    if let Some(library) = self.library() {
+                        let filter = library.get_downloads_filter();
+                        self.populate_downloads(filter.as_str());
+                    }
+                }
+                InternalPage::Notes => {
+                    if let Some(library) = self.library() {
+                        let filter = library.get_notes_filter();
+                        self.populate_notes(filter.as_str());
+                    }
+                }
+                InternalPage::Live => {
+                    self.refresh_live_pages();
+                }
+            }
+        }
+        self.rebuild_tabs_model();
+        self.sync_active(true);
+        self.refresh_dialog();
+        if let Some(browser) = self.browser() {
+            browser.invoke_focus_content();
+        }
+    }
+
+    /// Closes the active built-in chrome page and returns to the underlying workspace tab.
+    pub(super) fn leave_internal_page(&self) {
+        if self.active_internal_page.take().is_none() {
+            return;
+        }
+        let target = self
+            .active_tab_id()
+            .filter(|&id| self.with_active_list(|list| list.get(id).is_some()))
+            .or_else(|| self.with_active_list(|list| list.active_id().or_else(|| list.id_at(0))));
+        if let Some(id) = target {
+            self.select_tab(id);
+        } else {
+            self.new_tab();
+        }
     }
 
     pub(super) fn reset_internal_page_ephemeral_ui(&self, page: InternalPage) {
@@ -112,6 +171,11 @@ impl BrowserApp {
             InternalPage::Notes => {
                 if let Some(library) = self.library() {
                     library.set_notes_filter(SharedString::new());
+                }
+            }
+            InternalPage::Live => {
+                if let Some(library) = self.library() {
+                    library.set_live_pages_filter(SharedString::new());
                 }
             }
         }
@@ -308,7 +372,7 @@ impl BrowserApp {
         let Some(entry) = entry else {
             return;
         };
-        let active_changed = !self.is_active(tab);
+        let active_changed = !self.is_active(tab) || self.active_internal_page.get().is_some();
         let ws_id = self.active_workspace_id();
 
         // If another window is currently displaying `tab`, pull it here by switching that
@@ -405,6 +469,7 @@ impl BrowserApp {
     /// Brings `tab` to the front in this window. A blank tab gets the address bar's focus only
     /// when `address_if_blank` (tabs the user opened); any other tab focuses the page.
     pub(super) fn show_tab(&self, tab: TabId, address_if_blank: bool) {
+        self.active_internal_page.set(None);
         self.flush_dirty_notes();
         // Per-page state of the tab being left must not leak into the next one.
         self.close_find();
@@ -476,6 +541,9 @@ impl BrowserApp {
                             let filter = library.get_notes_filter();
                             self.populate_notes(filter.as_str());
                         }
+                    }
+                    InternalPage::Live => {
+                        self.refresh_live_pages();
                     }
                 }
             }
@@ -1178,7 +1246,7 @@ impl BrowserApp {
             title: display_title.into(),
             url: entry.url.as_str().into(),
             loading: entry.loading,
-            active: self.is_active(entry.id),
+            active: self.active_internal_page.get().is_none() && self.is_active(entry.id),
             can_go_back: entry.can_go_back,
             can_go_forward: entry.can_go_forward,
             pinned: entry.is_pinned(),
@@ -1189,6 +1257,8 @@ impl BrowserApp {
             note: entry.note.as_deref().unwrap_or("").into(),
             has_note,
             bookmark_note: bm_note.into(),
+            audible: entry.audible,
+            muted: entry.muted,
         }
     }
 }

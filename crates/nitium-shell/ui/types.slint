@@ -14,6 +14,8 @@ export struct TabInfo {
     note: string,
     has-note: bool,
     bookmark-note: string,
+    audible: bool,
+    muted: bool,
 }
 
 export struct WorkspaceInfo {
@@ -162,6 +164,23 @@ export struct StartSiteItem {
     url: string,
     title: string,
     domain: string,
+    has-favicon: bool,
+    favicon: image,
+}
+
+/// One in-memory (live WebView) page displayed in `nitium://live`.
+export struct LivePageItem {
+    tab-id: int,
+    workspace-id: string,
+    workspace-name: string,
+    title: string,
+    media-title: string,
+    url: string,
+    pinned: bool,
+    visible: bool,
+    audible: bool,
+    muted: bool,
+    idle-label: string,
     has-favicon: bool,
     favicon: image,
 }

@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -87,6 +87,8 @@ export global BrowserLogic {
     callback open-history();
     callback open-downloads();
     callback open-notes();
+    callback open-live-pages();
+    callback toggle-mute-tab(int);
     callback create-note();
     callback new-window();
 }
@@ -296,6 +298,20 @@ export global LibraryLogic {
     in property <[NoteItem]> start-recent-notes;
     in property <[BookmarkItem]> start-recent-bookmarks;
     in property <[SuggestionInfo]> start-suggestions;
+
+    // Live Pages (`nitium://live`) & Media Controller
+    in property <[LivePageItem]> live-pages-list;
+    in property <[LivePageItem]> live-media-list;
+    in property <int> live-pages-count: 0;
+    in-out property <string> live-pages-filter: "";
+    callback filter-live-pages(string);
+    callback refresh-live-pages();
+    callback jump-to-live-page(string, int);
+    callback sleep-live-page(string, int);
+    callback sleep-all-inactive-pages();
+    callback close-live-page(string, int);
+    callback toggle-mute-live-page(int);
+    callback toggle-media-live-page(int);
     in-out property <string> start-query: "";
     in-out property <int> start-suggestion-index: -1;
     callback filter-start-suggestions(string);

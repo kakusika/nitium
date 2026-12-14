@@ -1262,6 +1262,17 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_browser_host_t::set_zoom_level"))
     }
 
+    fn set_audio_muted(&mut self, muted: bool) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        if let Some(host) = self.browser().and_then(|browser| browser.host()) {
+            host.set_audio_muted(muted as i32);
+            return Ok(());
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        let _ = muted;
+        Err(pending("cef_browser_host_t::set_audio_muted"))
+    }
+
     fn zoom_level(&self) -> f64 {
         #[cfg(feature = "cef-runtime")]
         {

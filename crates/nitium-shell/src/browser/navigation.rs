@@ -28,35 +28,21 @@ impl BrowserApp {
         let url = input::resolve(text, &self.settings.borrow().search_url);
         self.clear_suggestions();
 
+        if let Some(page) = InternalPage::from_url(&url) {
+            self.open_internal_page(page);
+            return;
+        }
+
+        if self.active_internal_page.get().is_some() {
+            self.open_tab(&url, true);
+            return;
+        }
+
         let active = self.active_tab_entry();
         let Some(entry) = active else {
             self.open_tab(&url, true);
             return;
         };
-
-        if let Some(page) = InternalPage::from_url(&url) {
-            let new_id = if entry.loaded {
-                self.discard_tab_controls(entry.id);
-                self.with_engine(|engine| engine.close_tab(entry.id));
-                self.shared_tabs.borrow_mut().clear_live_owner(entry.id);
-                Some(self.next_lazy_id())
-            } else {
-                None
-            };
-            let updated = self.with_active_list_mut(|list| {
-                list.convert_to_internal(entry.id, new_id, page)
-                    .map(|(index, e)| (index, self.to_tab_info(e), e.id))
-            });
-            if let Some((index, row, target_id)) = updated {
-                self.tabs.set_row_data(index, row);
-                self.reset_internal_page_ephemeral_ui(page);
-                self.show_tab(target_id, false);
-                let ws_id = self.active_workspace_id();
-                self.sync_peers_for_workspace(&ws_id);
-                self.save_session();
-            }
-            return;
-        }
 
         if let Some(note_id) = input::parse_note_id(&url) {
             let note_url = input::note_url(note_id);
@@ -216,7 +202,9 @@ impl BrowserApp {
         match shortcut {
             Shortcut::NewTab => self.new_tab(),
             Shortcut::CloseTab => {
-                if let Some(id) = self.active_tab_id() {
+                if self.active_internal_page.get().is_some() {
+                    self.leave_internal_page();
+                } else if let Some(id) = self.active_tab_id() {
                     self.close_tab(id);
                 }
             }

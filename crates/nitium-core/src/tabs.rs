@@ -26,6 +26,12 @@ pub struct TabEntry {
     pub custom_title: Option<String>,
     /// User-edited workspace-scoped note for this tab.
     pub note: Option<String>,
+    /// Whether this tab is currently playing audio/video.
+    pub audible: bool,
+    /// Whether audio output for this tab is muted.
+    pub muted: bool,
+    /// Optional MediaSession title reported by active media playback.
+    pub media_title: Option<String>,
 }
 
 impl TabEntry {
@@ -42,6 +48,9 @@ impl TabEntry {
             pinned_home_url: None,
             custom_title: None,
             note: None,
+            audible: false,
+            muted: false,
+            media_title: None,
         }
     }
 
@@ -58,6 +67,9 @@ impl TabEntry {
             pinned_home_url: None,
             custom_title: None,
             note: None,
+            audible: false,
+            muted: false,
+            media_title: None,
         }
     }
 
@@ -318,6 +330,28 @@ impl TabList {
         tab.loading = false;
         tab.can_go_back = false;
         tab.can_go_forward = false;
+        tab.audible = false;
+        tab.muted = false;
+        tab.media_title = None;
+        Some(index)
+    }
+
+    /// Explicitly unloads any loaded tab (including pinned tabs) back to a lazy placeholder
+    /// without removing it from the workspace. Used by manual Sleep and window teardown.
+    pub fn unload_to_lazy(&mut self, id: TabId, lazy_id: TabId) -> Option<usize> {
+        let index = self.index_of(id)?;
+        let tab = &mut self.tabs[index];
+        if !tab.loaded || tab.url.is_empty() {
+            return None;
+        }
+        tab.id = lazy_id;
+        tab.loaded = false;
+        tab.loading = false;
+        tab.can_go_back = false;
+        tab.can_go_forward = false;
+        tab.audible = false;
+        tab.muted = false;
+        tab.media_title = None;
         Some(index)
     }
 

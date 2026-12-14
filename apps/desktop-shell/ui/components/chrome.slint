@@ -129,6 +129,14 @@ export component LibraryNavButtons inherits HorizontalLayout {
         accessible-label: "Notes";
         clicked => { BrowserLogic.open-notes(); }
     }
+
+    IconButton {
+        ground: root.ground;
+        icon: TablerIcons.activity;
+        selected: BrowserLogic.active-page == "live";
+        accessible-label: "Live Pages";
+        clicked => { BrowserLogic.open-live-pages(); }
+    }
 }
 
 /// Address bar completion dropdown drawn above page content.

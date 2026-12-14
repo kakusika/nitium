@@ -1,0 +1,341 @@
+import {
+    ActionButton,
+    ButtonEmphasis,
+    IconButton,
+    Section,
+    TextField,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, LibraryLogic, LivePageItem } from "@nitium_shell";
+
+component LivePageRow inherits Wash {
+    in property <LivePageItem> item;
+
+    ground: Ground.surface;
+    height: 48px;
+    border-radius: Tokens.corner-radius;
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-medium;
+
+        // Favicon or fallback icon
+        VerticalLayout {
+            alignment: center;
+            width: 18px;
+            if root.item.has-favicon: Image {
+                width: 16px;
+                height: 16px;
+                source: root.item.favicon;
+                image-fit: contain;
+            }
+            if !root.item.has-favicon: Icon {
+                width: 16px;
+                height: 16px;
+                source: TablerIcons.world;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        // Title + URL
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.item.title;
+                    color: root.item.visible ? Tokens.accent : Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    font-weight: root.item.visible ? 600 : 400;
+                    overflow: elide;
+                }
+
+                if root.item.pinned: VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        width: 12px;
+                        height: 12px;
+                        source: TablerIcons.pin;
+                        colorize: Tokens.on(Ground.surface).text-secondary;
+                    }
+                }
+            }
+
+            Text {
+                text: root.item.url;
+                color: Tokens.on(Ground.surface).text-secondary;
+                font-size: Tokens.font-size-small - 1px;
+                overflow: elide;
+            }
+        }
+
+        // Workspace badge
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 22px;
+                width: ws-text.preferred-width + 14px;
+                border-radius: Tokens.corner-radius;
+                background: Tokens.surface-raised;
+                border-width: Tokens.border-width;
+                border-color: Tokens.on(Ground.raised).border;
+
+                ws-text := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.item.workspace-name;
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small - 1px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Status / idle label
+        VerticalLayout {
+            alignment: center;
+            width: 68px;
+            Text {
+                text: root.item.idle-label;
+                color: root.item.visible ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+                font-size: Tokens.font-size-small - 1px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        // Audio mute button (shown when audible or muted)
+        if root.item.audible || root.item.muted: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: root.item.muted ? TablerIcons.volume-off : TablerIcons.volume;
+                accessible-label: root.item.muted ? "Unmute tab" : "Mute tab";
+                clicked => { LibraryLogic.toggle-mute-live-page(root.item.tab-id); }
+            }
+        }
+
+        // Jump to page button
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: TablerIcons.external-link;
+                accessible-label: "Jump to page";
+                clicked => { LibraryLogic.jump-to-live-page(root.item.workspace-id, root.item.tab-id); }
+            }
+        }
+
+        // Sleep (unload to lazy) button
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: TablerIcons.moon;
+                enabled: !root.item.visible;
+                accessible-label: "Sleep page (unload from memory)";
+                clicked => { LibraryLogic.sleep-live-page(root.item.workspace-id, root.item.tab-id); }
+            }
+        }
+
+        // Close button (disabled for pinned pages)
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: TablerIcons.x;
+                enabled: !root.item.pinned;
+                accessible-label: "Close page";
+                clicked => { LibraryLogic.close-live-page(root.item.workspace-id, root.item.tab-id); }
+            }
+        }
+    }
+}
+
+component MediaControllerRow inherits Wash {
+    in property <LivePageItem> item;
+
+    ground: Ground.surface;
+    height: 48px;
+    border-radius: Tokens.corner-radius;
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-medium;
+
+        VerticalLayout {
+            alignment: center;
+            width: 18px;
+            if root.item.has-favicon: Image {
+                width: 16px;
+                height: 16px;
+                source: root.item.favicon;
+                image-fit: contain;
+            }
+            if !root.item.has-favicon: Icon {
+                width: 16px;
+                height: 16px;
+                source: TablerIcons.volume;
+                colorize: Tokens.accent;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.item.media-title;
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-small;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: "\{root.item.workspace-name} — \{root.item.url}";
+                color: Tokens.on(Ground.surface).text-secondary;
+                font-size: Tokens.font-size-small - 1px;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: root.item.audible ? TablerIcons.player-pause : TablerIcons.player-play;
+                accessible-label: root.item.audible ? "Pause media" : "Play media";
+                clicked => { LibraryLogic.toggle-media-live-page(root.item.tab-id); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: root.item.muted ? TablerIcons.volume-off : TablerIcons.volume;
+                accessible-label: root.item.muted ? "Unmute" : "Mute";
+                clicked => { LibraryLogic.toggle-mute-live-page(root.item.tab-id); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                icon: TablerIcons.external-link;
+                accessible-label: "Jump to page";
+                clicked => { LibraryLogic.jump-to-live-page(root.item.workspace-id, root.item.tab-id); }
+            }
+        }
+    }
+}
+
+/// Built-in `nitium://live` page: manages in-memory (loaded) pages across all workspaces
+/// and provides a unified media controller.
+export component LivePagesPage inherits Rectangle {
+    background: Tokens.background;
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            padding: Tokens.spacing-large;
+            spacing: Tokens.spacing-large;
+            alignment: start;
+
+            // Header bar
+            HorizontalLayout {
+                spacing: Tokens.spacing-medium;
+                alignment: stretch;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: "Live Pages";
+                        color: Tokens.text-primary;
+                        font-size: Tokens.font-size-large;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: "\{LibraryLogic.live-pages-count} pages currently loaded in memory across all workspaces";
+                        color: Tokens.on(Ground.background).text-secondary;
+                        font-size: Tokens.font-size-small;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        text: "Refresh";
+                        clicked => { LibraryLogic.refresh-live-pages(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        text: "Sleep inactive";
+                        emphasis: ButtonEmphasis.primary;
+                        clicked => { LibraryLogic.sleep-all-inactive-pages(); }
+                    }
+                }
+            }
+
+            // Media Controller section (shown whenever any live page is playing or muted)
+            if LibraryLogic.live-media-list.length > 0: Section {
+                title: "Media Controller";
+                collapsible: false;
+
+                for media in LibraryLogic.live-media-list: MediaControllerRow {
+                    item: media;
+                }
+            }
+
+            // Filter bar
+            TextField {
+                text <=> LibraryLogic.live-pages-filter;
+                placeholder-text: "Filter live pages by title, URL, or workspace...";
+                edited(q) => { LibraryLogic.filter-live-pages(q); }
+            }
+
+            // In-memory pages list
+            Section {
+                title: "Pages in Memory";
+                collapsible: false;
+
+                if LibraryLogic.live-pages-list.length == 0: Text {
+                    text: "No matching pages are currently loaded in memory.";
+                    color: Tokens.on(Ground.surface).text-secondary;
+                    font-size: Tokens.font-size-small;
+                }
+
+                for item in LibraryLogic.live-pages-list: LivePageRow {
+                    item: item;
+                }
+            }
+        }
+    }
+}

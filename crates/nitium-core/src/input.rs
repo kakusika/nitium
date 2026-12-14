@@ -27,6 +27,7 @@ pub enum InternalPage {
     History,
     Notes,
     Downloads,
+    Live,
 }
 
 impl InternalPage {
@@ -38,6 +39,7 @@ impl InternalPage {
             Self::History => "nitium://history",
             Self::Notes => "nitium://notes",
             Self::Downloads => "nitium://downloads",
+            Self::Live => "nitium://live",
         }
     }
 
@@ -49,10 +51,11 @@ impl InternalPage {
             Self::History => "History",
             Self::Notes => "Notes",
             Self::Downloads => "Downloads",
+            Self::Live => "Live Pages",
         }
     }
 
-    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"downloads"`).
+    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"downloads"`, `"live"`).
     pub fn id(self) -> &'static str {
         match self {
             Self::Settings => "settings",
@@ -60,6 +63,7 @@ impl InternalPage {
             Self::History => "history",
             Self::Notes => "notes",
             Self::Downloads => "downloads",
+            Self::Live => "live",
         }
     }
 
@@ -72,6 +76,7 @@ impl InternalPage {
             Self::History,
             Self::Notes,
             Self::Downloads,
+            Self::Live,
         ]
             .into_iter()
             .find(|page| normalized.eq_ignore_ascii_case(page.url()))

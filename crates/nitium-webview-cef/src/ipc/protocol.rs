@@ -329,6 +329,14 @@ pub(crate) enum HostCommand {
     SetDownloadDir {
         dir: Option<std::path::PathBuf>,
     },
+    SetTabMuted {
+        tab: TabId,
+        muted: bool,
+    },
+    ToggleTabMedia {
+        tab: TabId,
+    },
+    ProbeMediaStates,
     Shutdown,
 }
 
@@ -455,6 +463,11 @@ pub(crate) enum HostEvent {
     DownloadCancelled {
         tab: TabId,
         id: u32,
+    },
+    MediaState {
+        tab: TabId,
+        playing: bool,
+        title: Option<String>,
     },
 }
 

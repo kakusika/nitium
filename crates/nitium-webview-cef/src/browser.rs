@@ -137,6 +137,7 @@ impl InProcessState {
                     let control = ControlId(self.next_control_id);
                     self.next_control_id += 1;
                     let menu = build_context_menu(
+                        0,
                         tab,
                         control,
                         editable,
@@ -255,6 +256,13 @@ impl InProcessState {
                 }
                 HostEvent::DownloadCancelled { tab, id } => {
                     (self.on_event)(BrowserEvent::DownloadCancelled { tab, id });
+                }
+                HostEvent::MediaState {
+                    tab,
+                    playing,
+                    title,
+                } => {
+                    (self.on_event)(BrowserEvent::MediaState { tab, playing, title });
                 }
             }
         }
@@ -538,6 +546,18 @@ impl WebEngine for CefBrowser {
 
     fn set_download_dir(&self, dir: Option<std::path::PathBuf>) {
         self.send(HostCommand::SetDownloadDir { dir });
+    }
+
+    fn set_tab_muted(&self, tab: TabId, muted: bool) {
+        self.send(HostCommand::SetTabMuted { tab, muted });
+    }
+
+    fn toggle_tab_media(&self, tab: TabId) {
+        self.send(HostCommand::ToggleTabMedia { tab });
+    }
+
+    fn probe_media_states(&self) {
+        self.send(HostCommand::ProbeMediaStates);
     }
 }
 

@@ -6,6 +6,7 @@ mod downloads;
 mod engine;
 mod favicons;
 mod image_viewer;
+mod live;
 mod navigation;
 mod pages;
 mod passwords;
@@ -299,6 +300,8 @@ pub struct BrowserApp {
     pub(super) shared_tabs: Rc<RefCell<SharedWorkspaceTabs>>,
     /// The tab currently displayed in this window's viewport (future-ready for panes).
     pub(super) active_tab_id: Cell<Option<TabId>>,
+    /// Built-in chrome page currently shown over this window without adding a workspace tab.
+    pub(super) active_internal_page: Cell<Option<InternalPage>>,
     /// Slint view model mirrored from the active workspace's shared `TabList`.
     pub(super) tabs: Rc<VecModel<TabInfo>>,
     /// Flattened pinned-tree view model (Tomet section folders + pinned tabs) for the sidebar.
@@ -518,6 +521,7 @@ impl BrowserApp {
             engine: RefCell::new(None),
             shared_tabs: Rc::new(RefCell::new(shared_tabs)),
             active_tab_id: Cell::new(None),
+            active_internal_page: Cell::new(None),
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
             collapsed_folders: RefCell::new(HashSet::new()),
@@ -764,6 +768,7 @@ impl BrowserApp {
             engine: RefCell::new(None),
             shared_tabs: Rc::clone(&peer.shared_tabs),
             active_tab_id: Cell::new(None),
+            active_internal_page: Cell::new(None),
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
             collapsed_folders: RefCell::new(HashSet::new()),
@@ -1025,14 +1030,7 @@ impl BrowserApp {
                 let mut shared = self.shared_tabs.borrow_mut();
                 shared.clear_live_owner(old_id);
                 let list = shared.list_mut(&ws_id);
-                let was_active = list.get(old_id).is_some_and(|t| t.active);
-                if was_active {
-                    list.update(old_id, |t| t.active = false);
-                }
-                let discarded = list.discard_to_lazy(old_id, lazy_id).is_some();
-                if was_active && discarded {
-                    list.update(lazy_id, |t| t.active = true);
-                }
+                list.unload_to_lazy(old_id, lazy_id);
             }
             self.discard_tab_controls(old_id);
             affected_workspaces.insert(ws_id);
@@ -1117,6 +1115,8 @@ impl BrowserApp {
             on_open_history(|| this.open_internal_page(InternalPage::History)),
             on_open_downloads(|| this.open_internal_page(InternalPage::Downloads)),
             on_open_notes(|| this.open_internal_page(InternalPage::Notes)),
+            on_open_live_pages(|| this.open_internal_page(InternalPage::Live)),
+            on_toggle_mute_tab(|id| this.toggle_mute_tab(id as TabId)),
             on_create_note(|| this.create_and_open_note()),
             on_new_window(|| this.host.open_new_window(Vec::new())),
         });
@@ -1239,6 +1239,20 @@ impl BrowserApp {
             on_edit_note_body(|body| this.edit_active_note(None, Some(body.to_string()))),
             on_delete_active_note(|| this.delete_active_note()),
             on_filter_start_suggestions(|q| this.filter_start_suggestions(q.as_str())),
+            on_filter_live_pages(|query| this.filter_live_pages(query.as_str())),
+            on_refresh_live_pages(|| this.refresh_live_pages()),
+            on_jump_to_live_page(|ws_id, tab_id| {
+                this.jump_to_live_page(ws_id.as_str(), tab_id as TabId)
+            }),
+            on_sleep_live_page(|ws_id, tab_id| {
+                this.sleep_live_page(ws_id.as_str(), tab_id as TabId);
+            }),
+            on_sleep_all_inactive_pages(|| this.sleep_all_inactive_pages()),
+            on_close_live_page(|ws_id, tab_id| {
+                this.close_live_page(ws_id.as_str(), tab_id as TabId)
+            }),
+            on_toggle_mute_live_page(|tab_id| this.toggle_mute_tab(tab_id as TabId)),
+            on_toggle_media_live_page(|tab_id| this.toggle_media_live_page(tab_id as TabId)),
         });
     }
 
@@ -1397,8 +1411,10 @@ impl BrowserApp {
     }
 
     pub(super) fn is_active_internal_page(&self) -> bool {
-        self.active_tab_entry()
-            .is_some_and(|e| input::is_internal_url(&e.url))
+        self.active_internal_page.get().is_some()
+            || self
+                .active_tab_entry()
+                .is_some_and(|e| input::is_internal_url(&e.url))
     }
 
     pub(super) fn with_engine(&self, f: impl FnOnce(&dyn WebEngine)) {
@@ -1459,13 +1475,27 @@ impl BrowserApp {
         }
     }
 
-    /// Mirrors the active tab into the toolbar, address bar and window title.
-    /// The address is left alone while the user is typing unless `force_address`.
+    /// Mirrors the active tab (or active built-in chrome page) into the toolbar, address bar
+    /// and window title. The address is left alone while the user is typing unless `force_address`.
     pub(super) fn sync_active(&self, force_address: bool) {
-        let Some(entry) = self.active_tab_entry() else {
+        let Some(browser) = self.browser() else {
             return;
         };
-        let Some(browser) = self.browser() else {
+        if let Some(page) = self.active_internal_page.get() {
+            browser.set_active_tab_pinned(false);
+            browser.set_can_go_back(false);
+            browser.set_can_go_forward(false);
+            browser.set_loading(false);
+            browser.set_zoom_percent(zoom::percent(zoom::DEFAULT));
+            browser.set_bookmarked(false);
+            browser.set_window_title(format!("{} — Nitium", page.title()).into());
+            if force_address || !browser.get_address_focused() {
+                browser.set_address(page.url().into());
+            }
+            self.refresh_passwords_for_url(page.url());
+            return;
+        }
+        let Some(entry) = self.active_tab_entry() else {
             return;
         };
         let is_internal = input::is_internal_url(&entry.url);

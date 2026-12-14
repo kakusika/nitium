@@ -1069,6 +1069,13 @@ pub trait CefSurfaceProducer {
         ))
     }
 
+    /// Mutes or unmutes all audio output from this browser (video, audio, WebAudio, iframes).
+    fn set_audio_muted(&mut self, _muted: bool) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "audio muting is not wired for this producer",
+        ))
+    }
+
     /// The current zoom level. 0.0 is the default and each notch steps
     /// Chromium's ladder — two steps in is 125%, not 120%.
     ///

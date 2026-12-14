@@ -11,6 +11,7 @@ export global TabVisuals {
         if info.url == "nitium://bookmarks" { return TablerIcons.bookmark; }
         if info.url == "nitium://history" { return TablerIcons.history; }
         if info.url == "nitium://notes" || info.is-note { return TablerIcons.pencil; }
+        if info.url == "nitium://live" { return TablerIcons.activity; }
         return TablerIcons.world;
     }
 
@@ -29,9 +30,10 @@ export component BrowserTab inherits Wash {
     callback open-menu(length, length);
 
     property <string> label: TabVisuals.label(root.info);
+    property <bool> hovered: touch.has-hover || (!root.info.pinned && close-btn.highlighted);
 
     ground: Ground.background;
-    highlighted: !root.info.active && touch.has-hover;
+    highlighted: !root.info.active && root.hovered;
     clip: true;
     accessible-role: AccessibleRole.tab;
     accessible-label: root.label;
@@ -54,7 +56,8 @@ export component BrowserTab inherits Wash {
         }
     }
 
-    if !root.info.pinned: HorizontalLayout {
+    HorizontalLayout {
+        visible: !root.info.pinned;
         padding-left: Tokens.spacing-medium;
         padding-right: Tokens.spacing-small;
         spacing: Tokens.spacing-small;
@@ -80,7 +83,7 @@ export component BrowserTab inherits Wash {
                     width: 16px;
                     height: 16px;
                     source: TabVisuals.icon(root.info);
-                    colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+                    colorize: root.info.active ? Tokens.accent : (root.hovered ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
                 }
             }
 
@@ -88,7 +91,7 @@ export component BrowserTab inherits Wash {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 text: root.label;
-                color: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+                color: root.info.active ? Tokens.accent : (root.hovered ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
                 font-size: Tokens.font-size-small;
                 vertical-alignment: center;
                 overflow: elide;
@@ -105,9 +108,21 @@ export component BrowserTab inherits Wash {
             }
         }
 
-        VerticalLayout {
+        if root.info.audible || root.info.muted: VerticalLayout {
             alignment: center;
             IconButton {
+                size: Tokens.target-min;
+                icon-size: 13px;
+                icon: root.info.muted ? TablerIcons.volume-off : TablerIcons.volume;
+                accessible-label: root.info.muted ? "Unmute tab" : "Mute tab";
+                clicked => { BrowserLogic.toggle-mute-tab(root.info.id); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            close-btn := IconButton {
+                enabled: !root.info.pinned;
                 size: Tokens.target-min;
                 icon-size: 12px;
                 icon: TablerIcons.x;
@@ -158,6 +173,7 @@ export component SidebarTab inherits Wash {
     callback drag-end(length, length);
 
     property <string> label: TabVisuals.label(root.info);
+    property <bool> hovered: touch.has-hover || (!root.info.pinned && close-btn.highlighted);
     property <length> press-x: 0px;
     property <length> press-y: 0px;
     property <bool> press-dragging: false;
@@ -165,7 +181,7 @@ export component SidebarTab inherits Wash {
     height: 32px;
     ground: Ground.surface;
     selected: root.info.active;
-    highlighted: !root.info.active && touch.has-hover;
+    highlighted: !root.info.active && root.hovered;
     clip: true;
     accessible-role: AccessibleRole.tab;
     accessible-label: root.label;
@@ -245,7 +261,7 @@ export component SidebarTab inherits Wash {
                 width: 16px;
                 height: 16px;
                 source: TabVisuals.icon(root.info);
-                colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
+                colorize: root.info.active ? Tokens.accent : (root.hovered ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
             }
         }
 
@@ -253,7 +269,7 @@ export component SidebarTab inherits Wash {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.label;
-            color: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
+            color: root.info.active ? Tokens.accent : (root.hovered ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
             font-size: Tokens.font-size-small;
             vertical-alignment: center;
             overflow: elide;
@@ -269,6 +285,18 @@ export component SidebarTab inherits Wash {
             }
         }
 
+        if root.info.audible || root.info.muted: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: Tokens.target-min;
+                icon-size: 13px;
+                icon: root.info.muted ? TablerIcons.volume-off : TablerIcons.volume;
+                accessible-label: root.info.muted ? "Unmute tab" : "Mute tab";
+                clicked => { BrowserLogic.toggle-mute-tab(root.info.id); }
+            }
+        }
+
         if root.info.pinned: VerticalLayout {
             alignment: center;
             Icon {
@@ -279,9 +307,12 @@ export component SidebarTab inherits Wash {
             }
         }
 
-        if !root.info.pinned: VerticalLayout {
+        VerticalLayout {
+            visible: !root.info.pinned;
+            width: !root.info.pinned ? Tokens.target-min : 0px;
             alignment: center;
-            IconButton {
+            close-btn := IconButton {
+                enabled: !root.info.pinned;
                 ground: Ground.surface;
                 size: Tokens.target-min;
                 icon-size: 12px;
@@ -313,10 +344,16 @@ export component SidebarFolderRow inherits Wash {
     property <length> press-x: 0px;
     property <length> press-y: 0px;
     property <int> clamped-depth: min(root.depth, 6);
+    property <bool> row-hovered: !root.editing && (
+        folder-touch.has-hover
+        || add-btn.highlighted
+        || rename-btn.highlighted
+        || delete-btn.highlighted
+    );
 
     height: 30px;
     ground: Ground.surface;
-    highlighted: root.drop-highlighted || (!root.editing && folder-touch.has-hover);
+    highlighted: root.drop-highlighted || root.row-hovered;
     border-radius: Tokens.corner-radius;
     border-width: root.drop-highlighted ? 1px : 0px;
     border-color: Tokens.accent;
@@ -423,7 +460,8 @@ export component SidebarFolderRow inherits Wash {
         }
     }
 
-    if !root.editing: HorizontalLayout {
+    HorizontalLayout {
+        visible: !root.editing;
         padding-left: Tokens.spacing-small + root.clamped-depth * 14px;
         padding-right: Tokens.spacing-small;
         spacing: Tokens.spacing-small;
@@ -459,42 +497,55 @@ export component SidebarFolderRow inherits Wash {
             overflow: elide;
         }
 
-        if folder-touch.has-hover: VerticalLayout {
-            alignment: center;
-            IconButton {
-                ground: Ground.surface;
-                size: 22px;
-                icon-size: 11px;
-                icon: TablerIcons.folder-plus;
-                accessible-label: "New subfolder";
-                clicked => { root.add-subfolder(root.folder-path); }
-            }
-        }
+        Rectangle {
+            visible: root.row-hovered;
+            width: root.row-hovered ? folder-actions.preferred-width : 0px;
+            clip: true;
 
-        if folder-touch.has-hover: VerticalLayout {
-            alignment: center;
-            IconButton {
-                ground: Ground.surface;
-                size: 22px;
-                icon-size: 11px;
-                icon: TablerIcons.pencil;
-                accessible-label: "Rename folder";
-                clicked => {
-                    root.draft-name = root.folder-name;
-                    root.editing = true;
+            folder-actions := HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                VerticalLayout {
+                    alignment: center;
+                    add-btn := IconButton {
+                        enabled: !root.editing;
+                        ground: Ground.surface;
+                        size: 22px;
+                        icon-size: 11px;
+                        icon: TablerIcons.folder-plus;
+                        accessible-label: "New subfolder";
+                        clicked => { root.add-subfolder(root.folder-path); }
+                    }
                 }
-            }
-        }
 
-        if folder-touch.has-hover: VerticalLayout {
-            alignment: center;
-            IconButton {
-                ground: Ground.surface;
-                size: 22px;
-                icon-size: 11px;
-                icon: TablerIcons.x;
-                accessible-label: "Delete folder";
-                clicked => { BrowserLogic.delete-folder(root.folder-path); }
+                VerticalLayout {
+                    alignment: center;
+                    rename-btn := IconButton {
+                        enabled: !root.editing;
+                        ground: Ground.surface;
+                        size: 22px;
+                        icon-size: 11px;
+                        icon: TablerIcons.pencil;
+                        accessible-label: "Rename folder";
+                        clicked => {
+                            root.draft-name = root.folder-name;
+                            root.editing = true;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    delete-btn := IconButton {
+                        enabled: !root.editing;
+                        ground: Ground.surface;
+                        size: 22px;
+                        icon-size: 11px;
+                        icon: TablerIcons.x;
+                        accessible-label: "Delete folder";
+                        clicked => { BrowserLogic.delete-folder(root.folder-path); }
+                    }
+                }
             }
         }
     }
