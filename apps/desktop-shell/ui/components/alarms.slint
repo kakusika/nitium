@@ -1,0 +1,80 @@
+import { ActionButton, ButtonEmphasis, Raised } from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, ScheduleLogic, RingingAlarmItem } from "@nitium_shell";
+
+/// One ringing alarm: its time and label, with Snooze and Stop.
+component RingingAlarmCard inherits Raised {
+    in property <RingingAlarmItem> item;
+
+    width: 360px;
+    height: layout.preferred-height;
+    border-color: Tokens.accent;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000040;
+
+    layout := VerticalLayout {
+        padding: Tokens.spacing-medium;
+        spacing: Tokens.spacing-medium;
+
+        HorizontalLayout {
+            spacing: Tokens.spacing-medium;
+
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 28px;
+                    height: 28px;
+                    source: TablerIcons.bell-ringing;
+                    colorize: Tokens.accent;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.item.time;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-large * 1.5;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: root.item.label;
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-normal;
+                    overflow: elide;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Tokens.spacing-small;
+            alignment: end;
+
+            ActionButton {
+                text: "Snooze 10 min";
+                clicked => { ScheduleLogic.snooze-alarm(root.item.id); }
+            }
+
+            ActionButton {
+                text: "Stop";
+                emphasis: ButtonEmphasis.primary;
+                clicked => { ScheduleLogic.stop-alarm(root.item.id); }
+            }
+        }
+    }
+}
+
+/// Every ringing alarm, stacked at the top centre of the window above everything else.
+/// It does not block the page: the rest of the window stays usable while an alarm rings.
+export component RingingAlarms inherits VerticalLayout {
+    spacing: Tokens.spacing-small;
+
+    for item in ScheduleLogic.ringing: RingingAlarmCard {
+        item: item;
+    }
+}

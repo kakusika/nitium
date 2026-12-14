@@ -5,7 +5,7 @@ import {
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
-import { Tokens, Ground, BrowserLogic } from "@nitium_shell";
+import { Tokens, Ground, BrowserLogic, ScheduleLogic } from "@nitium_shell";
 
 /// Workspace switcher button shared by the vertical sidebar and the horizontal tab strip.
 export component WorkspaceTrigger inherits Wash {
@@ -136,6 +136,31 @@ export component LibraryNavButtons inherits HorizontalLayout {
         selected: BrowserLogic.active-page == "live";
         accessible-label: "Live Pages";
         clicked => { BrowserLogic.open-live-pages(); }
+    }
+
+    // Schedule (alarms), with an accent dot while an alarm is ringing.
+    Rectangle {
+        width: Tokens.control-height;
+        height: Tokens.control-height;
+
+        IconButton {
+            width: 100%;
+            height: 100%;
+            ground: root.ground;
+            icon: TablerIcons.alarm;
+            selected: BrowserLogic.active-page == "schedule";
+            accessible-label: "Schedule";
+            clicked => { BrowserLogic.open-schedule(); }
+        }
+
+        if ScheduleLogic.ringing.length > 0: Rectangle {
+            x: parent.width - 9px;
+            y: 5px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: Tokens.accent;
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
 import { Metrics, Colors, Theme, ThemeColors } from "@origiri-mobile/tokens.slint";
 import { Card, Divider, ScrollView, SelectableRow } from "@origiri-mobile/widgets.slint";
-import { SuggestionInfo, BrowserLogic, Webview, WebviewLogic, PageControlsLogic, PasswordsLogic, ImageViewerLogic } from "@nitium_shell";
+import { SuggestionInfo, BrowserLogic, Webview, WebviewLogic, PageControlsLogic, PasswordsLogic, ImageViewerLogic, ScheduleLogic } from "@nitium_shell";
 import { LoadingBar } from "components/common.slint";
 import { MobileTopBar, FindBar, MobileBottomBar, MobileMenuSheet } from "components/bars.slint";
 import { TabOverview } from "components/tabs.slint";
@@ -12,7 +12,7 @@ import { SettingsPage } from "pages/settings.slint";
 
 // The Rust side pushes the browser's theme into these, so the mobile widgets share the
 // palette of the rest of the browser instead of following the OS.
-export { Theme, ThemeColors, PasswordsLogic, ImageViewerLogic }
+export { Theme, ThemeColors, PasswordsLogic, ImageViewerLogic, ScheduleLogic }
 
 export component AppWindow inherits Window {
     title: BrowserLogic.window-title;

@@ -120,6 +120,7 @@ impl BrowserApp {
                 InternalPage::Live => {
                     self.refresh_live_pages();
                 }
+                InternalPage::Schedule => self.sync_schedule_ui(),
             }
         }
         self.rebuild_tabs_model();
@@ -178,6 +179,7 @@ impl BrowserApp {
                     library.set_live_pages_filter(SharedString::new());
                 }
             }
+            InternalPage::Schedule => self.reset_schedule_editor(),
         }
     }
 
@@ -545,6 +547,7 @@ impl BrowserApp {
                     InternalPage::Live => {
                         self.refresh_live_pages();
                     }
+                    InternalPage::Schedule => self.sync_schedule_ui(),
                 }
             }
             self.sync_active(true);

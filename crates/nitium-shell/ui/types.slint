@@ -200,3 +200,23 @@ export struct BookmarkBarSourceOption {
     id: string,
     label: string,
 }
+
+/// One alarm on the schedule page (`nitium://schedule`).
+export struct AlarmItem {
+    id: string,
+    label: string,
+    time: string,
+    /// `"Once"`, `"Weekdays"`, `"Mon, Wed, Fri"`, ...
+    repeat-summary: string,
+    enabled: bool,
+    snoozed: bool,
+    /// When it rings next (`"Tomorrow 07:00 · in 9h 2m"`), empty when switched off.
+    next-ring: string,
+}
+
+/// An alarm that is ringing right now.
+export struct RingingAlarmItem {
+    id: string,
+    label: string,
+    time: string,
+}

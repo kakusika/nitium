@@ -1,5 +1,6 @@
 //! Desktop Slint UI shell for Nitium.
 
+mod alarm_alerts;
 pub mod instance_ipc;
 
 use std::cell::{Cell, RefCell};
@@ -109,6 +110,7 @@ fn configure_desktop_host(host: BrowserHost, weak: slint::Weak<AppWindow>) -> Br
         let weak = weak.clone();
         move |suggested, done| save_file(weak.clone(), suggested, done)
     })
+    .on_alarms_ringing(alarm_alerts::update)
     .on_open_new_window(|urls| spawn_additional_window(urls))
     .on_open_new_window_with_tab(|workspace_id, tab_id| spawn_window_with_tab(workspace_id, tab_id))
 }

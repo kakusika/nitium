@@ -17,6 +17,7 @@ image = { workspace = true }
 kamadak-exif = { workspace = true }
 nitium-core = { workspace = true }
 nitium-passwords = { workspace = true }
+nitium-schedule = { workspace = true }
 nitium-settings = { workspace = true }
 nitium-store = { workspace = true }
 nitium-webview = { workspace = true }

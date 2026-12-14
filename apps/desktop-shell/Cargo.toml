@@ -18,7 +18,9 @@ origiri-windows = { workspace = true, features = ["backdrop"] }
 #= Crates.io
 arboard = { workspace = true }
 log = { workspace = true }
+notify-rust = { workspace = true }
 rfd = { workspace = true }
+rodio = { workspace = true }
 slint = { workspace = true }
 
 [build-dependencies]

@@ -1,5 +1,6 @@
 //! Persistent browser stores (SQLite, Tomet, Cotomet) and profile path management.
 
+pub mod alarms;
 pub mod bookmarks;
 pub mod bookmarks_tree;
 pub mod downloads;

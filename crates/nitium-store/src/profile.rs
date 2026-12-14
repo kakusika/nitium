@@ -68,6 +68,11 @@ impl Profile {
         self.dir.join("menus.ctmt")
     }
 
+    /// The user's alarms (`alarms.ctmt`, Cotomet format).
+    pub fn alarms_path(&self) -> PathBuf {
+        self.dir.join("alarms.ctmt")
+    }
+
     /// URL-keyed cross-app metadata dictionary (`title`, `note`, `tags`, `added`).
     pub fn pages_path(&self) -> PathBuf {
         self.dir.join("pages.ctmt")
@@ -126,6 +131,7 @@ mod tests {
         let profile = Profile::from_dir("/data/nitium");
         assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.ctmt"));
         assert_eq!(profile.pages_path(), Path::new("/data/nitium/pages.ctmt"));
+        assert_eq!(profile.alarms_path(), Path::new("/data/nitium/alarms.ctmt"));
         assert_eq!(
             profile.bookmarks_tree_path(),
             Path::new("/data/nitium/bookmarks.tmt")

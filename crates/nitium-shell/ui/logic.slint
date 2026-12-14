@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption, AlarmItem, RingingAlarmItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption, AlarmItem, RingingAlarmItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -87,7 +87,8 @@ export global BrowserLogic {
     callback focus-content();
     callback focus-find();
 
-    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"note"`).
+    // Built-in pages (`""` for web content, `"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"note"`,
+    // `"live"`, `"schedule"`, ...).
     in property <string> active-page: "";
     callback open-settings();
     callback open-bookmarks();
@@ -95,6 +96,7 @@ export global BrowserLogic {
     callback open-downloads();
     callback open-notes();
     callback open-live-pages();
+    callback open-schedule();
     callback toggle-mute-tab(int);
     callback create-note();
     callback new-window();
@@ -331,6 +333,36 @@ export global LibraryLogic {
     in-out property <string> start-query: "";
     in-out property <int> start-suggestion-index: -1;
     callback filter-start-suggestions(string);
+}
+
+/// Schedule page (`nitium://schedule`) alarms, the alarm editor, and ringing alarms.
+export global ScheduleLogic {
+    in property <[AlarmItem]> alarms;
+    /// Next alarm across all alarms (`"Tomorrow 07:00 · in 9h 2m"`), empty when none is set.
+    in property <string> next-alarm;
+    callback toggle-alarm(string, bool);
+    callback delete-alarm(string);
+
+    // Alarm editor (one per window). `editor-id == ""` creates a new alarm.
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-id: "";
+    in-out property <string> editor-label: "";
+    in-out property <float> editor-hour: 7;
+    in-out property <float> editor-minute: 0;
+    /// Repeat days, Monday first; all false rings once.
+    in property <[bool]> editor-days: [false, false, false, false, false, false, false];
+    callback new-alarm();
+    callback edit-alarm(string);
+    callback toggle-editor-day(int);
+    /// Sets the repeat days to a preset: `"once"`, `"weekdays"`, `"weekends"`, `"every-day"`.
+    callback set-editor-days(string);
+    callback save-alarm();
+    callback cancel-alarm-edit();
+
+    // Alarms ringing now, shown over every window.
+    in property <[RingingAlarmItem]> ringing;
+    callback stop-alarm(string);
+    callback snooze-alarm(string);
 }
 
 /// Built-in Bitwarden / Vaultwarden password manager state and callbacks.

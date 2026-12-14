@@ -29,6 +29,7 @@ pub(super) enum AppMenuAction {
     Downloads,
     Notes,
     LivePages,
+    Schedule,
     Settings,
     Quit,
 }
@@ -726,6 +727,9 @@ impl BrowserApp {
                     Some(AppMenuAction::LivePages) => {
                         self.open_internal_page(nitium_core::input::InternalPage::Live);
                     }
+                    Some(AppMenuAction::Schedule) => {
+                        self.open_internal_page(nitium_core::input::InternalPage::Schedule);
+                    }
                     Some(AppMenuAction::Settings) => {
                         self.open_internal_page(nitium_core::input::InternalPage::Settings);
                     }
@@ -886,6 +890,13 @@ impl BrowserApp {
             "Live Pages",
             "activity",
             AppMenuAction::LivePages,
+        );
+        push_item(
+            &mut rows,
+            &mut actions,
+            "Schedule",
+            "alarm",
+            AppMenuAction::Schedule,
         );
         push_item(
             &mut rows,

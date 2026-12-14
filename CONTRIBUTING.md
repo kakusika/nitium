@@ -28,7 +28,7 @@ All commits must follow the Conventional Commits format: `type(scope): descripti
 Use the affected app, crate, or feature as the scope:
 
 - **Apps**: `desktop`, `mobile`
-- **Crates**: `core`, `settings`, `shell`, `webview`
+- **Crates**: `core`, `schedule`, `settings`, `shell`, `webview`
 - **Features**: `tabs`, `bookmarks`, `history`, `session`, `settings`, `shortcuts`, `controls`, `find`, `zoom`, `ime`, `ui`
 - **Tooling / Infra**: `nix`, `deps`, `docs`
 

@@ -28,6 +28,7 @@ pub enum InternalPage {
     Notes,
     Downloads,
     Live,
+    Schedule,
 }
 
 impl InternalPage {
@@ -40,6 +41,7 @@ impl InternalPage {
             Self::Notes => "nitium://notes",
             Self::Downloads => "nitium://downloads",
             Self::Live => "nitium://live",
+            Self::Schedule => "nitium://schedule",
         }
     }
 
@@ -52,10 +54,12 @@ impl InternalPage {
             Self::Notes => "Notes",
             Self::Downloads => "Downloads",
             Self::Live => "Live Pages",
+            Self::Schedule => "Schedule",
         }
     }
 
-    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"downloads"`, `"live"`).
+    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"downloads"`,
+    /// `"live"`, `"schedule"`).
     pub fn id(self) -> &'static str {
         match self {
             Self::Settings => "settings",
@@ -64,6 +68,7 @@ impl InternalPage {
             Self::Notes => "notes",
             Self::Downloads => "downloads",
             Self::Live => "live",
+            Self::Schedule => "schedule",
         }
     }
 
@@ -77,6 +82,7 @@ impl InternalPage {
             Self::Notes,
             Self::Downloads,
             Self::Live,
+            Self::Schedule,
         ]
             .into_iter()
             .find(|page| normalized.eq_ignore_ascii_case(page.url()))
@@ -304,6 +310,7 @@ mod tests {
             (InternalPage::Settings, "nitium://settings", "Settings", "settings"),
             (InternalPage::Bookmarks, "nitium://bookmarks", "Bookmarks", "bookmarks"),
             (InternalPage::History, "nitium://history", "History", "history"),
+            (InternalPage::Schedule, "nitium://schedule", "Schedule", "schedule"),
         ] {
             assert_eq!(page.url(), url);
             assert_eq!(page.title(), title);

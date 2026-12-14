@@ -114,6 +114,7 @@ mkShell {
     vulkan-tools
     #== Media
     glib
+    alsa-lib # Alarm sound playback (`rodio` -> `cpal` -> ALSA)
   ]
   ++ gstreamerPlugins;
 
@@ -136,6 +137,7 @@ mkShell {
       pkgs.glib
       pkgs.libgbm
       pkgs.libglvnd
+      pkgs.alsa-lib
     ]
     ++ gstreamerLibraries
   );

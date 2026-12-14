@@ -1,0 +1,11 @@
+[package]
+name = "nitium-schedule"
+description = "Alarm and scheduling domain logic (local-time occurrences, ringing evaluation) for Nitium"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff = { workspace = true }

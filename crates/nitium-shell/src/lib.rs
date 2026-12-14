@@ -11,7 +11,7 @@ use nitium_webview::EngineFactory;
 
 slint::include_modules!();
 
-pub use browser::{BrowserApp, BrowserHost};
+pub use browser::{BrowserApp, BrowserHost, RingingAlarm};
 
 /// Window-level focus and dialog hooks implemented by every Slint shell (`AppWindow`).
 pub trait ShellWindow: slint::ComponentHandle + 'static {
@@ -92,6 +92,7 @@ where
     for<'a> PageControlsLogic<'a>: slint::Global<'a, W>,
     for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
     for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
+    for<'a> ScheduleLogic<'a>: slint::Global<'a, W>,
     for<'a> PasswordsLogic<'a>: slint::Global<'a, W>,
     for<'a> ImageViewerLogic<'a>: slint::Global<'a, W>,
     for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
@@ -119,6 +120,7 @@ where
         app.global::<PageControlsLogic>(),
         app.global::<SettingsLogic>(),
         app.global::<LibraryLogic>(),
+        app.global::<ScheduleLogic>(),
         app.global::<PasswordsLogic>(),
         app.global::<ImageViewerLogic>(),
         app.global::<WebviewLogic>(),
@@ -143,6 +145,7 @@ where
     for<'a> PageControlsLogic<'a>: slint::Global<'a, W>,
     for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
     for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
+    for<'a> ScheduleLogic<'a>: slint::Global<'a, W>,
     for<'a> PasswordsLogic<'a>: slint::Global<'a, W>,
     for<'a> ImageViewerLogic<'a>: slint::Global<'a, W>,
     for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
@@ -171,6 +174,7 @@ where
         app.global::<PageControlsLogic>(),
         app.global::<SettingsLogic>(),
         app.global::<LibraryLogic>(),
+        app.global::<ScheduleLogic>(),
         app.global::<PasswordsLogic>(),
         app.global::<ImageViewerLogic>(),
         app.global::<WebviewLogic>(),
@@ -193,6 +197,7 @@ where
     for<'a> PageControlsLogic<'a>: slint::Global<'a, W>,
     for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
     for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
+    for<'a> ScheduleLogic<'a>: slint::Global<'a, W>,
     for<'a> PasswordsLogic<'a>: slint::Global<'a, W>,
     for<'a> ImageViewerLogic<'a>: slint::Global<'a, W>,
     for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
@@ -221,6 +226,7 @@ where
         app.global::<PageControlsLogic>(),
         app.global::<SettingsLogic>(),
         app.global::<LibraryLogic>(),
+        app.global::<ScheduleLogic>(),
         app.global::<PasswordsLogic>(),
         app.global::<ImageViewerLogic>(),
         app.global::<WebviewLogic>(),
@@ -244,6 +250,7 @@ where
     for<'a> PageControlsLogic<'a>: slint::Global<'a, W>,
     for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
     for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
+    for<'a> ScheduleLogic<'a>: slint::Global<'a, W>,
     for<'a> PasswordsLogic<'a>: slint::Global<'a, W>,
     for<'a> ImageViewerLogic<'a>: slint::Global<'a, W>,
     for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
@@ -272,6 +279,7 @@ where
         app.global::<PageControlsLogic>(),
         app.global::<SettingsLogic>(),
         app.global::<LibraryLogic>(),
+        app.global::<ScheduleLogic>(),
         app.global::<PasswordsLogic>(),
         app.global::<ImageViewerLogic>(),
         app.global::<WebviewLogic>(),

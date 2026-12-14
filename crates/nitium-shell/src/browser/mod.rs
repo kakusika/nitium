@@ -11,6 +11,7 @@ mod live;
 mod navigation;
 mod pages;
 mod passwords;
+mod schedule;
 mod settings;
 mod shared;
 mod tabs;
@@ -50,13 +51,15 @@ use nitium_webview::{DialogOwner, EngineFactory, WebEngine};
 
 use crate::{
     BrowserLogic, ImageViewerLogic, LibraryLogic, MenuCommandOption, MenuEditorItem, MenuRow,
-    PageControlsLogic, PasswordsLogic, SettingsLogic, SidebarPinnedRow, TabInfo, Tokens,
-    WebviewLogic, WorkspaceInfo,
+    PageControlsLogic, PasswordsLogic, ScheduleLogic, SettingsLogic, SidebarPinnedRow, TabInfo,
+    Tokens, WebviewLogic, WorkspaceInfo,
 };
 
 use self::controls::Popup;
 use self::downloads::DownloadManager;
 use self::image_viewer::ImageViewerState;
+use self::schedule::AlarmCenter;
+pub use self::schedule::{AlarmsRingingFn, RingingAlarm};
 use self::shared::SharedWorkspaceTabs;
 
 pub(super) const MAX_SUGGESTIONS: usize = 8;
@@ -125,6 +128,9 @@ pub struct BrowserHost {
     pub open_new_window_with_tab: Rc<dyn Fn(String, TabId)>,
     /// Invoked once on the primary window after the web engine finishes initializing.
     pub on_engine_ready: Rc<dyn Fn()>,
+    /// Handed every alarm ringing now whenever that set changes (empty: all stopped). The
+    /// host sounds the alarm and shows OS notifications; the primary window's host is used.
+    pub alarms_ringing: Rc<AlarmsRingingFn>,
 }
 
 impl BrowserHost {
@@ -147,6 +153,7 @@ impl BrowserHost {
             open_new_window: Rc::new(|_| {}),
             open_new_window_with_tab: Rc::new(|_, _| {}),
             on_engine_ready: Rc::new(|| {}),
+            alarms_ringing: Rc::new(|_| {}),
         }
     }
 
@@ -242,6 +249,12 @@ impl BrowserHost {
         self
     }
 
+    /// Sounds and notifies ringing alarms with `ringing` (see [`Self::alarms_ringing`]).
+    pub fn on_alarms_ringing(mut self, ringing: impl Fn(&[RingingAlarm]) + 'static) -> Self {
+        self.alarms_ringing = Rc::new(ringing);
+        self
+    }
+
     /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
     /// dark.
     pub(super) fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
@@ -290,6 +303,7 @@ pub struct BrowserApp {
     controls: slint::Weak<PageControlsLogic<'static>>,
     settings_ui: slint::Weak<SettingsLogic<'static>>,
     library: slint::Weak<LibraryLogic<'static>>,
+    schedule_ui: slint::Weak<ScheduleLogic<'static>>,
     passwords_ui: slint::Weak<PasswordsLogic<'static>>,
     image_viewer_ui: slint::Weak<ImageViewerLogic<'static>>,
     webview: slint::Weak<WebviewLogic<'static>>,
@@ -345,6 +359,8 @@ pub struct BrowserApp {
     pub(super) favicons: Rc<FaviconCache>,
     pub(super) favicon_images: RefCell<HashMap<String, Option<Image>>>,
     pub(super) notes: Rc<RefCell<NotesStore>>,
+    /// Alarms shared by every window (rings them and keeps each window's schedule UI in sync).
+    pub(super) schedule: Rc<AlarmCenter>,
     pub(super) dirty_notes: RefCell<HashSet<String>>,
     pub(super) note_autosave: slint::Timer,
     autosave: slint::Timer,
@@ -398,6 +414,10 @@ impl BrowserApp {
         self.library.upgrade()
     }
 
+    pub fn schedule_ui(&self) -> Option<ScheduleLogic<'static>> {
+        self.schedule_ui.upgrade()
+    }
+
     pub fn passwords_ui(&self) -> Option<PasswordsLogic<'static>> {
         self.passwords_ui.upgrade()
     }
@@ -423,6 +443,7 @@ impl BrowserApp {
         controls: PageControlsLogic<'a>,
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
+        schedule_ui: ScheduleLogic<'a>,
         passwords_ui: PasswordsLogic<'a>,
         image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
@@ -501,6 +522,11 @@ impl BrowserApp {
 
         let peers: Rc<RefCell<Vec<Weak<BrowserApp>>>> = Rc::new(RefCell::new(Vec::new()));
         let next_window_id = Rc::new(Cell::new(1));
+        let schedule = AlarmCenter::new(
+            profile.clone(),
+            Rc::clone(&peers),
+            Rc::clone(&host.alarms_ringing),
+        );
 
         let this = Rc::new_cyclic(|weak| Self {
             weak_self: weak.clone(),
@@ -513,6 +539,7 @@ impl BrowserApp {
             controls: controls.as_weak(),
             settings_ui: settings_ui.as_weak(),
             library: library.as_weak(),
+            schedule_ui: schedule_ui.as_weak(),
             passwords_ui: passwords_ui.as_weak(),
             image_viewer_ui: image_viewer_ui.as_weak(),
             webview: webview.as_weak(),
@@ -556,6 +583,7 @@ impl BrowserApp {
             favicons,
             favicon_images: RefCell::new(HashMap::new()),
             notes: Rc::new(RefCell::new(notes)),
+            schedule,
             dirty_notes: RefCell::new(HashSet::new()),
             note_autosave: slint::Timer::default(),
             autosave: slint::Timer::default(),
@@ -604,9 +632,11 @@ impl BrowserApp {
         Self::wire_controls_callbacks(&this, &controls);
         Self::wire_settings_callbacks(&this, &settings_ui);
         Self::wire_library_callbacks(&this, &library);
+        Self::wire_schedule_callbacks(&this, &schedule_ui);
         Self::wire_passwords_callbacks(&this, &passwords_ui);
         Self::wire_image_viewer_callbacks(&this, &image_viewer_ui);
         Self::wire_webview_callbacks(&this, &webview);
+        this.schedule.start();
 
         this
     }
@@ -621,6 +651,7 @@ impl BrowserApp {
         controls: PageControlsLogic<'a>,
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
+        schedule_ui: ScheduleLogic<'a>,
         passwords_ui: PasswordsLogic<'a>,
         image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
@@ -643,6 +674,7 @@ impl BrowserApp {
             controls,
             settings_ui,
             library,
+            schedule_ui,
             passwords_ui,
             image_viewer_ui,
             webview,
@@ -661,6 +693,7 @@ impl BrowserApp {
         controls: PageControlsLogic<'a>,
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
+        schedule_ui: ScheduleLogic<'a>,
         passwords_ui: PasswordsLogic<'a>,
         image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
@@ -679,6 +712,7 @@ impl BrowserApp {
             controls,
             settings_ui,
             library,
+            schedule_ui,
             passwords_ui,
             image_viewer_ui,
             webview,
@@ -699,6 +733,7 @@ impl BrowserApp {
         controls: PageControlsLogic<'a>,
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
+        schedule_ui: ScheduleLogic<'a>,
         passwords_ui: PasswordsLogic<'a>,
         image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
@@ -718,6 +753,7 @@ impl BrowserApp {
             controls,
             settings_ui,
             library,
+            schedule_ui,
             passwords_ui,
             image_viewer_ui,
             webview,
@@ -735,6 +771,7 @@ impl BrowserApp {
         controls: PageControlsLogic<'a>,
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
+        schedule_ui: ScheduleLogic<'a>,
         passwords_ui: PasswordsLogic<'a>,
         image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
@@ -761,6 +798,7 @@ impl BrowserApp {
             controls: controls.as_weak(),
             settings_ui: settings_ui.as_weak(),
             library: library.as_weak(),
+            schedule_ui: schedule_ui.as_weak(),
             passwords_ui: passwords_ui.as_weak(),
             image_viewer_ui: image_viewer_ui.as_weak(),
             webview: webview.as_weak(),
@@ -801,6 +839,7 @@ impl BrowserApp {
             favicons: Rc::clone(&peer.favicons),
             favicon_images: RefCell::new(HashMap::new()),
             notes: Rc::clone(&peer.notes),
+            schedule: Rc::clone(&peer.schedule),
             dirty_notes: RefCell::new(HashSet::new()),
             note_autosave: slint::Timer::default(),
             autosave: slint::Timer::default(),
@@ -849,9 +888,11 @@ impl BrowserApp {
         Self::wire_controls_callbacks(&this, &controls);
         Self::wire_settings_callbacks(&this, &settings_ui);
         Self::wire_library_callbacks(&this, &library);
+        Self::wire_schedule_callbacks(&this, &schedule_ui);
         Self::wire_passwords_callbacks(&this, &passwords_ui);
         Self::wire_image_viewer_callbacks(&this, &image_viewer_ui);
         Self::wire_webview_callbacks(&this, &webview);
+        this.sync_schedule_ui();
 
         this
     }
@@ -1158,6 +1199,7 @@ impl BrowserApp {
             on_open_downloads(|| this.open_internal_page(InternalPage::Downloads)),
             on_open_notes(|| this.open_internal_page(InternalPage::Notes)),
             on_open_live_pages(|| this.open_internal_page(InternalPage::Live)),
+            on_open_schedule(|| this.open_internal_page(InternalPage::Schedule)),
             on_toggle_mute_tab(|id| this.toggle_mute_tab(id as TabId)),
             on_create_note(|| this.create_and_open_note()),
             on_new_window(|| this.host.open_new_window(Vec::new())),
@@ -1222,6 +1264,21 @@ impl BrowserApp {
             on_menu_editor_add_command(|id| this.menu_editor_add_command(id.as_str())),
             on_menu_editor_add_separator(|| this.menu_editor_add_separator()),
             on_menu_editor_reset_context(|| this.menu_editor_reset_context()),
+        });
+    }
+
+    fn wire_schedule_callbacks(this: &Rc<Self>, schedule_ui: &ScheduleLogic<'_>) {
+        wire_callbacks!(schedule_ui, this, {
+            on_toggle_alarm(|id, enabled| this.schedule.set_enabled(id.as_str(), enabled)),
+            on_delete_alarm(|id| this.schedule.delete(id.as_str())),
+            on_new_alarm(|| this.new_alarm()),
+            on_edit_alarm(|id| this.edit_alarm(id.as_str())),
+            on_toggle_editor_day(|index| this.toggle_editor_day(index)),
+            on_set_editor_days(|preset| this.set_editor_days_preset(preset.as_str())),
+            on_save_alarm(|| this.save_alarm()),
+            on_cancel_alarm_edit(|| this.cancel_alarm_edit()),
+            on_stop_alarm(|id| this.schedule.stop(id.as_str())),
+            on_snooze_alarm(|id| this.schedule.snooze(id.as_str())),
         });
     }
 
