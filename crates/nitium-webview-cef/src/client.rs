@@ -1,0 +1,743 @@
+//! Out-of-process CEF client implementing [`nitium_shell::WebEngine`] (Linux).
+//!
+//! Spawns `nitium --cef-host <fd>` over an anonymous `UnixStream::pair()` socket.
+//! All `WebEngine` calls enqueue commands non-blockingly; a background reader thread
+//! receives events and `memfd` frames, converts BGRA -> RGBA off the UI thread, and
+//! wakes Slint via a coalesced `invoke_from_event_loop` callback.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
+use nitium_core::controls::{
+    ControlId, DeviceRect, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog,
+    PageMenu, TabId,
+};
+use nitium_shell::{BrowserEvent, DialogOwner, EngineConfig, ImeAction, WebEngine};
+use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+use crate::input::{MouseButtonState, key_to_cef, pointer_to_cef, scroll_to_cef};
+use crate::ipc::{
+    HostCommand, HostEvent, IpcContextAction, IpcImeAction, clear_cloexec, read_memfd_bytes,
+    recv_msg, send_msg,
+};
+
+struct ReceivedFrame {
+    pixels: SharedPixelBuffer<Rgba8Pixel>,
+}
+
+struct SharedMailbox {
+    latest_frame: Mutex<Option<ReceivedFrame>>,
+    events: Mutex<VecDeque<HostEvent>>,
+    wakeup_scheduled: AtomicBool,
+}
+
+impl SharedMailbox {
+    fn new() -> Self {
+        Self {
+            latest_frame: Mutex::new(None),
+            events: Mutex::new(VecDeque::new()),
+            wakeup_scheduled: AtomicBool::new(false),
+        }
+    }
+}
+
+struct ClientUiState {
+    cmd_tx: mpsc::Sender<HostCommand>,
+    next_control_id: u64,
+    current_zoom: f32,
+    pending_scripts: HashMap<u64, Box<dyn FnOnce(Option<String>)>>,
+    on_event: Box<dyn Fn(BrowserEvent)>,
+}
+
+impl ClientUiState {
+    fn drain_mailbox(&mut self, mailbox: &SharedMailbox) {
+        mailbox.wakeup_scheduled.store(false, Ordering::Release);
+
+        // Process discrete browser events first.
+        let events: Vec<HostEvent> = {
+            let mut q = mailbox
+                .events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            q.drain(..).collect()
+        };
+
+        for ev in events {
+            match ev {
+                HostEvent::Ready | HostEvent::InitFailed { .. } | HostEvent::FrameShm { .. } => {}
+                HostEvent::TabOpened { tab, url } => {
+                    (self.on_event)(BrowserEvent::TabOpened { tab });
+                    (self.on_event)(BrowserEvent::Url { tab, url });
+                }
+                HostEvent::Url { tab, url } => {
+                    (self.on_event)(BrowserEvent::Url { tab, url });
+                }
+                HostEvent::Title { tab, title } => {
+                    (self.on_event)(BrowserEvent::Title { tab, title });
+                }
+                HostEvent::Loading { tab, loading } => {
+                    (self.on_event)(BrowserEvent::Loading { tab, loading });
+                }
+                HostEvent::History {
+                    tab,
+                    can_go_back,
+                    can_go_forward,
+                } => {
+                    (self.on_event)(BrowserEvent::History {
+                        tab,
+                        can_go_back,
+                        can_go_forward,
+                    });
+                }
+                HostEvent::Cursor { tab, cursor } => {
+                    (self.on_event)(BrowserEvent::Cursor {
+                        tab,
+                        cursor: intern_cursor(&cursor),
+                    });
+                }
+                HostEvent::InputMethod { tab, field } => {
+                    let field = field.map(|[x, y, width, height]| DeviceRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                    (self.on_event)(BrowserEvent::InputMethod { tab, field });
+                }
+                HostEvent::ContextMenu {
+                    tab,
+                    editable,
+                    link_url,
+                    selection_text,
+                    can_go_back,
+                    can_go_forward,
+                } => {
+                    let control = ControlId(self.next_control_id);
+                    self.next_control_id += 1;
+                    let menu = build_ipc_context_menu(
+                        tab,
+                        control,
+                        editable,
+                        link_url,
+                        selection_text,
+                        can_go_back,
+                        can_go_forward,
+                        self.cmd_tx.clone(),
+                    );
+                    (self.on_event)(BrowserEvent::ContextMenu { tab, menu });
+                }
+                HostEvent::PermissionRequested {
+                    tab,
+                    id,
+                    origin,
+                    message,
+                } => {
+                    let dialog = PageDialog::new(
+                        DialogKind::Permission,
+                        origin,
+                        message,
+                        String::new(),
+                        None,
+                        Box::new(IpcPermissionResponder {
+                            tab,
+                            id,
+                            cmd_tx: self.cmd_tx.clone(),
+                            answered: false,
+                        }),
+                    );
+                    (self.on_event)(BrowserEvent::Dialog {
+                        owner: DialogOwner::Tab(tab),
+                        dialog,
+                    });
+                }
+                HostEvent::AuthChallenged {
+                    tab,
+                    id,
+                    origin,
+                    message,
+                } => {
+                    let dialog = PageDialog::new(
+                        DialogKind::Authentication,
+                        origin,
+                        message,
+                        String::new(),
+                        None,
+                        Box::new(IpcAuthResponder {
+                            tab,
+                            id,
+                            cmd_tx: self.cmd_tx.clone(),
+                            answered: false,
+                        }),
+                    );
+                    (self.on_event)(BrowserEvent::Dialog {
+                        owner: DialogOwner::Tab(tab),
+                        dialog,
+                    });
+                }
+                HostEvent::ScriptResult { id, result } => {
+                    if let Some(cb) = self.pending_scripts.remove(&id) {
+                        cb(result);
+                    }
+                }
+                HostEvent::Zoom { zoom } => {
+                    self.current_zoom = zoom;
+                }
+            }
+        }
+
+        // Hand the latest pre-swizzled RGBA buffer straight to Slint without allocating a
+        // fresh `wgpu::Texture` (`vkAllocateMemory`) on the UI main thread every frame.
+        let latest = mailbox
+            .latest_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(frame) = latest {
+            let image = slint::Image::from_rgba8(frame.pixels);
+            (self.on_event)(BrowserEvent::Frame(image));
+        }
+    }
+}
+
+/// Multi-tab web browser driven by an out-of-process `--cef-host` child process.
+pub struct CefBrowser {
+    ui_state: Rc<RefCell<ClientUiState>>,
+    cmd_tx: mpsc::Sender<HostCommand>,
+    child: RefCell<Option<Child>>,
+    next_tab_id: Cell<TabId>,
+    next_script_id: Cell<u64>,
+    last_sent_size: Cell<(u32, u32)>,
+    scale_factor: Cell<f32>,
+    buttons: Cell<MouseButtonState>,
+}
+
+impl CefBrowser {
+    pub fn new(
+        config: EngineConfig,
+        on_event: impl Fn(BrowserEvent) + 'static,
+    ) -> Result<Self, String> {
+        let exe = std::env::current_exe()
+            .map_err(|err| format!("failed to locate current executable: {err}"))?;
+        let (parent_sock, child_sock) = UnixStream::pair()
+            .map_err(|err| format!("failed to create IPC socket pair: {err}"))?;
+        clear_cloexec(child_sock.as_raw_fd())
+            .map_err(|err| format!("failed to clear FD_CLOEXEC on child socket: {err}"))?;
+
+        let mut child = Command::new(&exe)
+            .arg("--cef-host")
+            .arg(child_sock.as_raw_fd().to_string())
+            .spawn()
+            .map_err(|err| format!("failed to spawn CEF host process: {err}"))?;
+        // Parent no longer needs the child end of the socket pair.
+        drop(child_sock);
+
+        let physical_width = (config.viewport_width * config.scale_factor).max(1.0) as u32;
+        let physical_height = (config.viewport_height * config.scale_factor).max(1.0) as u32;
+
+        send_msg(
+            parent_sock.as_raw_fd(),
+            &HostCommand::Init {
+                width: physical_width,
+                height: physical_height,
+                scale_factor: config.scale_factor,
+                dark_mode: config.dark_mode,
+            },
+            None,
+        )
+        .map_err(|err| format!("failed to send Init to CEF host: {err}"))?;
+
+        match recv_msg::<HostEvent>(parent_sock.as_raw_fd()) {
+            Ok((HostEvent::Ready, _)) => {}
+            Ok((HostEvent::InitFailed { message }, _)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(message);
+            }
+            Ok((other, _)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("unexpected handshake event from CEF host: {other:?}"));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("CEF host failed during startup: {err}"));
+            }
+        }
+
+        // Split into dedicated reader and writer sockets so sending never contends with reading.
+        let writer_sock = parent_sock
+            .try_clone()
+            .map_err(|err| format!("failed to clone IPC socket: {err}"))?;
+        let reader_sock = parent_sock;
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<HostCommand>();
+        std::thread::Builder::new()
+            .name("nitium-cef-ipc-tx".into())
+            .spawn(move || {
+                let fd = writer_sock.as_raw_fd();
+                while let Ok(cmd) = cmd_rx.recv() {
+                    let is_shutdown = matches!(cmd, HostCommand::Shutdown);
+                    if send_msg(fd, &cmd, None).is_err() || is_shutdown {
+                        break;
+                    }
+                }
+            })
+            .map_err(|err| format!("failed to spawn IPC writer thread: {err}"))?;
+
+        let ui_state = Rc::new(RefCell::new(ClientUiState {
+            cmd_tx: cmd_tx.clone(),
+            next_control_id: 1,
+            current_zoom: 1.0,
+            pending_scripts: HashMap::new(),
+            on_event: Box::new(on_event),
+        }));
+
+        let mailbox = Arc::new(SharedMailbox::new());
+        // Pass a Slint-thread-safe Weak handle via a tiny channel-free wakeup: we use a
+        // thread-local registry keyed by a monotonic id so `invoke_from_event_loop` stays `Send`.
+        let client_id = register_ui_client(Rc::downgrade(&ui_state), Arc::clone(&mailbox));
+
+        let mailbox_rx = Arc::clone(&mailbox);
+        std::thread::Builder::new()
+            .name("nitium-cef-ipc-rx".into())
+            .spawn(move || {
+                let fd = reader_sock.as_raw_fd();
+                loop {
+                    match recv_msg::<HostEvent>(fd) {
+                        Ok((HostEvent::FrameShm {
+                            width,
+                            height,
+                            byte_len,
+                        }, Some(memfd))) => {
+                            if let Ok(mut pixels) = read_memfd_bytes(&memfd, byte_len) {
+                                // Convert BGRA8 -> RGBA8 off the Slint main thread.
+                                for px in pixels.chunks_exact_mut(4) {
+                                    px.swap(0, 2);
+                                }
+                                let buf =
+                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height);
+                                *mailbox_rx
+                                    .latest_frame
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = Some(ReceivedFrame { pixels: buf });
+                                schedule_ui_wakeup(&mailbox_rx, client_id);
+                            }
+                        }
+                        Ok((ev, _)) => {
+                            mailbox_rx
+                                .events
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push_back(ev);
+                            schedule_ui_wakeup(&mailbox_rx, client_id);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .map_err(|err| format!("failed to spawn IPC reader thread: {err}"))?;
+
+        Ok(Self {
+            ui_state,
+            cmd_tx,
+            child: RefCell::new(Some(child)),
+            next_tab_id: Cell::new(1),
+            next_script_id: Cell::new(1),
+            last_sent_size: Cell::new((physical_width, physical_height)),
+            scale_factor: Cell::new(config.scale_factor),
+            buttons: Cell::new(MouseButtonState::default()),
+        })
+    }
+
+    fn send(&self, cmd: HostCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+}
+
+impl Drop for CefBrowser {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(HostCommand::Shutdown);
+        if let Some(mut child) = self.child.borrow_mut().take() {
+            let _ = child.wait();
+        }
+    }
+}
+
+impl WebEngine for CefBrowser {
+    fn open_tab(&self, url: &str, activate: bool) -> TabId {
+        let tab = self.next_tab_id.get();
+        self.next_tab_id.set(tab + 1);
+        self.send(HostCommand::OpenTab {
+            tab,
+            url: url.to_string(),
+            activate,
+        });
+        tab
+    }
+
+    fn close_tab(&self, tab: TabId) {
+        self.send(HostCommand::CloseTab { tab });
+    }
+
+    fn activate_tab(&self, tab: TabId) {
+        self.send(HostCommand::ActivateTab { tab });
+    }
+
+    fn load_url(&self, url: &str) {
+        self.send(HostCommand::LoadUrl {
+            url: url.to_string(),
+        });
+    }
+
+    fn go_back(&self) {
+        self.send(HostCommand::GoBack);
+    }
+
+    fn go_forward(&self) {
+        self.send(HostCommand::GoForward);
+    }
+
+    fn reload(&self) {
+        self.send(HostCommand::Reload);
+    }
+
+    fn set_theme(&self, dark_mode: bool) {
+        self.send(HostCommand::SetTheme { dark_mode });
+    }
+
+    fn resize(&self, physical_width: f32, physical_height: f32, scale_factor: f32) {
+        let w = physical_width.max(1.0) as u32;
+        let h = physical_height.max(1.0) as u32;
+        if self.last_sent_size.get() == (w, h)
+            && (self.scale_factor.get() - scale_factor).abs() <= f32::EPSILON
+        {
+            return;
+        }
+        self.last_sent_size.set((w, h));
+        self.scale_factor.set(scale_factor);
+        self.send(HostCommand::Resize {
+            width: w,
+            height: h,
+            scale_factor,
+        });
+    }
+
+    fn handle_wheel(&self, event: &PointerScrollEvent, x: f32, y: f32) {
+        let buttons = self.buttons.get();
+        let cef_event = scroll_to_cef(event, x, y, self.scale_factor.get(), &buttons);
+        self.send(HostCommand::Mouse(cef_event.into()));
+    }
+
+    fn handle_pointer(&self, event: &PointerEvent, x: f32, y: f32) {
+        let mut buttons = self.buttons.get();
+        let cef_event = pointer_to_cef(event, x, y, &mut buttons);
+        self.buttons.set(buttons);
+        if let Some(ev) = cef_event {
+            self.send(HostCommand::Mouse(ev.into()));
+        }
+    }
+
+    fn handle_key_event(&self, event: &KeyEvent, is_pressed: bool) {
+        let buttons = self.buttons.get();
+        for ev in key_to_cef(event, is_pressed, &buttons) {
+            self.send(HostCommand::Key(ev.into()));
+        }
+    }
+
+    fn ime(&self, action: &ImeAction) {
+        let ipc_action = match action {
+            ImeAction::Start => IpcImeAction::Start,
+            ImeAction::Update(t) => IpcImeAction::Update(t.clone()),
+            ImeAction::End(t) => IpcImeAction::End(t.clone()),
+            ImeAction::Insert(t) => IpcImeAction::Insert(t.clone()),
+        };
+        self.send(HostCommand::Ime(ipc_action));
+    }
+
+    fn set_zoom(&self, zoom: f32) {
+        if let Ok(mut s) = self.ui_state.try_borrow_mut() {
+            s.current_zoom = zoom;
+        }
+        self.send(HostCommand::SetZoom { zoom });
+    }
+
+    fn zoom(&self) -> f32 {
+        self.ui_state
+            .try_borrow()
+            .map_or(1.0, |s| s.current_zoom)
+    }
+
+    fn evaluate_script(&self, script: &str, on_result: Box<dyn FnOnce(Option<String>)>) {
+        let id = self.next_script_id.get();
+        self.next_script_id.set(id + 1);
+        if let Ok(mut s) = self.ui_state.try_borrow_mut() {
+            s.pending_scripts.insert(id, on_result);
+            self.send(HostCommand::EvaluateScript {
+                id,
+                script: script.to_string(),
+            });
+        } else {
+            on_result(None);
+        }
+    }
+
+    fn clear_browsing_data(&self) {
+        self.send(HostCommand::ClearBrowsingData);
+    }
+}
+
+// -- Main-thread Slint wakeup registry ----------------------------------------
+
+thread_local! {
+    static UI_CLIENTS: RefCell<HashMap<u64, (std::rc::Weak<RefCell<ClientUiState>>, Arc<SharedMailbox>)>> =
+        RefCell::new(HashMap::new());
+    static NEXT_CLIENT_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+fn register_ui_client(
+    state: std::rc::Weak<RefCell<ClientUiState>>,
+    mailbox: Arc<SharedMailbox>,
+) -> u64 {
+    let id = NEXT_CLIENT_ID.with(|c| {
+        let id = c.get();
+        c.set(id + 1);
+        id
+    });
+    UI_CLIENTS.with(|map| {
+        map.borrow_mut().insert(id, (state, mailbox));
+    });
+    id
+}
+
+fn schedule_ui_wakeup(mailbox: &SharedMailbox, client_id: u64) {
+    if mailbox
+        .wakeup_scheduled
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let entry = UI_CLIENTS.with(|map| map.borrow().get(&client_id).cloned());
+        let Some((weak_state, mailbox)) = entry else {
+            return;
+        };
+        let Some(state_rc) = weak_state.upgrade() else {
+            UI_CLIENTS.with(|map| {
+                map.borrow_mut().remove(&client_id);
+            });
+            return;
+        };
+        if let Ok(mut state) = state_rc.try_borrow_mut() {
+            state.drain_mailbox(&mailbox);
+        }
+    });
+}
+
+// -- IPC-backed control responders --------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn build_ipc_context_menu(
+    tab: TabId,
+    control: ControlId,
+    editable: bool,
+    link_url: String,
+    selection_text: String,
+    can_go_back: bool,
+    can_go_forward: bool,
+    cmd_tx: mpsc::Sender<HostCommand>,
+) -> PageMenu {
+    let mut entries = Vec::new();
+    let mut actions: Vec<Option<IpcContextAction>> = Vec::new();
+
+    if !link_url.is_empty() {
+        entries.push(MenuEntry {
+            label: "Open link in new tab".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::OpenLinkInNewTab(link_url)));
+        entries.push(MenuEntry {
+            label: String::new(),
+            enabled: false,
+            separator: true,
+        });
+        actions.push(None);
+    }
+
+    if !selection_text.is_empty() || editable {
+        entries.push(MenuEntry {
+            label: "Copy".to_string(),
+            enabled: !selection_text.is_empty(),
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::CopySelection));
+        entries.push(MenuEntry {
+            label: "Select All".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::SelectAll));
+        entries.push(MenuEntry {
+            label: String::new(),
+            enabled: false,
+            separator: true,
+        });
+        actions.push(None);
+    }
+
+    entries.push(MenuEntry {
+        label: "Back".to_string(),
+        enabled: can_go_back,
+        separator: false,
+    });
+    actions.push(Some(IpcContextAction::Back));
+
+    entries.push(MenuEntry {
+        label: "Forward".to_string(),
+        enabled: can_go_forward,
+        separator: false,
+    });
+    actions.push(Some(IpcContextAction::Forward));
+
+    entries.push(MenuEntry {
+        label: "Reload".to_string(),
+        enabled: true,
+        separator: false,
+    });
+    actions.push(Some(IpcContextAction::Reload));
+
+    PageMenu::new(
+        entries,
+        control,
+        Box::new(IpcMenuResponder {
+            tab,
+            actions,
+            cmd_tx,
+        }),
+    )
+}
+
+struct IpcMenuResponder {
+    tab: TabId,
+    actions: Vec<Option<IpcContextAction>>,
+    cmd_tx: mpsc::Sender<HostCommand>,
+}
+
+impl MenuResponder for IpcMenuResponder {
+    fn select(self: Box<Self>, index: usize) {
+        if let Some(Some(action)) = self.actions.into_iter().nth(index) {
+            let _ = self.cmd_tx.send(HostCommand::MenuAction {
+                tab: self.tab,
+                action,
+            });
+        }
+    }
+
+    fn dismiss(self: Box<Self>) {}
+}
+
+struct IpcPermissionResponder {
+    tab: TabId,
+    id: u32,
+    cmd_tx: mpsc::Sender<HostCommand>,
+    answered: bool,
+}
+
+impl IpcPermissionResponder {
+    fn respond(&mut self, allow: bool) {
+        if self.answered {
+            return;
+        }
+        self.answered = true;
+        let _ = self.cmd_tx.send(HostCommand::PermissionResponse {
+            tab: self.tab,
+            id: self.id,
+            allow,
+        });
+    }
+}
+
+impl DialogResponder for IpcPermissionResponder {
+    fn accept(mut self: Box<Self>, _text: &str, _password: &str) {
+        self.respond(true);
+    }
+
+    fn cancel(mut self: Box<Self>) {
+        self.respond(false);
+    }
+}
+
+impl Drop for IpcPermissionResponder {
+    fn drop(&mut self) {
+        self.respond(false);
+    }
+}
+
+struct IpcAuthResponder {
+    tab: TabId,
+    id: u32,
+    cmd_tx: mpsc::Sender<HostCommand>,
+    answered: bool,
+}
+
+impl IpcAuthResponder {
+    fn send_response(&mut self, credentials: Option<(String, String)>) {
+        if self.answered {
+            return;
+        }
+        self.answered = true;
+        let _ = self.cmd_tx.send(HostCommand::AuthResponse {
+            tab: self.tab,
+            id: self.id,
+            credentials,
+        });
+    }
+}
+
+impl DialogResponder for IpcAuthResponder {
+    fn accept(mut self: Box<Self>, text: &str, password: &str) {
+        self.send_response(Some((text.to_string(), password.to_string())));
+    }
+
+    fn cancel(mut self: Box<Self>) {
+        self.send_response(None);
+    }
+}
+
+impl Drop for IpcAuthResponder {
+    fn drop(&mut self) {
+        self.send_response(None);
+    }
+}
+
+fn intern_cursor(name: &str) -> &'static str {
+    match name {
+        "pointer" => "pointer",
+        "text" => "text",
+        "wait" => "wait",
+        "crosshair" => "crosshair",
+        "move" => "move",
+        "not-allowed" => "not-allowed",
+        "help" => "help",
+        "progress" => "progress",
+        "ns-resize" => "ns-resize",
+        "ew-resize" => "ew-resize",
+        "nesw-resize" => "nesw-resize",
+        "nwse-resize" => "nwse-resize",
+        "grab" => "grab",
+        "grabbing" => "grabbing",
+        "zoom-in" => "zoom-in",
+        "zoom-out" => "zoom-out",
+        "none" => "none",
+        _ => "default",
+    }
+}

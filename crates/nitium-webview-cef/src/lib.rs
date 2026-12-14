@@ -1,17 +1,32 @@
 //! CEF (Chromium Embedded Framework) browser engine backend for Nitium,
-//! powered by `welding` accelerated off-screen rendering into `wgpu` 30 textures.
+//! powered by `welding` off-screen rendering into `wgpu` 30 textures.
+//!
+//! On Linux, CEF runs out-of-process (`nitium --cef-host <fd>`) over an anonymous Unix
+//! socket with `SCM_RIGHTS` `memfd` frame passing so CEF never blocks Slint's main thread.
 
 mod adblock;
+#[cfg(not(target_os = "linux"))]
 mod blit;
+#[cfg(not(target_os = "linux"))]
 mod browser;
+#[cfg(target_os = "linux")]
+mod client;
+#[cfg(not(target_os = "linux"))]
 mod controls;
+#[cfg(target_os = "linux")]
+mod host;
 mod input;
+#[cfg(target_os = "linux")]
+mod ipc;
 
 use std::path::{Path, PathBuf};
 
 use welding::{CefRuntime, CefSandboxMode};
 
+#[cfg(not(target_os = "linux"))]
 pub use browser::CefBrowser;
+#[cfg(target_os = "linux")]
+pub use client::CefBrowser;
 
 /// Resolves the directory containing the CEF runtime binaries (`libcef.so`, `icudtl.dat`, etc.).
 ///
@@ -118,9 +133,29 @@ pub(crate) fn resolve_sandbox_mode() -> CefSandboxMode {
 /// Must be called as the very first step in `main()` before Slint, `winit`, `wgpu`, or any
 /// background threads start.
 ///
-/// Returns `Ok(Some(code))` when this process is a CEF subprocess (the caller should exit
-/// immediately with `code`), or `Ok(None)` when this is the main browser process.
+/// - On Linux: handles `--cef-host <fd>` (the dedicated out-of-process CEF host) and CEF's
+///   own `--type=...` subprocesses. Normal UI launches return `Ok(None)` without loading
+///   `libcef.so` at all.
+/// - On other platforms: probes `CefRuntime::execute_process_from`.
 pub fn try_run_subprocess() -> Result<Option<i32>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("--cef-host")
+            && let Some(fd_str) = args.get(2)
+        {
+            let fd: std::os::fd::RawFd = fd_str
+                .parse()
+                .map_err(|_| format!("invalid --cef-host fd `{fd_str}`"))?;
+            return Ok(Some(host::run_cef_host(fd)));
+        }
+
+        // Only probe CEF subprocesses when Chromium actually spawned us with `--type=`.
+        if !args.iter().any(|a| a.starts_with("--type=")) {
+            return Ok(None);
+        }
+    }
+
     let cef_path = resolve_cef_path()?;
     let sandbox = resolve_sandbox_mode();
     CefRuntime::execute_process_from(&cef_path, sandbox)

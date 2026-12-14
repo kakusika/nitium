@@ -13,6 +13,10 @@ adblock = { workspace = true }
 dirs = { workspace = true }
 dpi = { workspace = true }
 log = { workspace = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 slint = { workspace = true }
 welding = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
