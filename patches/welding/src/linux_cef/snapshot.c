@@ -62,6 +62,7 @@ struct copier {
     PFNEGLCREATEIMAGEKHRPROC create_image;
     PFNEGLDESTROYIMAGEKHRPROC destroy_image;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC bind_image;
+    int linear_unsupported;
 };
 
 struct copier *weld_copier_new(int drm_fd) {
@@ -193,14 +194,19 @@ const char *weld_snapshot_gpu(struct copier *c, const struct source *s, int *out
     const uint64_t linear = 0;
     uint64_t modifier = linear;
     error = "could not allocate a renderable DMA-BUF";
-    bo = gbm_bo_create_with_modifiers2(c->gbm, dst_w, dst_h, s->format, &linear, 1,
-                                       GBM_BO_USE_RENDERING);
-    if (!bo || gbm_bo_get_modifier(bo) != linear || gbm_bo_get_plane_count(bo) != 1 ||
-        gbm_bo_get_offset(bo, 0) != 0) {
-        if (bo) {
-            gbm_bo_destroy(bo);
-            bo = NULL;
+    if (!c->linear_unsupported) {
+        bo = gbm_bo_create_with_modifiers2(c->gbm, dst_w, dst_h, s->format, &linear, 1,
+                                           GBM_BO_USE_RENDERING);
+        if (!bo || gbm_bo_get_modifier(bo) != linear || gbm_bo_get_plane_count(bo) != 1 ||
+            gbm_bo_get_offset(bo, 0) != 0) {
+            if (bo) {
+                gbm_bo_destroy(bo);
+                bo = NULL;
+            }
+            c->linear_unsupported = 1;
         }
+    }
+    if (!bo) {
         // Fallback for drivers (such as NVIDIA) that disallow GBM_BO_USE_RENDERING on
         // linear buffers: allocate with the driver's native explicit modifier instead.
         bo = gbm_bo_create(c->gbm, dst_w, dst_h, s->format, GBM_BO_USE_RENDERING);

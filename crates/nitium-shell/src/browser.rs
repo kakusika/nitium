@@ -78,6 +78,7 @@ impl Popup {
 pub struct BrowserHost {
     pub scale_factor: Rc<dyn Fn() -> f32>,
     pub request_redraw: Rc<dyn Fn()>,
+    pub refresh_rate: Rc<dyn Fn() -> u32>,
     pub backdrop: Rc<dyn Fn() -> bool>,
     pub theme_applied: Rc<dyn Fn(&origiri_theme::ResolvedTheme, bool)>,
     /// Asks the user for files (or folders) on the host's own terms, then hands the chosen
@@ -94,11 +95,18 @@ impl BrowserHost {
         Self {
             scale_factor: Rc::new(scale_factor),
             request_redraw: Rc::new(request_redraw),
+            refresh_rate: Rc::new(|| 60),
             backdrop: Rc::new(|| false),
             theme_applied: Rc::new(|_, _| {}),
             // A host without a file dialog leaves the page's selection as it was.
             pick_files: Rc::new(|_, done| done(Vec::new())),
         }
+    }
+
+    /// Reports the host display's refresh rate in Hz (defaulting to 60).
+    pub fn with_refresh_rate(mut self, hz: impl Fn() -> u32 + 'static) -> Self {
+        self.refresh_rate = Rc::new(hz);
+        self
     }
 
     /// Reports whether the host window currently uses a transparent system backdrop.
@@ -137,6 +145,10 @@ impl BrowserHost {
 
     pub fn scale_factor(&self) -> f32 {
         (self.scale_factor)()
+    }
+
+    pub fn refresh_rate(&self) -> u32 {
+        (self.refresh_rate)()
     }
 
     pub fn request_redraw(&self) {
@@ -761,8 +773,11 @@ impl BrowserApp {
             None => (800.0, 600.0),
         };
         let scale = self.host.scale_factor();
+        let refresh_rate = self.host.refresh_rate();
 
-        eprintln!("nitium: Initializing web engine ({width}x{height} @ scale {scale})...");
+        eprintln!(
+            "nitium: Initializing web engine ({width}x{height} @ scale {scale}, {refresh_rate}Hz)..."
+        );
         let weak = self.weak_self.clone();
         let config = EngineConfig {
             device,
@@ -770,6 +785,7 @@ impl BrowserApp {
             viewport_width: width,
             viewport_height: height,
             scale_factor: scale,
+            refresh_rate,
             dark_mode: self.dark_mode.get(),
             remote_debugging: self.settings.borrow().remote_debugging,
         };

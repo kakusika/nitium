@@ -203,6 +203,7 @@ pub(crate) enum HostCommand {
         width: u32,
         height: u32,
         scale_factor: f32,
+        frame_rate: u32,
         dark_mode: bool,
     },
     OpenTab {

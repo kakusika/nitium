@@ -126,6 +126,8 @@ pub struct EngineConfig {
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub scale_factor: f32,
+    /// Display refresh rate in Hz (used by engines to pace OSR rendering).
+    pub refresh_rate: u32,
     pub dark_mode: bool,
     /// Accept Firefox DevTools connections (each one is confirmed through a
     /// [`DialogOwner::Browser`] dialog).

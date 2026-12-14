@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use nitium_core::controls::TabId;
@@ -25,7 +25,9 @@ use crate::ipc::{
 };
 use crate::{resolve_cef_path, resolve_sandbox_mode};
 
-const HOST_TICK: Duration = Duration::from_millis(8);
+const ACTIVE_TICK: Duration = Duration::from_millis(1);
+const IDLE_TICK: Duration = Duration::from_millis(16);
+const ACTIVE_WINDOW: Duration = Duration::from_millis(250);
 
 /// Probes whether the focused DOM element (traversing open Shadow DOM roots) is an editable
 /// text field, returning `[x, y, width, height]` in CSS pixels or `null`.
@@ -48,6 +50,7 @@ struct HostTab {
     current_url: String,
     applied_size: PhysicalSize<u32>,
     applied_scale: f32,
+    applied_frame_rate: u32,
     can_go_back: bool,
     can_go_forward: bool,
     received_first_frame: bool,
@@ -68,6 +71,7 @@ struct CefHost {
     next_internal_req_id: u64,
     viewport_size: PhysicalSize<u32>,
     scale_factor: f32,
+    frame_rate: u32,
     dark_mode: bool,
     download_dir: Option<PathBuf>,
     script_req_map: HashMap<WebRequestId, u64>,
@@ -164,6 +168,7 @@ impl CefHost {
             initial_url: url.to_string(),
             initial_size,
             scale_factor: initial_scale,
+            frame_rate: self.frame_rate,
             prefer_accelerated: transfer != FrameTransfer::CpuOnly,
             devtools_protocol: true,
             handle_permission_requests: true,
@@ -190,6 +195,7 @@ impl CefHost {
                 current_url: url.to_string(),
                 applied_size: initial_size,
                 applied_scale: initial_scale,
+                applied_frame_rate: self.frame_rate,
                 can_go_back: false,
                 can_go_forward: false,
                 received_first_frame: false,
@@ -222,6 +228,26 @@ impl CefHost {
         self.tabs.get_mut(&id)
     }
 
+    fn sync_active_frame_rate(&mut self, target: u32) {
+        if let Some(tab) = self.active_tab_mut() {
+            if tab.applied_frame_rate != target {
+                let _ = tab.producer.set_frame_rate(target);
+                tab.applied_frame_rate = target;
+            }
+        }
+    }
+
+    fn hide_active_tab(&mut self) {
+        let base = self.frame_rate;
+        if let Some(prev) = self.active_tab_mut() {
+            if prev.applied_frame_rate != base {
+                let _ = prev.producer.set_frame_rate(base);
+                prev.applied_frame_rate = base;
+            }
+            let _ = prev.producer.set_visible(false);
+        }
+    }
+
     fn handle_command(&mut self, cmd: HostCommand) -> bool {
         match cmd {
             HostCommand::Init { .. } => {}
@@ -232,9 +258,7 @@ impl CefHost {
                     return true;
                 }
                 if should_activate {
-                    if let Some(prev) = self.active_tab_mut() {
-                        let _ = prev.producer.set_visible(false);
-                    }
+                    self.hide_active_tab();
                     self.active = Some(tab);
                 }
             }
@@ -251,9 +275,7 @@ impl CefHost {
                 if self.active == Some(tab) || !self.tabs.contains_key(&tab) {
                     return true;
                 }
-                if let Some(prev) = self.active_tab_mut() {
-                    let _ = prev.producer.set_visible(false);
-                }
+                self.hide_active_tab();
                 self.active = Some(tab);
                 let size = self.viewport_size;
                 let scale = self.scale_factor;
@@ -451,12 +473,13 @@ impl CefHost {
         true
     }
 
-    fn tick(&mut self) -> bool {
+    fn tick(&mut self) -> (bool, Option<(u32, u32)>) {
         self.runtime.do_message_loop_work();
         self.closing_tabs.retain(|p| !p.is_closed());
 
         let mut new_window_urls = Vec::new();
         let mut handled_fetch = false;
+        let mut emitted_frame: Option<(u32, u32)> = None;
         let tab_ids: Vec<TabId> = self.tabs.keys().copied().collect();
 
         for tab_id in tab_ids {
@@ -699,10 +722,11 @@ impl CefHost {
 
             for ev in &tab_events {
                 if !self.emit(ev) {
-                    return false;
+                    return (false, emitted_frame);
                 }
             }
             if let Some(frame) = frame_to_send {
+                let sz = frame.size();
                 let ok = match frame {
                     NativeFrame::DmaBufImage(dmabuf) => self.emit_frame_dmabuf(dmabuf),
                     NativeFrame::CpuBitmap(bmp) => {
@@ -711,8 +735,9 @@ impl CefHost {
                     _ => true,
                 };
                 if !ok {
-                    return false;
+                    return (false, emitted_frame);
                 }
+                emitted_frame = Some((sz.width, sz.height));
             }
         }
 
@@ -723,7 +748,7 @@ impl CefHost {
         if handled_fetch {
             self.runtime.do_message_loop_work();
         }
-        true
+        (true, emitted_frame)
     }
 
     fn shutdown(&mut self) {
@@ -758,8 +783,9 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             width,
             height,
             scale_factor,
+            frame_rate,
             dark_mode,
-        }, _)) => (width, height, scale_factor, dark_mode),
+        }, _)) => (width, height, scale_factor, frame_rate, dark_mode),
         Ok(_) => {
             let _ = send_msg(
                 sock_fd,
@@ -845,7 +871,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         }
     });
 
-    let (width, height, scale_factor, dark_mode) = init;
+    let (width, height, scale_factor, frame_rate, dark_mode) = init;
     let mut host = CefHost {
         sock: sock_fd,
         runtime,
@@ -860,15 +886,33 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         next_internal_req_id: 1,
         viewport_size: PhysicalSize::new(width.max(1), height.max(1)),
         scale_factor,
+        frame_rate: frame_rate.clamp(30, 240),
         dark_mode,
         download_dir,
         script_req_map: HashMap::new(),
     };
 
+    let mut last_activity = Instant::now();
+    let mut last_resize_at = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
+    let mut queued_cmd: Option<HostCommand> = None;
+    let fps_diag = std::env::var_os("NITIUM_CEF_FPS").is_some();
+    let mut diag_start = Instant::now();
+    let mut diag_resizes: u32 = 0;
+    let mut diag_frames: u32 = 0;
+    let mut diag_ticks: u32 = 0;
+    let mut diag_tick_sum_ms: f64 = 0.0;
+    let mut diag_tick_max_ms: f64 = 0.0;
+
     'main: loop {
         // Drain pending commands, coalescing consecutive Resize commands to the latest one.
         let mut pending_resize: Option<(u32, u32, f32)> = None;
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        let mut got_command = false;
+        let mut got_resize = false;
+        let mut next_cmd = queued_cmd.take().or_else(|| cmd_rx.try_recv().ok());
+        while let Some(cmd) = next_cmd {
+            got_command = true;
             if let HostCommand::Resize {
                 width,
                 height,
@@ -876,9 +920,12 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             } = cmd
             {
                 pending_resize = Some((width, height, scale_factor));
+                next_cmd = cmd_rx.try_recv().ok();
                 continue;
             }
             if let Some((w, h, s)) = pending_resize.take() {
+                diag_resizes += 1;
+                got_resize = true;
                 host.handle_command(HostCommand::Resize {
                     width: w,
                     height: h,
@@ -888,8 +935,11 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             if !host.handle_command(cmd) {
                 break 'main;
             }
+            next_cmd = cmd_rx.try_recv().ok();
         }
         if let Some((w, h, s)) = pending_resize.take() {
+            diag_resizes += 1;
+            got_resize = true;
             host.handle_command(HostCommand::Resize {
                 width: w,
                 height: h,
@@ -897,10 +947,73 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             });
         }
 
-        if !host.tick() {
+        // During active window resizing, Chromium's FrameSinkVideoCapturer enforces
+        // `min_capture_period = 1 / windowless_frame_rate`, which beats against the
+        // compositor's resize cadence and drops ~1/3 of frames (60Hz -> 40fps).
+        // Temporarily double the capturer ceiling while resizing (and settle back to
+        // the display's native refresh rate after `ACTIVE_WINDOW`) so steady-state
+        // rendering stays strictly at the monitor's refresh rate.
+        let now = Instant::now();
+        if got_resize {
+            last_resize_at = now;
+        }
+        let target_rate = if now.duration_since(last_resize_at) < ACTIVE_WINDOW {
+            (host.frame_rate.saturating_mul(2)).clamp(60, 240)
+        } else {
+            host.frame_rate
+        };
+        host.sync_active_frame_rate(target_rate);
+
+        let tick_t0 = if fps_diag { Some(Instant::now()) } else { None };
+        let (alive, emitted_frame) = host.tick();
+        if let Some(t0) = tick_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            diag_ticks += 1;
+            diag_tick_sum_ms += ms;
+            if ms > diag_tick_max_ms {
+                diag_tick_max_ms = ms;
+            }
+            if emitted_frame.is_some() {
+                diag_frames += 1;
+            }
+            let elapsed = diag_start.elapsed();
+            if elapsed >= Duration::from_secs(1) && (diag_frames > 0 || diag_resizes > 0) {
+                let secs = elapsed.as_secs_f64();
+                eprintln!(
+                    "[cef-host-fps] emitted={:.1} fps ({} frames, {} resizes, tick_avg={:.2}ms, tick_max={:.2}ms)",
+                    f64::from(diag_frames) / secs,
+                    diag_frames,
+                    diag_resizes,
+                    if diag_ticks > 0 { diag_tick_sum_ms / f64::from(diag_ticks) } else { 0.0 },
+                    diag_tick_max_ms
+                );
+                diag_start = Instant::now();
+                diag_resizes = 0;
+                diag_frames = 0;
+                diag_ticks = 0;
+                diag_tick_sum_ms = 0.0;
+                diag_tick_max_ms = 0.0;
+            }
+        }
+        if !alive {
             break 'main;
         }
-        std::thread::sleep(HOST_TICK);
+        if got_command || emitted_frame.is_some() {
+            last_activity = Instant::now();
+        }
+
+        // Wake immediately on incoming UI commands; otherwise pump CEF at high cadence
+        // while active (input/frames) and relax when idle.
+        let wait = if last_activity.elapsed() < ACTIVE_WINDOW {
+            ACTIVE_TICK
+        } else {
+            IDLE_TICK
+        };
+        match cmd_rx.recv_timeout(wait) {
+            Ok(cmd) => queued_cmd = Some(cmd),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break 'main,
+        }
     }
 
     host.shutdown();

@@ -114,6 +114,24 @@ pub fn run_with_wgpu(
             }
         },
     )
+    .with_refresh_rate({
+        let weak = weak.clone();
+        move || {
+            weak.upgrade()
+                .and_then(|a| {
+                    a.window()
+                        .with_winit_window(|native| {
+                            native
+                                .current_monitor()
+                                .or_else(|| native.primary_monitor())
+                                .and_then(|m| m.refresh_rate_millihertz())
+                        })
+                        .flatten()
+                })
+                .map(|mhz| ((mhz + 500) / 1000).clamp(30, 240))
+                .unwrap_or(60)
+        }
+    })
     .with_backdrop(backdrop_active)
     .on_theme_applied({
         let weak = weak.clone();

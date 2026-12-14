@@ -224,14 +224,13 @@ impl LinuxCefProducer {
                 windowless_rendering_enabled: 1,
                 shared_texture_enabled: shared_texture.into(),
                 // external_begin_frame_enabled = 0 lets CEF drive paints
-                // itself at `windowless_frame_rate`. Setting it to 1 would
-                // require the host to call SendExternalBeginFrame on every
-                // tick (e.g. to genlock with the host renderer's vsync).
+                // itself at `windowless_frame_rate` with full compositor
+                // pipeline parallelism.
                 external_begin_frame_enabled: 0,
                 ..Default::default()
             };
             let browser_settings = cef::BrowserSettings {
-                windowless_frame_rate: 60,
+                windowless_frame_rate: config.surface.frame_rate.clamp(1, 240) as i32,
                 background_color: config.surface.cef_background_color(),
                 ..Default::default()
             };
@@ -856,6 +855,17 @@ impl CefSurfaceProducer for LinuxCefProducer {
             return Ok(());
         }
         Err(pending("cef_browser_t::reload"))
+    }
+
+    fn set_frame_rate(&mut self, frame_rate: u32) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            if let Some(host) = self.browser.host() {
+                host.set_windowless_frame_rate(frame_rate.clamp(1, 240) as i32);
+            }
+            return Ok(());
+        }
+        Err(pending("cef_browser_host_t::set_windowless_frame_rate"))
     }
 
     fn stop(&mut self) -> Result<(), WeldError> {

@@ -671,6 +671,8 @@ pub struct CefSurfaceConfig {
     /// Follow the window at runtime with
     /// [`CefSurfaceProducer::set_scale_factor`].
     pub scale_factor: f32,
+    /// Target OSR frame rate in Hz (e.g. matching the monitor's refresh rate).
+    pub frame_rate: u32,
 }
 
 impl Default for CefSurfaceConfig {
@@ -686,6 +688,7 @@ impl Default for CefSurfaceConfig {
             handle_auth_challenges: false,
             download_dir: None,
             scale_factor: 1.0,
+            frame_rate: 60,
         }
     }
 }
@@ -972,6 +975,13 @@ pub trait CefSurfaceProducer {
     fn request_repaint(&mut self) -> Result<(), WeldError> {
         Err(WeldError::PlatformUnsupported(
             "repaint is not wired for this producer",
+        ))
+    }
+
+    /// Update the browser's `windowless_frame_rate` at runtime.
+    fn set_frame_rate(&mut self, _frame_rate: u32) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "dynamic frame rate is not wired for this producer",
         ))
     }
     fn stop(&mut self) -> Result<(), WeldError>;

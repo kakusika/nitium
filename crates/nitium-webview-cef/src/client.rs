@@ -13,6 +13,7 @@ use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use nitium_core::controls::{
@@ -63,6 +64,73 @@ impl SharedMailbox {
     }
 }
 
+struct FpsMeter {
+    enabled: bool,
+    window_start: Instant,
+    last_frame_at: Option<Instant>,
+    frames: u32,
+    sum_dt_ms: f64,
+    max_dt_ms: f64,
+    sum_import_ms: f64,
+    max_import_ms: f64,
+}
+
+impl FpsMeter {
+    fn from_env() -> Self {
+        Self {
+            enabled: std::env::var_os("NITIUM_CEF_FPS").is_some(),
+            window_start: Instant::now(),
+            last_frame_at: None,
+            frames: 0,
+            sum_dt_ms: 0.0,
+            max_dt_ms: 0.0,
+            sum_import_ms: 0.0,
+            max_import_ms: 0.0,
+        }
+    }
+
+    fn record(&mut self, width: u32, height: u32, import_ms: f64) {
+        if !self.enabled {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(prev) = self.last_frame_at {
+            let dt = now.duration_since(prev).as_secs_f64() * 1000.0;
+            self.sum_dt_ms += dt;
+            if dt > self.max_dt_ms {
+                self.max_dt_ms = dt;
+            }
+        }
+        self.last_frame_at = Some(now);
+        self.frames += 1;
+        self.sum_import_ms += import_ms;
+        if import_ms > self.max_import_ms {
+            self.max_import_ms = import_ms;
+        }
+
+        let elapsed = now.duration_since(self.window_start);
+        if elapsed >= Duration::from_secs(1) {
+            let fps = f64::from(self.frames) / elapsed.as_secs_f64();
+            let avg_ms = if self.frames > 1 {
+                self.sum_dt_ms / f64::from(self.frames - 1)
+            } else {
+                0.0
+            };
+            let imp_avg = self.sum_import_ms / f64::from(self.frames);
+            eprintln!(
+                "[cef-fps] {fps:.1} fps (frames={}, avg={avg_ms:.1}ms, max={:.1}ms, import_avg={imp_avg:.2}ms, import_max={:.2}ms, size={width}x{height})",
+                self.frames, self.max_dt_ms, self.max_import_ms
+            );
+            self.window_start = now;
+            self.frames = 0;
+            self.sum_dt_ms = 0.0;
+            self.max_dt_ms = 0.0;
+            self.sum_import_ms = 0.0;
+            self.max_import_ms = 0.0;
+        }
+    }
+}
+
 struct ClientUiState {
     host_ctx: HostWgpuContext,
     blitter: RgbaBlitter,
@@ -70,6 +138,7 @@ struct ClientUiState {
     next_control_id: u64,
     next_dmabuf_gen: u64,
     logged_dmabuf_ok: bool,
+    fps_meter: FpsMeter,
     current_zoom: f32,
     pending_scripts: HashMap<u64, Box<dyn FnOnce(Option<String>)>>,
     on_event: Box<dyn Fn(BrowserEvent)>,
@@ -222,9 +291,18 @@ impl ClientUiState {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(frame) = latest {
+            let import_t0 = if self.fps_meter.enabled {
+                Some(Instant::now())
+            } else {
+                None
+            };
             match frame {
                 ReceivedFrame::Shm(pixels) => {
+                    let (w, h) = (pixels.width(), pixels.height());
                     let image = slint::Image::from_rgba8(pixels);
+                    let import_ms = import_t0
+                        .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                    self.fps_meter.record(w, h, import_ms);
                     (self.on_event)(BrowserEvent::Frame(image));
                 }
                 ReceivedFrame::DmaBuf {
@@ -272,7 +350,12 @@ impl ClientUiState {
                                 None,
                             );
                             match slint::Image::try_from(rgba_tex) {
-                                Ok(image) => (self.on_event)(BrowserEvent::Frame(image)),
+                                Ok(image) => {
+                                    let import_ms = import_t0
+                                        .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                                    self.fps_meter.record(width, height, import_ms);
+                                    (self.on_event)(BrowserEvent::Frame(image));
+                                }
                                 Err(err) => {
                                     eprintln!(
                                         "nitium-webview-cef: failed to wrap DMA-BUF texture: {err}"
@@ -331,6 +414,7 @@ impl CefBrowser {
                 width: physical_width,
                 height: physical_height,
                 scale_factor: config.scale_factor,
+                frame_rate: config.refresh_rate,
                 dark_mode: config.dark_mode,
             },
             None,
@@ -385,6 +469,7 @@ impl CefBrowser {
             next_control_id: 1,
             next_dmabuf_gen: 0,
             logged_dmabuf_ok: false,
+            fps_meter: FpsMeter::from_env(),
             current_zoom: 1.0,
             pending_scripts: HashMap::new(),
             on_event: Box::new(on_event),
