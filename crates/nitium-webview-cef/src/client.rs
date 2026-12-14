@@ -179,7 +179,9 @@ impl ClientUiState {
                 } => {
                     let control = ControlId(self.next_control_id);
                     self.next_control_id += 1;
+                    let window = self.tab_to_window.get(&tab).copied().unwrap_or(0);
                     let menu = build_context_menu(
+                        window,
                         tab,
                         control,
                         editable,
@@ -931,6 +933,10 @@ impl WebEngine for CefBrowser {
             s.windows.remove(&self.window_id);
             s.tab_to_window.retain(|_, w| *w != self.window_id);
         }
+    }
+
+    fn supports_tab_transfer(&self) -> bool {
+        true
     }
 }
 

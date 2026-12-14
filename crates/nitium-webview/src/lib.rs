@@ -162,6 +162,11 @@ pub trait WebEngine {
     }
     /// Detaches this window handle from the shared engine without shutting down other windows.
     fn close_window(&self) {}
+    /// Whether this engine supports transferring an existing live `TabId` to another attached
+    /// window via `activate_tab(tab)` without closing and reloading the page.
+    fn supports_tab_transfer(&self) -> bool {
+        false
+    }
 }
 
 /// What the web engine starts with.

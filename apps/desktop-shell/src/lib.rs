@@ -126,12 +126,12 @@ fn spawn_additional_window(urls: Vec<String>) {
     };
     let browser =
         nitium_shell::attach_additional_window(&app, &parent, urls, configure_desktop_host);
-    register_secondary_window(app, browser, true);
+    register_additional_window(app, browser, true);
 }
 
-fn spawn_restored_window(session: nitium_store::session::SavedWindowSession) {
-    let parent = LIVE_WINDOWS.with(|list| list.borrow().first().map(|w| w.browser.clone()));
-    let Some(parent) = parent else {
+fn spawn_restored_window(view: nitium_store::session::SavedWindowView) {
+    let peer = LIVE_WINDOWS.with(|list| list.borrow().first().map(|w| w.browser.clone()));
+    let Some(peer) = peer else {
         return;
     };
     let app = match AppWindow::new() {
@@ -142,11 +142,11 @@ fn spawn_restored_window(session: nitium_store::session::SavedWindowSession) {
         }
     };
     let browser =
-        nitium_shell::attach_restored_window(&app, &parent, session, configure_desktop_host);
-    register_secondary_window(app, browser, false);
+        nitium_shell::attach_restored_window(&app, &peer, view, configure_desktop_host);
+    register_additional_window(app, browser, false);
 }
 
-fn register_secondary_window(app: AppWindow, browser: Rc<BrowserApp>, persist_now: bool) {
+fn register_additional_window(app: AppWindow, browser: Rc<BrowserApp>, persist_now: bool) {
     let entry_id = next_window_entry_id();
     {
         let browser_for_close = browser.clone();
@@ -170,7 +170,7 @@ fn register_secondary_window(app: AppWindow, browser: Rc<BrowserApp>, persist_no
         });
     });
     if persist_now {
-        browser.save_secondary_windows();
+        browser.save_open_windows();
     }
 }
 
@@ -258,9 +258,10 @@ pub fn run_with_wgpu(
                     return;
                 }
                 if let Some(profile) = nitium_store::profile::Profile::default_location() {
-                    let saved = nitium_store::session::load_secondary_windows(&profile);
-                    for session in saved {
-                        spawn_restored_window(session);
+                    let saved = nitium_store::session::load_open_windows(&profile);
+                    // Index 0 was already restored by the first window; restore remaining views.
+                    for view in saved.into_iter().skip(1) {
+                        spawn_restored_window(view);
                     }
                 }
             })

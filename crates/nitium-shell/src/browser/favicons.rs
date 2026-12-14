@@ -36,16 +36,10 @@ impl BrowserApp {
             return;
         }
         let current_url = self
-            .tab_list
+            .shared_tabs
             .borrow()
-            .get(tab)
-            .map(|entry| entry.url.clone())
-            .or_else(|| {
-                self.inactive_tabs
-                    .borrow()
-                    .values()
-                    .find_map(|list| list.get(tab).map(|entry| entry.url.clone()))
-            });
+            .find_tab(tab)
+            .map(|(_, entry)| entry.url.clone());
         let Some(origin) = current_url.as_deref().and_then(favicons::origin_key) else {
             return;
         };
@@ -58,15 +52,14 @@ impl BrowserApp {
             .insert(origin.clone(), Some(image));
 
         // Refresh every visible tab in the active workspace sharing this origin.
-        let updates: Vec<(usize, TabInfo)> = {
-            let list = self.tab_list.borrow();
+        let updates: Vec<(usize, TabInfo)> = self.with_active_list(|list| {
             list.entries()
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| favicons::origin_key(&entry.url).as_deref() == Some(&origin))
                 .map(|(index, entry)| (index, self.to_tab_info(entry)))
                 .collect()
-        };
+        });
         for (index, info) in updates {
             self.tabs.set_row_data(index, info);
         }

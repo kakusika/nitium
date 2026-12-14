@@ -28,7 +28,7 @@ impl BrowserApp {
         let url = input::resolve(text, &self.settings.borrow().search_url);
         self.clear_suggestions();
 
-        let active = self.tab_list.borrow().active().cloned();
+        let active = self.active_tab_entry();
         let Some(entry) = active else {
             self.open_tab(&url, true);
             return;
@@ -38,19 +38,21 @@ impl BrowserApp {
             let new_id = if entry.loaded {
                 self.discard_tab_controls(entry.id);
                 self.with_engine(|engine| engine.close_tab(entry.id));
+                self.shared_tabs.borrow_mut().clear_live_owner(entry.id);
                 Some(self.next_lazy_id())
             } else {
                 None
             };
-            let updated = {
-                let mut list = self.tab_list.borrow_mut();
+            let updated = self.with_active_list_mut(|list| {
                 list.convert_to_internal(entry.id, new_id, page)
                     .map(|(index, e)| (index, self.to_tab_info(e), e.id))
-            };
+            });
             if let Some((index, row, target_id)) = updated {
                 self.tabs.set_row_data(index, row);
                 self.reset_internal_page_ephemeral_ui(page);
                 self.show_tab(target_id, false);
+                let ws_id = self.active_workspace_id();
+                self.sync_peers_for_workspace(&ws_id);
                 self.save_session();
             }
             return;
@@ -67,18 +69,20 @@ impl BrowserApp {
             let new_id = if entry.loaded {
                 self.discard_tab_controls(entry.id);
                 self.with_engine(|engine| engine.close_tab(entry.id));
+                self.shared_tabs.borrow_mut().clear_live_owner(entry.id);
                 Some(self.next_lazy_id())
             } else {
                 None
             };
-            let updated = {
-                let mut list = self.tab_list.borrow_mut();
+            let updated = self.with_active_list_mut(|list| {
                 list.convert_to_note(entry.id, new_id, &note_url, &title)
                     .map(|(index, e)| (index, self.to_tab_info(e), e.id))
-            };
+            });
             if let Some((index, row, target_id)) = updated {
                 self.tabs.set_row_data(index, row);
                 self.show_tab(target_id, false);
+                let ws_id = self.active_workspace_id();
+                self.sync_peers_for_workspace(&ws_id);
                 self.save_session();
             }
             return;
@@ -113,14 +117,18 @@ impl BrowserApp {
                 .as_ref()
                 .map(|e| e.open_tab(&url, false));
             if let Some(live_id) = live_id {
-                let updated = {
-                    let mut list = self.tab_list.borrow_mut();
+                let updated = self.with_active_list_mut(|list| {
                     list.convert_to_web(entry.id, live_id, &url)
                         .map(|(index, e)| (index, self.to_tab_info(e)))
-                };
+                });
                 if let Some((index, row)) = updated {
+                    self.shared_tabs
+                        .borrow_mut()
+                        .replace_live_owner(entry.id, live_id, self.window_id);
                     self.tabs.set_row_data(index, row);
                     self.show_tab(live_id, false);
+                    let ws_id = self.active_workspace_id();
+                    self.sync_peers_for_workspace(&ws_id);
                 }
             }
             return;
@@ -236,7 +244,7 @@ impl BrowserApp {
             Shortcut::ToggleSidebar => self.toggle_sidebar(),
             Shortcut::SelectTab(index) => self.select_index(index),
             Shortcut::SelectLastTab => {
-                let last = self.tab_list.borrow().last_id();
+                let last = self.with_active_list(|list| list.last_id());
                 if let Some(id) = last {
                     self.select_tab(id);
                 }

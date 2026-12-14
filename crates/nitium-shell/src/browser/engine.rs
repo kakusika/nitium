@@ -9,7 +9,7 @@ use nitium_core::unix_now;
 
 use nitium_webview::{BrowserEvent, EngineConfig};
 
-use super::{BrowserApp, trace_startup};
+use super::{BrowserApp, WindowInitMode, trace_startup};
 
 impl BrowserApp {
     /// Schedules engine creation on the first `RenderingSetup` so Frame 1 paints immediately.
@@ -99,7 +99,7 @@ impl BrowserApp {
         match engine {
             Ok(engine) => {
                 *self.engine.borrow_mut() = Some(engine);
-                if !self.is_secondary_window {
+                if self.parent_engine_owner.is_none() {
                     (self.host.on_engine_ready)();
                 }
             }
@@ -110,87 +110,127 @@ impl BrowserApp {
         }
         trace_startup("ServoBrowser::new done");
 
-        if self.start_tabs.is_empty() {
-            self.new_tab();
-        } else {
-            let active_idx = self.start_active.min(self.start_tabs.len() - 1);
-            let mut active_tab_id = None;
-            let active_ws_id = self.workspaces.borrow().active_id().to_string();
-            for (index, tab) in self.start_tabs.iter().enumerate() {
-                let (meta_title, meta_note) = self.resolve_restored_tab_meta(&active_ws_id, tab);
-                if index == active_idx {
-                    if let Some(page) = InternalPage::from_url(&tab.url) {
-                        let lazy_id = self.next_lazy_id();
-                        self.push_lazy_tab_row(lazy_id, page.url(), page.title());
-                        active_tab_id = Some(lazy_id);
-                    } else if let Some(note_id) = input::parse_note_id(&tab.url) {
-                        let lazy_id = self.next_lazy_id();
-                        let title = self
-                            .notes
-                            .borrow()
-                            .get(note_id)
-                            .map(|n| n.display_title().to_string())
-                            .unwrap_or_else(|| {
-                                if tab.title.is_empty() {
-                                    notes::UNTITLED_NOTE_TITLE.to_string()
+        let init_mode = self.init_mode.borrow_mut().take();
+        match init_mode {
+            Some(WindowInitMode::PrimaryStartup { tabs, active }) => {
+                if tabs.is_empty() {
+                    self.new_tab();
+                } else {
+                    let active_idx = active.min(tabs.len() - 1);
+                    let mut active_tab_id = None;
+                    let active_ws_id = self.active_workspace_id();
+                    for (index, tab) in tabs.iter().enumerate() {
+                        let (meta_title, meta_note) =
+                            self.resolve_restored_tab_meta(&active_ws_id, tab);
+                        if index == active_idx {
+                            if let Some(page) = InternalPage::from_url(&tab.url) {
+                                let lazy_id = self.next_lazy_id();
+                                self.push_lazy_tab_row(lazy_id, page.url(), page.title());
+                                active_tab_id = Some(lazy_id);
+                            } else if let Some(note_id) = input::parse_note_id(&tab.url) {
+                                let lazy_id = self.next_lazy_id();
+                                let title = self
+                                    .notes
+                                    .borrow()
+                                    .get(note_id)
+                                    .map(|n| n.display_title().to_string())
+                                    .unwrap_or_else(|| {
+                                        if tab.title.is_empty() {
+                                            notes::UNTITLED_NOTE_TITLE.to_string()
+                                        } else {
+                                            tab.title.clone()
+                                        }
+                                    });
+                                if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                                    self.push_lazy_pinned_tab_row(
+                                        lazy_id, &tab.url, &title, home_url,
+                                    );
                                 } else {
-                                    tab.title.clone()
+                                    self.push_lazy_tab_row(lazy_id, &tab.url, &title);
                                 }
-                            });
-                        if let Some(home_url) = tab.pinned_home_url.as_deref() {
-                            self.push_lazy_pinned_tab_row(lazy_id, &tab.url, &title, home_url);
-                        } else {
-                            self.push_lazy_tab_row(lazy_id, &tab.url, &title);
-                        }
-                        if meta_title.is_some() || meta_note.is_some() {
-                            self.tab_list
-                                .borrow_mut()
-                                .set_tab_meta(lazy_id, meta_title, meta_note);
-                        }
-                        active_tab_id = Some(lazy_id);
-                    } else {
-                        let live_id = self
-                            .engine
-                            .borrow()
-                            .as_ref()
-                            .map(|e| e.open_tab(&tab.url, false));
-                        if let Some(id) = live_id {
-                            if let Some(home_url) = tab.pinned_home_url.as_deref() {
-                                self.push_pinned_tab_row(id, &tab.url, home_url);
+                                if meta_title.is_some() || meta_note.is_some() {
+                                    self.with_active_list_mut(|list| {
+                                        list.set_tab_meta(lazy_id, meta_title, meta_note);
+                                    });
+                                }
+                                active_tab_id = Some(lazy_id);
                             } else {
-                                self.push_tab_row(id, &tab.url);
+                                let live_id = self
+                                    .engine
+                                    .borrow()
+                                    .as_ref()
+                                    .map(|e| e.open_tab(&tab.url, false));
+                                if let Some(id) = live_id {
+                                    self.shared_tabs
+                                        .borrow_mut()
+                                        .set_live_owner(id, self.window_id);
+                                    if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                                        self.push_pinned_tab_row(id, &tab.url, home_url);
+                                    } else {
+                                        self.push_tab_row(id, &tab.url);
+                                    }
+                                    if !tab.title.is_empty() {
+                                        self.update_row(id, |entry| entry.title = tab.title.clone());
+                                    }
+                                    if meta_title.is_some() || meta_note.is_some() {
+                                        self.with_active_list_mut(|list| {
+                                            list.set_tab_meta(id, meta_title, meta_note);
+                                        });
+                                    }
+                                    active_tab_id = Some(id);
+                                }
                             }
-                            if !tab.title.is_empty() {
-                                self.update_row(id, |entry| entry.title = tab.title.clone());
+                        } else {
+                            let lazy_id = self.next_lazy_id();
+                            if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                                self.push_lazy_pinned_tab_row(
+                                    lazy_id, &tab.url, &tab.title, home_url,
+                                );
+                            } else {
+                                self.push_lazy_tab_row(lazy_id, &tab.url, &tab.title);
                             }
                             if meta_title.is_some() || meta_note.is_some() {
-                                self.tab_list
-                                    .borrow_mut()
-                                    .set_tab_meta(id, meta_title, meta_note);
+                                self.with_active_list_mut(|list| {
+                                    list.set_tab_meta(lazy_id, meta_title, meta_note);
+                                });
                             }
-                            active_tab_id = Some(id);
                         }
                     }
-                } else {
-                    let lazy_id = self.next_lazy_id();
-                    if let Some(home_url) = tab.pinned_home_url.as_deref() {
-                        self.push_lazy_pinned_tab_row(lazy_id, &tab.url, &tab.title, home_url);
-                    } else {
-                        self.push_lazy_tab_row(lazy_id, &tab.url, &tab.title);
-                    }
-                    if meta_title.is_some() || meta_note.is_some() {
-                        self.tab_list
-                            .borrow_mut()
-                            .set_tab_meta(lazy_id, meta_title, meta_note);
+                    self.rebuild_tabs_model();
+                    if let Some(id) = active_tab_id {
+                        self.select_tab(id);
                     }
                 }
             }
-            self.rebuild_tabs_model();
-            if let Some(id) = active_tab_id {
-                self.select_tab(id);
+            Some(WindowInitMode::NewTabs { urls }) => {
+                let ws_id = self.active_workspace_id();
+                self.ensure_workspace_loaded(&ws_id);
+                self.rebuild_tabs_model();
+                if urls.is_empty() {
+                    self.new_tab();
+                } else {
+                    for (idx, url) in urls.iter().enumerate() {
+                        self.open_tab(url, idx == 0);
+                    }
+                }
             }
+            Some(WindowInitMode::RestoredView { active_tab }) => {
+                let ws_id = self.active_workspace_id();
+                self.ensure_workspace_loaded(&ws_id);
+                self.rebuild_tabs_model();
+                let target = self.with_active_list(|list| list.id_at(active_tab));
+                if let Some(id) = target {
+                    self.select_tab(id);
+                } else {
+                    self.activate_current_workspace_tab();
+                }
+            }
+            None => {}
         }
-        self.sync_workspaces();
+        let ws_id = self.active_workspace_id();
+        self.sync_workspaces_local();
+        self.sync_peers_for_workspace(&ws_id);
+        self.save_open_windows();
         trace_startup("first tab opened");
     }
 
@@ -209,31 +249,32 @@ impl BrowserApp {
             }
             BrowserEvent::TabOpened { tab } => {
                 // Opened by a page: its URL is not known yet, but it is not for typing into.
+                self.shared_tabs
+                    .borrow_mut()
+                    .set_live_owner(tab, self.window_id);
                 self.push_tab_row(tab, BLANK_URL);
                 self.show_tab(tab, false);
+                let ws_id = self.active_workspace_id();
                 self.sync_workspaces();
+                self.sync_peers_for_workspace(&ws_id);
                 self.save_session();
             }
             BrowserEvent::TabClosed { tab } => self.close_tab(tab),
             BrowserEvent::Url { tab, url } => {
                 // A different page has no use for the previous page's search results.
-                let active_info = self.tab_list.borrow().get(tab).map(|entry| {
-                    let navigated = entry.active
-                        && input::without_fragment(&entry.url) != input::without_fragment(&url);
-                    let changed = entry.url != url;
-                    (navigated, changed)
-                });
-                let (navigated, url_changed, inactive_ws_id) = match active_info {
-                    Some((navigated, changed)) => (navigated, changed, None),
-                    None => self
-                        .inactive_tabs
-                        .borrow()
-                        .iter()
-                        .find_map(|(ws_id, list)| {
-                            list.get(tab)
-                                .map(|entry| (false, entry.url != url, Some(ws_id.clone())))
+                let (navigated, url_changed, tab_ws_id) = {
+                    let shared = self.shared_tabs.borrow();
+                    shared
+                        .find_tab(tab)
+                        .map(|(ws_id, entry)| {
+                            let is_active = self.is_active(tab);
+                            let navigated = is_active
+                                && input::without_fragment(&entry.url)
+                                    != input::without_fragment(&url);
+                            let changed = entry.url != url;
+                            (navigated, changed, Some(ws_id.to_string()))
                         })
-                        .unwrap_or((false, false, None)),
+                        .unwrap_or((false, false, None))
                 };
                 if navigated {
                     self.close_find();
@@ -257,25 +298,20 @@ impl BrowserApp {
                     }
                 }
                 if url_changed && is_web {
-                    match inactive_ws_id {
-                        Some(ws_id) => self.save_inactive_session(&ws_id),
-                        None => self.save_session(),
+                    if let Some(ws_id) = tab_ws_id {
+                        self.save_workspace_session(&ws_id);
+                    } else {
+                        self.save_session();
                     }
                 }
             }
             BrowserEvent::Title { tab, title } => {
                 let title = title.unwrap_or_default();
                 let current_url = self
-                    .tab_list
+                    .shared_tabs
                     .borrow()
-                    .get(tab)
-                    .map(|entry| entry.url.clone())
-                    .or_else(|| {
-                        self.inactive_tabs
-                            .borrow()
-                            .values()
-                            .find_map(|list| list.get(tab).map(|entry| entry.url.clone()))
-                    });
+                    .find_tab(tab)
+                    .map(|(_, entry)| entry.url.clone());
                 if let Some(url) = current_url {
                     self.history.borrow_mut().set_title(&url, &title);
                 }

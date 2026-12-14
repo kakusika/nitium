@@ -393,8 +393,13 @@ impl CefEngineCore {
                     return true;
                 }
                 self.hide_active_tab_for(window);
+                if let Some(old_window) = self.tab_window.insert(tab, window)
+                    && old_window != window
+                    && self.active_by_window.get(&old_window).copied() == Some(tab)
+                {
+                    self.active_by_window.remove(&old_window);
+                }
                 self.active_by_window.insert(window, tab);
-                self.tab_window.insert(tab, window);
                 let (size, scale) = self.viewport_for(window);
                 if let Some(next) = self.tabs.get_mut(&tab) {
                     Self::apply_viewport_to_tab(next, size, scale);

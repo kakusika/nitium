@@ -181,11 +181,11 @@ where
     browser
 }
 
-/// Attaches a secondary browser window initialized from a [`nitium_store::session::SavedWindowSession`].
+/// Attaches an additional browser window restored from a [`nitium_store::session::SavedWindowView`].
 pub fn attach_restored_window<W: ShellWindow>(
     app: &W,
-    primary: &std::rc::Rc<BrowserApp>,
-    session: nitium_store::session::SavedWindowSession,
+    peer: &std::rc::Rc<BrowserApp>,
+    view: nitium_store::session::SavedWindowView,
     configure_host: impl FnOnce(BrowserHost, slint::Weak<W>) -> BrowserHost,
 ) -> std::rc::Rc<BrowserApp>
 where
@@ -214,8 +214,8 @@ where
         },
     );
     let host = configure_host(base_host, weak);
-    let browser = BrowserApp::install_additional_session(
-        primary,
+    let browser = BrowserApp::install_restored_view(
+        peer,
         host,
         app.global::<BrowserLogic>(),
         app.global::<PageControlsLogic>(),
@@ -225,7 +225,7 @@ where
         app.global::<ImageViewerLogic>(),
         app.global::<WebviewLogic>(),
         app.global::<Tokens>(),
-        session,
+        view,
     );
     wire_window_hooks(app, &browser);
     browser

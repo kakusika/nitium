@@ -131,6 +131,18 @@ fn summarize_snippet(text: &str, max_chars: usize) -> String {
 impl BrowserApp {
     // -- Bookmarks and suggestions -------------------------------------------
 
+    pub(super) fn refresh_bookmarks_from_peer(&self) {
+        self.sync_active(false);
+        if self
+            .browser()
+            .is_some_and(|b| b.get_active_page() == InternalPage::Bookmarks.id())
+            && let Some(library) = self.library()
+        {
+            let filter = library.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+    }
+
     pub(super) fn save_bookmarks(&self) {
         if let Some(profile) = &self.profile {
             if let Err(err) = self.bookmarks.borrow().save(profile) {
@@ -140,14 +152,13 @@ impl BrowserApp {
                 eprintln!("nitium: cannot save bookmarks.tmt: {err}");
             }
         }
+        self.for_each_peer(BrowserApp::refresh_bookmarks_from_peer);
     }
 
     pub(super) fn open_bookmark_popover(&self) {
         let active = self
-            .tab_list
-            .borrow()
-            .active()
-            .map(|entry| (entry.url.clone(), entry.title.clone()));
+            .active_tab_entry()
+            .map(|entry| (entry.url, entry.title));
         let Some((url, page_title)) = active else {
             return;
         };
@@ -259,7 +270,7 @@ impl BrowserApp {
                     ws.set_pinned_meta(&url, title_opt, note_opt.map(str::to_string))
                 });
             if updated {
-                self.save_workspace_file(ws_id);
+                self.save_workspace_and_sync_peers(ws_id);
             }
         }
         self.save_bookmarks();
@@ -301,10 +312,8 @@ impl BrowserApp {
 
     pub(super) fn toggle_bookmark(&self) {
         let active = self
-            .tab_list
-            .borrow()
-            .active()
-            .map(|entry| (entry.url.clone(), entry.title.clone()));
+            .active_tab_entry()
+            .map(|entry| (entry.url, entry.title));
         let Some((url, title)) = active else {
             return;
         };
@@ -470,53 +479,39 @@ impl BrowserApp {
         if !changed {
             return;
         }
-        self.save_workspace_file(ws_id);
-
         if added_new {
-            let is_active_ws = self.workspaces.borrow().active_id() == ws_id;
             let display_title = title.as_deref().unwrap_or(&norm_url);
-            if is_active_ws {
-                let already_in_tabs = self
-                    .tab_list
-                    .borrow()
-                    .entries()
-                    .iter()
-                    .any(|e| e.pinned_home_url.as_deref() == Some(norm_url.as_str()));
-                if !already_in_tabs {
-                    let lazy_id = self.next_lazy_id();
-                    self.tab_list.borrow_mut().push_lazy_pinned(
-                        lazy_id,
-                        &norm_url,
-                        display_title,
-                        &norm_url,
-                    );
-                    if title.is_some() || note.is_some() {
-                        self.tab_list
-                            .borrow_mut()
-                            .set_tab_meta(lazy_id, title.clone(), note.clone());
-                    }
-                    self.rebuild_tabs_model();
-                    self.save_session();
-                }
-            } else if let Some(list) = self.inactive_tabs.borrow_mut().get_mut(ws_id) {
-                let already_in_tabs = list
-                    .entries()
-                    .iter()
-                    .any(|e| e.pinned_home_url.as_deref() == Some(norm_url.as_str()));
-                if !already_in_tabs {
-                    let lazy_id = self.next_lazy_id();
-                    list.push_lazy_pinned(lazy_id, &norm_url, display_title, &norm_url);
-                    if title.is_some() || note.is_some() {
-                        list.set_tab_meta(lazy_id, title, note);
+            let mut inserted = false;
+            {
+                let mut shared = self.shared_tabs.borrow_mut();
+                if let Some(list) = shared.lists.get_mut(ws_id) {
+                    let already_in_tabs = list
+                        .entries()
+                        .iter()
+                        .any(|e| e.pinned_home_url.as_deref() == Some(norm_url.as_str()));
+                    if !already_in_tabs {
+                        let lazy_id = shared.next_lazy_id();
+                        let list = shared.list_mut(ws_id);
+                        list.push_lazy_pinned(lazy_id, &norm_url, display_title, &norm_url);
+                        if title.is_some() || note.is_some() {
+                            list.set_tab_meta(lazy_id, title, note);
+                        }
+                        inserted = true;
                     }
                 }
-                self.save_inactive_session(ws_id);
             }
-        } else if self.workspaces.borrow().active_id() == ws_id {
+            if inserted {
+                if self.active_workspace_id() == ws_id {
+                    self.rebuild_tabs_model();
+                }
+                self.save_workspace_session(ws_id);
+            }
+        } else if self.active_workspace_id() == ws_id {
             self.rebuild_tabs_model();
         }
+        self.save_workspace_and_sync_peers(ws_id);
 
-        self.sync_workspaces();
+        self.sync_workspaces_all();
         if let Some(library) = self.library() {
             let filter = library.get_bookmarks_filter();
             self.populate_bookmarks(filter.as_str());
@@ -713,8 +708,8 @@ impl BrowserApp {
         library.set_bookmark_collections(ModelRc::new(VecModel::from(col_rows)));
 
         // Populate workspaces tree rows (workspaces + their pinned folders).
+        let active_ws_id = self.active_workspace_id();
         let workspaces = self.workspaces.borrow();
-        let active_ws_id = workspaces.active_id();
         let collapsed_ws = self.collapsed_bookmark_workspaces.borrow();
         let mut ws_rows = Vec::new();
         for ws in workspaces.list() {
@@ -1242,32 +1237,31 @@ impl BrowserApp {
                     .get_mut(ws_id)
                     .is_some_and(|ws| ws.remove_pinned(norm));
                 if removed {
-                    self.save_workspace_file(ws_id);
-                    let is_active_ws = self.workspaces.borrow().active_id() == ws_id;
-                    if is_active_ws {
-                        let tab_id = self
-                            .tab_list
-                            .borrow()
-                            .entries()
-                            .iter()
-                            .find(|e| e.pinned_home_url.as_deref() == Some(norm))
-                            .map(|e| e.id);
-                        if let Some(id) = tab_id {
-                            self.tab_list.borrow_mut().toggle_pin(id);
+                    let unpinned = {
+                        let mut shared = self.shared_tabs.borrow_mut();
+                        if let Some(list) = shared.lists.get_mut(ws_id) {
+                            let tab_id = list
+                                .entries()
+                                .iter()
+                                .find(|e| e.pinned_home_url.as_deref() == Some(norm))
+                                .map(|e| e.id);
+                            if let Some(id) = tab_id {
+                                list.toggle_pin(id);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+                    if unpinned {
+                        if self.active_workspace_id() == ws_id {
                             self.rebuild_tabs_model();
-                            self.save_session();
                         }
-                    } else if let Some(list) = self.inactive_tabs.borrow_mut().get_mut(ws_id) {
-                        let tab_id = list
-                            .entries()
-                            .iter()
-                            .find(|e| e.pinned_home_url.as_deref() == Some(norm))
-                            .map(|e| e.id);
-                        if let Some(id) = tab_id {
-                            list.toggle_pin(id);
-                        }
-                        self.save_inactive_session(ws_id);
+                        self.save_workspace_session(ws_id);
                     }
+                    self.save_workspace_and_sync_peers(ws_id);
                     self.sync_workspaces();
                     let filter = library.get_bookmarks_filter();
                     self.populate_bookmarks(filter.as_str());
@@ -1386,7 +1380,7 @@ impl BrowserApp {
         let url = input::note_url(note_id);
         if in_new_tab {
             self.open_tab(&url, true);
-        } else if let Some(existing_id) = self.tab_list.borrow().find_by_url(&url) {
+        } else if let Some(existing_id) = self.with_active_list(|list| list.find_by_url(&url)) {
             self.select_tab(existing_id);
         } else {
             self.navigate(&url);
@@ -1413,22 +1407,15 @@ impl BrowserApp {
 
         // Keep open tabs displaying this note in sync with its updated title.
         let note_url = input::note_url(&note_id);
-        {
-            let mut list = self.tab_list.borrow_mut();
-            let matching: Vec<TabId> = list
-                .entries()
+        let matching: Vec<TabId> = self.with_active_list(|list| {
+            list.entries()
                 .iter()
                 .filter(|e| e.url.eq_ignore_ascii_case(&note_url))
                 .map(|e| e.id)
-                .collect();
-            for tab_id in matching {
-                if let Some((idx, entry)) = list.update(tab_id, |e| e.title = display_title.clone())
-                {
-                    self.tabs.set_row_data(idx, self.to_tab_info(entry));
-                }
-            }
-            drop(list);
-            self.rebuild_sidebar_pinned_rows();
+                .collect()
+        });
+        for tab_id in matching {
+            self.update_row(tab_id, |e| e.title = display_title.clone());
         }
         self.sync_active(false);
 
@@ -1486,16 +1473,15 @@ impl BrowserApp {
         let note_url = input::note_url(note_id);
 
         // Close any tabs showing the deleted note (falling back to Notes list if it was the active tab).
-        let matching_tabs: Vec<TabId> = self
-            .tab_list
-            .borrow()
-            .entries()
-            .iter()
-            .filter(|e| e.url.eq_ignore_ascii_case(&note_url))
-            .map(|e| e.id)
-            .collect();
+        let matching_tabs: Vec<TabId> = self.with_active_list(|list| {
+            list.entries()
+                .iter()
+                .filter(|e| e.url.eq_ignore_ascii_case(&note_url))
+                .map(|e| e.id)
+                .collect()
+        });
         for tab_id in matching_tabs {
-            let is_only = self.tab_list.borrow().len() <= 1;
+            let is_only = self.with_active_list(|list| list.len() <= 1);
             if is_only {
                 self.navigate(InternalPage::Notes.url());
             } else {

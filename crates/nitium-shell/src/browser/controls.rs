@@ -50,7 +50,7 @@ impl BrowserApp {
     // -- Questions from the page ------------------------------------------------------
 
     pub(super) fn active_tab_id(&self) -> Option<TabId> {
-        self.tab_list.borrow().active_id()
+        self.active_tab_id.get()
     }
 
     pub(super) fn queue_dialog(&self, owner: DialogOwner, dialog: PageDialog) {

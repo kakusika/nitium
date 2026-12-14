@@ -10,6 +10,7 @@ mod navigation;
 mod pages;
 mod passwords;
 mod settings;
+mod shared;
 mod tabs;
 mod workspaces;
 
@@ -33,7 +34,7 @@ use nitium_webview::ime::ImeState;
 use nitium_core::input::{self, InternalPage};
 use nitium_store::notes::NotesStore;
 use nitium_store::profile::Profile;
-use nitium_store::session::{SavedWindowSession, SessionTab, startup_pages};
+use nitium_store::session::{SavedWindowView, SessionTab, load_open_windows, startup_pages};
 use nitium_settings::Settings;
 use nitium_store::settings::SettingsExt;
 use nitium_core::tabs::{TabEntry, TabList};
@@ -51,6 +52,7 @@ use crate::{
 use self::controls::Popup;
 use self::downloads::DownloadManager;
 use self::image_viewer::ImageViewerState;
+use self::shared::SharedWorkspaceTabs;
 
 pub(super) const MAX_SUGGESTIONS: usize = 8;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
@@ -242,11 +244,23 @@ impl BrowserHost {
     }
 }
 
+/// How a newly created window initializes its first displayed tab once its engine is ready.
+pub(crate) enum WindowInitMode {
+    /// First window started from CLI arguments or persisted workspace session.
+    PrimaryStartup {
+        tabs: Vec<SessionTab>,
+        active: usize,
+    },
+    /// Additional window opened via `Ctrl+N` or single-instance IPC URLs.
+    NewTabs { urls: Vec<String> },
+    /// Additional window restored from persisted `open_windows` (`SavedWindowView`).
+    RestoredView { active_tab: usize },
+}
+
 pub struct BrowserApp {
     pub(super) weak_self: Weak<BrowserApp>,
     pub(super) window_id: u32,
     pub(super) next_window_id: Rc<Cell<u32>>,
-    pub(super) is_secondary_window: bool,
     pub(super) parent_engine_owner: Option<Weak<BrowserApp>>,
     pub(super) peers: Rc<RefCell<Vec<Weak<BrowserApp>>>>,
     pub(super) host: BrowserHost,
@@ -261,28 +275,26 @@ pub struct BrowserApp {
     pub(super) engine_factory: EngineFactory,
     pub(super) engine_init_scheduled: Cell<bool>,
     pub(super) engine: RefCell<Option<Box<dyn WebEngine>>>,
-    /// Pure domain model for open tabs and the closed-tab stack.
-    pub(super) tab_list: RefCell<TabList>,
-    /// Slint view model mirrored from `tab_list`.
+    /// Authoritative workspace tab lists and live WebView ownership shared across all windows.
+    pub(super) shared_tabs: Rc<RefCell<SharedWorkspaceTabs>>,
+    /// The tab currently displayed in this window's viewport (future-ready for panes).
+    pub(super) active_tab_id: Cell<Option<TabId>>,
+    /// Slint view model mirrored from the active workspace's shared `TabList`.
     pub(super) tabs: Rc<VecModel<TabInfo>>,
     /// Flattened pinned-tree view model (Tomet section folders + pinned tabs) for the sidebar.
     pub(super) sidebar_pinned_rows: Rc<VecModel<SidebarPinnedRow>>,
     /// Collapsed folder keys (`"<workspace_id>:<folder_path>"`).
     pub(super) collapsed_folders: RefCell<HashSet<String>>,
-    /// Ordered in-memory workspaces and active workspace selection.
+    /// Ordered in-memory workspaces shared across all windows.
     pub(super) workspaces: Rc<RefCell<Workspaces>>,
-    /// Tab lists (including live WebViews) for inactive workspaces.
-    pub(super) inactive_tabs: RefCell<HashMap<String, TabList>>,
-    /// Workspaces whose persisted session / `.tmt` pinned tabs have been loaded in this run.
-    pub(super) loaded_workspaces: RefCell<HashSet<String>>,
+    /// This window's currently selected workspace ID (independent per window).
+    pub(super) active_workspace_id: RefCell<String>,
     /// Slint view model mirrored from `workspaces` (filtered by `workspace_query`).
     pub(super) workspaces_model: Rc<VecModel<WorkspaceInfo>>,
     /// Current filter text in the workspace switcher menu.
     pub(super) workspace_query: RefCell<String>,
-    /// Pages to open once the engine is up, and the index of the one to show.
-    pub(super) start_tabs: Vec<SessionTab>,
-    pub(super) start_active: usize,
-    pub(super) lazy_id_counter: Cell<u32>,
+    /// One-shot initialization payload consumed once the engine is ready.
+    pub(super) init_mode: RefCell<Option<WindowInitMode>>,
     /// Last time each loaded tab was active (used to discard idle background tabs).
     pub(super) tab_last_active: RefCell<HashMap<TabId, Instant>>,
     /// Inactivity timeout after which unpinned background tabs are discarded (`None` = disabled).
@@ -418,18 +430,43 @@ impl BrowserApp {
         )));
         let notes = profile.as_ref().map(NotesStore::load).unwrap_or_default();
         let workspaces = profile.as_ref().map(Workspaces::load).unwrap_or_default();
-        let active_workspace_id = workspaces.active_id().to_string();
-        let pinned_urls = workspaces.active().pinned_urls();
-        let startup = startup_pages(
+        let saved_views = if cli_args.is_empty() && settings.restore_session {
+            profile
+                .as_ref()
+                .map(load_open_windows)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let first_saved_view = saved_views
+            .first()
+            .filter(|view| workspaces.get(&view.workspace_id).is_some());
+        let active_workspace_id = first_saved_view
+            .map(|view| view.workspace_id.clone())
+            .unwrap_or_else(|| workspaces.active_id().to_string());
+        let pinned_urls = workspaces
+            .get(&active_workspace_id)
+            .map(nitium_store::workspaces::Workspace::pinned_urls)
+            .unwrap_or_default();
+        let mut startup = startup_pages(
             &cli_args,
             profile.as_ref(),
             &settings,
             &active_workspace_id,
             &pinned_urls,
         );
-        let mut tab_list = TabList::new();
-        if !startup.closed_urls.is_empty() {
-            tab_list.restore_closed_urls(startup.closed_urls);
+        if let Some(view) = first_saved_view
+            && !startup.tabs.is_empty()
+        {
+            startup.active = view.active_tab.min(startup.tabs.len() - 1);
+        }
+        let mut shared_tabs = SharedWorkspaceTabs::new();
+        {
+            let list = shared_tabs.list_mut(&active_workspace_id);
+            if !startup.closed_urls.is_empty() {
+                list.restore_closed_urls(startup.closed_urls);
+            }
+            shared_tabs.loaded.insert(active_workspace_id.clone());
         }
         let dark_mode = host.apply_theme(&tokens, &settings);
 
@@ -440,7 +477,6 @@ impl BrowserApp {
             weak_self: weak.clone(),
             window_id: 0,
             next_window_id: Rc::clone(&next_window_id),
-            is_secondary_window: false,
             parent_engine_owner: None,
             peers: Rc::clone(&peers),
             host,
@@ -455,18 +491,19 @@ impl BrowserApp {
             engine_factory,
             engine_init_scheduled: Cell::new(false),
             engine: RefCell::new(None),
-            tab_list: RefCell::new(tab_list),
+            shared_tabs: Rc::new(RefCell::new(shared_tabs)),
+            active_tab_id: Cell::new(None),
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
             collapsed_folders: RefCell::new(HashSet::new()),
             workspaces: Rc::new(RefCell::new(workspaces)),
-            inactive_tabs: RefCell::new(HashMap::new()),
-            loaded_workspaces: RefCell::new(HashSet::from([active_workspace_id])),
+            active_workspace_id: RefCell::new(active_workspace_id),
             workspaces_model: Rc::new(VecModel::default()),
             workspace_query: RefCell::new(String::new()),
-            start_tabs: startup.tabs,
-            start_active: startup.active,
-            lazy_id_counter: Cell::new(1_000_000),
+            init_mode: RefCell::new(Some(WindowInitMode::PrimaryStartup {
+                tabs: startup.tabs,
+                active: startup.active,
+            })),
             tab_last_active: RefCell::new(HashMap::new()),
             tab_discard_timeout: resolve_tab_discard_timeout(),
             dark_mode: Cell::new(dark_mode),
@@ -536,11 +573,11 @@ impl BrowserApp {
         this
     }
 
-    /// Installs an additional browser window sharing persistent stores, settings, downloads,
-    /// and the underlying web engine process with `primary`.
+    /// Installs an additional browser window sharing persistent stores, workspace tab lists,
+    /// settings, downloads, and the underlying web engine process with `peer`.
     #[allow(clippy::too_many_arguments)]
     pub fn install_additional<'a>(
-        primary: &Rc<Self>,
+        peer: &Rc<Self>,
         host: BrowserHost,
         browser: BrowserLogic<'a>,
         controls: PageControlsLogic<'a>,
@@ -552,33 +589,17 @@ impl BrowserApp {
         tokens: Tokens<'a>,
         urls: Vec<String>,
     ) -> Rc<Self> {
-        let search_url = primary.settings.borrow().search_url.clone();
-        let tabs: Vec<SessionTab> = if urls.is_empty() {
-            vec![SessionTab {
-                url: input::BLANK_URL.to_string(),
-                title: String::new(),
-                pinned_home_url: None,
-                custom_title: None,
-                note: None,
-            }]
+        let search_url = peer.settings.borrow().search_url.clone();
+        let resolved: Vec<String> = if urls.is_empty() {
+            vec![input::BLANK_URL.to_string()]
         } else {
             urls.into_iter()
-                .map(|raw| SessionTab {
-                    url: input::resolve(&raw, &search_url),
-                    title: String::new(),
-                    pinned_home_url: None,
-                    custom_title: None,
-                    note: None,
-                })
+                .map(|raw| input::resolve(&raw, &search_url))
                 .collect()
         };
-        let session = SavedWindowSession {
-            workspace_id: primary.workspaces.borrow().active_id().to_string(),
-            active_tab: 0,
-            tabs,
-        };
-        Self::install_additional_session(
-            primary,
+        let active_ws_id = peer.active_workspace_id();
+        Self::install_peer_window(
+            peer,
             host,
             browser,
             controls,
@@ -588,14 +609,15 @@ impl BrowserApp {
             image_viewer_ui,
             webview,
             tokens,
-            session,
+            active_ws_id,
+            WindowInitMode::NewTabs { urls: resolved },
         )
     }
 
-    /// Installs an additional browser window initialized from a [`SavedWindowSession`].
+    /// Installs an additional browser window restored from a persisted [`SavedWindowView`].
     #[allow(clippy::too_many_arguments)]
-    pub fn install_additional_session<'a>(
-        primary: &Rc<Self>,
+    pub fn install_restored_view<'a>(
+        peer: &Rc<Self>,
         host: BrowserHost,
         browser: BrowserLogic<'a>,
         controls: PageControlsLogic<'a>,
@@ -605,40 +627,60 @@ impl BrowserApp {
         image_viewer_ui: ImageViewerLogic<'a>,
         webview: WebviewLogic<'a>,
         tokens: Tokens<'a>,
-        session: SavedWindowSession,
+        view: SavedWindowView,
     ) -> Rc<Self> {
-        let window_id = primary.next_window_id.get();
-        primary.next_window_id.set(window_id + 1);
+        let active_ws_id = if peer.workspaces.borrow().get(&view.workspace_id).is_some() {
+            view.workspace_id
+        } else {
+            peer.active_workspace_id()
+        };
+        Self::install_peer_window(
+            peer,
+            host,
+            browser,
+            controls,
+            settings_ui,
+            library,
+            passwords_ui,
+            image_viewer_ui,
+            webview,
+            tokens,
+            active_ws_id,
+            WindowInitMode::RestoredView {
+                active_tab: view.active_tab,
+            },
+        )
+    }
 
-        let dark_mode = host.apply_theme(&tokens, &primary.settings.borrow());
-        let start_tabs: Vec<SessionTab> = if session.tabs.is_empty() {
-            vec![SessionTab {
-                url: input::BLANK_URL.to_string(),
-                title: String::new(),
-                pinned_home_url: None,
-                custom_title: None,
-                note: None,
-            }]
-        } else {
-            session.tabs
-        };
-        let start_active = session.active_tab.min(start_tabs.len().saturating_sub(1));
-        let active_ws_id = if session.workspace_id.is_empty() {
-            primary.workspaces.borrow().active_id().to_string()
-        } else {
-            session.workspace_id
-        };
+    #[allow(clippy::too_many_arguments)]
+    fn install_peer_window<'a>(
+        peer: &Rc<Self>,
+        host: BrowserHost,
+        browser: BrowserLogic<'a>,
+        controls: PageControlsLogic<'a>,
+        settings_ui: SettingsLogic<'a>,
+        library: LibraryLogic<'a>,
+        passwords_ui: PasswordsLogic<'a>,
+        image_viewer_ui: ImageViewerLogic<'a>,
+        webview: WebviewLogic<'a>,
+        tokens: Tokens<'a>,
+        active_ws_id: String,
+        init_mode: WindowInitMode,
+    ) -> Rc<Self> {
+        let window_id = peer.next_window_id.get();
+        peer.next_window_id.set(window_id + 1);
+
+        let dark_mode = host.apply_theme(&tokens, &peer.settings.borrow());
         let noop_factory: EngineFactory = Box::new(|_, _| {
-            Err("secondary window requires an active primary web engine".into())
+            Err("additional window requires an active web engine host".into())
         });
 
         let this = Rc::new_cyclic(|weak| Self {
             weak_self: weak.clone(),
             window_id,
-            next_window_id: Rc::clone(&primary.next_window_id),
-            is_secondary_window: true,
-            parent_engine_owner: Some(Rc::downgrade(primary)),
-            peers: Rc::clone(&primary.peers),
+            next_window_id: Rc::clone(&peer.next_window_id),
+            parent_engine_owner: Some(Rc::downgrade(peer)),
+            peers: Rc::clone(&peer.peers),
             host,
             browser: browser.as_weak(),
             controls: controls.as_weak(),
@@ -651,36 +693,34 @@ impl BrowserApp {
             engine_factory: noop_factory,
             engine_init_scheduled: Cell::new(false),
             engine: RefCell::new(None),
-            tab_list: RefCell::new(TabList::new()),
+            shared_tabs: Rc::clone(&peer.shared_tabs),
+            active_tab_id: Cell::new(None),
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
             collapsed_folders: RefCell::new(HashSet::new()),
-            workspaces: Rc::clone(&primary.workspaces),
-            inactive_tabs: RefCell::new(HashMap::new()),
-            loaded_workspaces: RefCell::new(HashSet::from([active_ws_id])),
+            workspaces: Rc::clone(&peer.workspaces),
+            active_workspace_id: RefCell::new(active_ws_id),
             workspaces_model: Rc::new(VecModel::default()),
             workspace_query: RefCell::new(String::new()),
-            start_tabs,
-            start_active,
-            lazy_id_counter: Cell::new(1_000_000 + window_id * 100_000),
+            init_mode: RefCell::new(Some(init_mode)),
             tab_last_active: RefCell::new(HashMap::new()),
-            tab_discard_timeout: primary.tab_discard_timeout,
+            tab_discard_timeout: peer.tab_discard_timeout,
             dark_mode: Cell::new(dark_mode),
-            profile: primary.profile.clone(),
-            settings: Rc::clone(&primary.settings),
-            bookmarks: Rc::clone(&primary.bookmarks),
-            bookmark_tree: Rc::clone(&primary.bookmark_tree),
+            profile: peer.profile.clone(),
+            settings: Rc::clone(&peer.settings),
+            bookmarks: Rc::clone(&peer.bookmarks),
+            bookmark_tree: Rc::clone(&peer.bookmark_tree),
             collapsed_collections: RefCell::new(HashSet::new()),
             collapsed_bookmark_workspaces: RefCell::new(HashSet::new()),
             masonry_column_count: Cell::new(3),
-            thumbnails: primary.thumbnails.clone(),
+            thumbnails: peer.thumbnails.clone(),
             thumbnail_images: RefCell::new(HashMap::new()),
-            thumbnail_fetching: Arc::clone(&primary.thumbnail_fetching),
-            history: Rc::clone(&primary.history),
-            downloads: Rc::clone(&primary.downloads),
-            favicons: Rc::clone(&primary.favicons),
+            thumbnail_fetching: Arc::clone(&peer.thumbnail_fetching),
+            history: Rc::clone(&peer.history),
+            downloads: Rc::clone(&peer.downloads),
+            favicons: Rc::clone(&peer.favicons),
             favicon_images: RefCell::new(HashMap::new()),
-            notes: Rc::clone(&primary.notes),
+            notes: Rc::clone(&peer.notes),
             dirty_notes: RefCell::new(HashSet::new()),
             note_autosave: slint::Timer::default(),
             autosave: slint::Timer::default(),
@@ -692,17 +732,29 @@ impl BrowserApp {
             file_pickers: RefCell::new(Vec::new()),
             color_picker: RefCell::new(None),
             color_hex_typed: Cell::new(false),
-            vault: Arc::clone(&primary.vault),
+            vault: Arc::clone(&peer.vault),
             current_page_url: Arc::new(Mutex::new(String::new())),
             image_viewer: Arc::new(Mutex::new(ImageViewerState::default())),
         });
-        primary.peers.borrow_mut().push(Rc::downgrade(&this));
+        peer.peers.borrow_mut().push(Rc::downgrade(&this));
+
+        {
+            let weak = Rc::downgrade(&this);
+            this.autosave
+                .start(slint::TimerMode::Repeated, AUTOSAVE_INTERVAL, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.discard_idle_tabs();
+                        this.save_all();
+                    }
+                });
+        }
 
         browser.set_tabs(ModelRc::from(this.tabs.clone()));
         browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
         browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
         controls.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
         settings_ui.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        this.rebuild_tabs_model();
         this.sync_workspaces();
         this.sync_settings_ui();
         this.sync_downloads_ui_local();
@@ -720,44 +772,75 @@ impl BrowserApp {
         this
     }
 
+    /// Returns this window's active workspace ID (falling back to the first workspace if removed).
+    pub(super) fn active_workspace_id(&self) -> String {
+        let id = self.active_workspace_id.borrow().clone();
+        let workspaces = self.workspaces.borrow();
+        if workspaces.get(&id).is_some() {
+            id
+        } else {
+            workspaces.active_id().to_string()
+        }
+    }
+
+    pub(super) fn relative_workspace_id(&self, delta: isize) -> Option<String> {
+        let workspaces = self.workspaces.borrow();
+        let list = workspaces.list();
+        if list.len() <= 1 {
+            return None;
+        }
+        let current_id = self.active_workspace_id.borrow();
+        let current_idx = list
+            .iter()
+            .position(|w| w.id == *current_id)
+            .unwrap_or(0) as isize;
+        let next = (current_idx + delta).rem_euclid(list.len() as isize) as usize;
+        list.get(next).map(|w| w.id.clone())
+    }
+
     /// Whether session restoration is enabled in user settings.
     pub fn restore_session_enabled(&self) -> bool {
         self.settings.borrow().restore_session
     }
 
-    fn snapshot_window_session(&self) -> SavedWindowSession {
-        let ws_id = self.workspaces.borrow().active_id().to_string();
-        let session =
-            nitium_store::session::Session::from_tab_list_for(&self.tab_list.borrow(), &ws_id);
-        SavedWindowSession {
+    fn snapshot_window_view(&self) -> SavedWindowView {
+        let ws_id = self.active_workspace_id();
+        let active_tab = self
+            .active_tab_id()
+            .and_then(|id| {
+                self.shared_tabs
+                    .borrow()
+                    .list(&ws_id)
+                    .and_then(|list| list.index_of(id))
+            })
+            .unwrap_or(0);
+        SavedWindowView {
             workspace_id: ws_id,
-            active_tab: session.active,
-            tabs: session.tabs,
+            active_tab,
         }
     }
 
-    /// Persists the list of currently open secondary windows to `session.db`.
-    pub fn save_secondary_windows(&self) {
+    /// Persists the list of all currently open window views to `session.db` (`open_windows`).
+    pub fn save_open_windows(&self) {
         let Some(profile) = &self.profile else {
             return;
         };
-        let peers: Vec<Rc<BrowserApp>> = {
+        let all_windows: Vec<Rc<BrowserApp>> = {
             let mut list = self.peers.borrow_mut();
             list.retain(|w| w.strong_count() > 0);
             list.iter().filter_map(Weak::upgrade).collect()
         };
-        let secondary: Vec<SavedWindowSession> = peers
+        let views: Vec<SavedWindowView> = all_windows
             .into_iter()
-            .filter(|p| p.is_secondary_window)
-            .map(|p| p.snapshot_window_session())
+            .map(|win| win.snapshot_window_view())
             .collect();
-        if let Err(err) = nitium_store::session::save_secondary_windows(profile, &secondary) {
-            eprintln!("nitium: cannot save secondary windows: {err}");
+        if let Err(err) = nitium_store::session::save_open_windows(profile, &views) {
+            eprintln!("nitium: cannot save open windows: {err}");
         }
     }
 
     /// Invokes `f` on every other live [`BrowserApp`] window in this process.
-    pub(super) fn for_each_peer(&self, f: impl Fn(&BrowserApp)) {
+    pub(super) fn for_each_peer(&self, mut f: impl FnMut(&BrowserApp)) {
         let peers: Vec<Rc<BrowserApp>> = {
             let mut list = self.peers.borrow_mut();
             list.retain(|w| w.strong_count() > 0);
@@ -770,20 +853,135 @@ impl BrowserApp {
         }
     }
 
-    /// Releases this window's tabs and detaches its engine handle when closing.
+    /// Finds another live [`BrowserApp`] window by its `window_id`.
+    pub(super) fn find_peer(&self, window_id: u32) -> Option<Rc<BrowserApp>> {
+        let mut list = self.peers.borrow_mut();
+        list.retain(|w| w.strong_count() > 0);
+        list.iter()
+            .filter_map(Weak::upgrade)
+            .find(|p| p.window_id == window_id)
+    }
+
+    /// Returns how many live browser windows currently exist in this process.
+    pub(super) fn live_window_count(&self) -> usize {
+        let mut list = self.peers.borrow_mut();
+        list.retain(|w| w.strong_count() > 0);
+        list.len()
+    }
+
+    /// Re-syncs tab models on every peer window currently viewing `ws_id`, and updates
+    /// workspace tab-count badges on all peers.
+    pub(super) fn sync_peers_for_workspace(&self, ws_id: &str) {
+        self.for_each_peer(|peer| {
+            if peer.active_workspace_id() == ws_id {
+                peer.rebuild_tabs_model();
+                peer.sync_active(false);
+            }
+            peer.sync_workspaces_local();
+        });
+    }
+
+    /// Releases this window's live WebViews back to lazy workspace tabs and detaches its engine
+    /// handle when closing.
+    ///
+    /// Under the synced-view model:
+    /// - Closing a non-last window keeps tabs in the workspace (converting this window's live
+    ///   WebViews back to lazy tabs, and cleaning up an untouched blank Start tab if it was the
+    ///   only thing shown here).
+    /// - Closing the last window saves all workspaces and preserves the last `open_windows`
+    ///   snapshot for the next startup.
     pub fn close_window_cleanup(&self) {
-        self.save_all();
+        self.flush_dirty_notes();
+        let remaining_peers: Vec<Rc<BrowserApp>> = {
+            let mut list = self.peers.borrow_mut();
+            list.retain(|w| w.strong_count() > 0);
+            list.iter()
+                .filter_map(Weak::upgrade)
+                .filter(|p| p.window_id != self.window_id)
+                .collect()
+        };
+
+        if remaining_peers.is_empty() {
+            // Last window: save all workspaces and the current open_windows snapshot before exit.
+            self.save_all();
+            self.with_engine(|engine| engine.close_window());
+            self.engine.borrow_mut().take();
+            self.peers.borrow_mut().clear();
+            return;
+        }
+
+        // Non-last window: clean up an untouched blank Start tab if this window was showing one
+        // and the workspace has other tabs.
+        let mut affected_workspaces: HashSet<String> = HashSet::new();
+        if let Some(active_id) = self.active_tab_id() {
+            let ws_id = self.active_workspace_id();
+            let should_drop_blank = {
+                let shared = self.shared_tabs.borrow();
+                shared.list(&ws_id).is_some_and(|list| {
+                    list.len() > 1
+                        && list.get(active_id).is_some_and(|e| {
+                            !e.is_pinned()
+                                && input::display_url(&e.url).is_empty()
+                                && !e.can_go_back
+                                && !e.can_go_forward
+                        })
+                })
+            };
+            let used_by_peer = remaining_peers
+                .iter()
+                .any(|p| p.active_tab_id() == Some(active_id));
+            if should_drop_blank && !used_by_peer {
+                let mut shared = self.shared_tabs.borrow_mut();
+                shared.list_mut(&ws_id).close(active_id);
+                shared.clear_live_owner(active_id);
+                drop(shared);
+                self.discard_tab_controls(active_id);
+                affected_workspaces.insert(ws_id);
+            }
+        }
+
+        // Convert every remaining live WebView owned by this window back into a lazy tab so it
+        // stays intact in its workspace and reloads transparently when selected in another window.
+        let owned_tabs = self.shared_tabs.borrow().tabs_owned_by(self.window_id);
+        for (ws_id, old_id) in owned_tabs {
+            let lazy_id = self.next_lazy_id();
+            {
+                let mut shared = self.shared_tabs.borrow_mut();
+                shared.clear_live_owner(old_id);
+                let list = shared.list_mut(&ws_id);
+                let was_active = list.get(old_id).is_some_and(|t| t.active);
+                if was_active {
+                    list.update(old_id, |t| t.active = false);
+                }
+                let discarded = list.discard_to_lazy(old_id, lazy_id).is_some();
+                if was_active && discarded {
+                    list.update(lazy_id, |t| t.active = true);
+                }
+            }
+            self.discard_tab_controls(old_id);
+            affected_workspaces.insert(ws_id);
+        }
+
+        self.active_tab_id.set(None);
         self.with_engine(|engine| engine.close_window());
         self.engine.borrow_mut().take();
         self.peers
             .borrow_mut()
             .retain(|w| w.upgrade().is_some_and(|p| p.window_id != self.window_id));
-        // If other windows remain open, persist the updated secondary-window set so an
-        // explicitly closed secondary window stays closed; if this was the last window,
-        // keep the last multi-window snapshot intact for next startup.
-        let remaining = self.peers.borrow().iter().filter(|w| w.strong_count() > 0).count();
-        if remaining > 0 {
-            self.save_secondary_windows();
+
+        for ws_id in &affected_workspaces {
+            for peer in &remaining_peers {
+                if peer.active_workspace_id() == *ws_id {
+                    peer.rebuild_tabs_model();
+                    peer.sync_active(false);
+                }
+                peer.sync_workspaces_local();
+            }
+        }
+
+        // Persist updated workspaces and the remaining open windows so the closed window stays closed.
+        if let Some(survivor) = remaining_peers.first() {
+            survivor.save_all();
         }
     }
 
@@ -1027,52 +1225,86 @@ impl BrowserApp {
     /// on exit; history and bookmarks are saved the moment they change.
     pub fn save_all(&self) {
         self.flush_dirty_notes();
-        self.save_session();
-        self.save_secondary_windows();
+        self.save_all_workspace_sessions();
+        self.save_open_windows();
     }
 
-    /// Saves the current workspace's open-tabs session to the profile once the engine has started.
+    /// Saves the active workspace's open-tabs session to the profile once the engine has started.
     pub(super) fn save_session(&self) {
-        if self.is_secondary_window {
-            return;
-        }
+        let workspace_id = self.active_workspace_id();
+        self.save_workspace_session(&workspace_id);
+    }
+
+    /// Saves a single workspace's open-tabs session to the profile.
+    pub(super) fn save_workspace_session(&self, workspace_id: &str) {
         let Some(profile) = &self.profile else {
             return;
         };
         // Without an engine no tab was ever opened; saving would wipe the last session.
-        if self.engine.borrow().is_some() {
-            let workspace_id = self.workspaces.borrow().active_id().to_string();
-            let session = nitium_store::session::Session::from_tab_list_for(&self.tab_list.borrow(), &workspace_id);
+        if self.engine.borrow().is_none() {
+            return;
+        }
+        let shared = self.shared_tabs.borrow();
+        if let Some(list) = shared.list(workspace_id) {
+            let session = nitium_store::session::Session::from_tab_list_for(list, workspace_id);
             if let Err(err) = session.save(profile) {
-                eprintln!("nitium: cannot save session: {err}");
+                eprintln!("nitium: cannot save session for workspace {workspace_id}: {err}");
             }
         }
     }
 
-    pub(super) fn save_inactive_session(&self, workspace_id: &str) {
+    /// Saves every loaded workspace's open-tabs session to the profile.
+    fn save_all_workspace_sessions(&self) {
         let Some(profile) = &self.profile else {
             return;
         };
-        if self.engine.borrow().is_some()
-            && let Some(list) = self.inactive_tabs.borrow().get(workspace_id)
-        {
+        if self.engine.borrow().is_none() {
+            return;
+        }
+        let shared = self.shared_tabs.borrow();
+        for (workspace_id, list) in &shared.lists {
+            if !shared.loaded.contains(workspace_id) {
+                continue;
+            }
             let session = nitium_store::session::Session::from_tab_list_for(list, workspace_id);
             if let Err(err) = session.save(profile) {
-                eprintln!("nitium: cannot save session: {err}");
+                eprintln!("nitium: cannot save session for workspace {workspace_id}: {err}");
             }
         }
     }
 
     // -- Shared helpers -----------------------------------------------------
 
+    /// Runs `f` with a read-only reference to the active workspace's shared [`TabList`].
+    pub(super) fn with_active_list<R>(&self, f: impl FnOnce(&TabList) -> R) -> R {
+        let ws_id = self.active_workspace_id();
+        let shared = self.shared_tabs.borrow();
+        if let Some(list) = shared.list(&ws_id) {
+            f(list)
+        } else {
+            let empty = TabList::new();
+            f(&empty)
+        }
+    }
+
+    /// Runs `f` with a mutable reference to the active workspace's shared [`TabList`].
+    pub(super) fn with_active_list_mut<R>(&self, f: impl FnOnce(&mut TabList) -> R) -> R {
+        let ws_id = self.active_workspace_id();
+        let mut shared = self.shared_tabs.borrow_mut();
+        f(shared.list_mut(&ws_id))
+    }
+
+    pub(super) fn active_tab_entry(&self) -> Option<TabEntry> {
+        let id = self.active_tab_id()?;
+        self.with_active_list(|list| list.get(id).cloned())
+    }
+
     pub(super) fn is_active(&self, tab: TabId) -> bool {
-        self.tab_list.borrow().is_active(tab)
+        self.active_tab_id.get() == Some(tab)
     }
 
     pub(super) fn is_active_internal_page(&self) -> bool {
-        self.tab_list
-            .borrow()
-            .active()
+        self.active_tab_entry()
             .is_some_and(|e| input::is_internal_url(&e.url))
     }
 
@@ -1092,34 +1324,44 @@ impl BrowserApp {
         self.host.scale_factor()
     }
 
-    /// Edits a tab's entry in `tab_list` (or in `inactive_tabs` if it belongs to a background
-    /// workspace), mirrors active-workspace changes to `tabs`, and refreshes the toolbar if it is
-    /// the active tab.
+    /// Edits a tab's entry in the shared workspace tab list, mirrors changes to every window
+    /// viewing that workspace, and refreshes the toolbar if it is the active tab.
     pub(super) fn update_row(&self, tab: TabId, edit: impl FnOnce(&mut TabEntry)) {
-        let in_active = self.tab_list.borrow().index_of(tab).is_some();
-        if in_active {
-            let updated = {
-                let mut list = self.tab_list.borrow_mut();
-                list.update(tab, edit)
-                    .map(|(index, entry)| (index, self.to_tab_info(entry), entry.active))
+        let ws_id = {
+            let mut shared = self.shared_tabs.borrow_mut();
+            let Some(ws_id) = shared.workspace_of(tab) else {
+                return;
             };
-            if let Some((index, row, active)) = updated {
-                let is_pinned = row.pinned;
-                self.tabs.set_row_data(index, row);
-                if is_pinned {
-                    self.rebuild_sidebar_pinned_rows();
-                }
-                if active {
-                    self.sync_active(false);
-                }
-            }
-            return;
+            shared.list_mut(&ws_id).update(tab, edit);
+            ws_id
+        };
+        if self.active_workspace_id() == ws_id {
+            self.refresh_tab_row_local(tab);
         }
-        let mut inactive = self.inactive_tabs.borrow_mut();
-        for list in inactive.values_mut() {
-            if list.index_of(tab).is_some() {
-                list.update(tab, edit);
-                break;
+        self.for_each_peer(|peer| {
+            if peer.active_workspace_id() == ws_id {
+                peer.refresh_tab_row_local(tab);
+            }
+        });
+    }
+
+    pub(super) fn refresh_tab_row_local(&self, tab: TabId) {
+        let updated = self.with_active_list(|list| {
+            list.index_of(tab)
+                .map(|index| (index, self.to_tab_info(&list.entries()[index])))
+        });
+        if let Some((index, row)) = updated {
+            let is_pinned = row.pinned;
+            if index < self.tabs.row_count() {
+                self.tabs.set_row_data(index, row);
+            } else {
+                self.rebuild_tabs_model();
+            }
+            if is_pinned {
+                self.rebuild_sidebar_pinned_rows();
+            }
+            if self.is_active(tab) {
+                self.sync_active(false);
             }
         }
     }
@@ -1127,8 +1369,7 @@ impl BrowserApp {
     /// Mirrors the active tab into the toolbar, address bar and window title.
     /// The address is left alone while the user is typing unless `force_address`.
     pub(super) fn sync_active(&self, force_address: bool) {
-        let active_entry = self.tab_list.borrow().active().cloned();
-        let Some(entry) = active_entry else {
+        let Some(entry) = self.active_tab_entry() else {
             return;
         };
         let Some(browser) = self.browser() else {

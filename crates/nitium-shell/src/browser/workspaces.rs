@@ -1,9 +1,10 @@
 //! Workspace switching, preloading, search, and `.tmt` persistence.
 
 use nitium_core::input::{self, BLANK_URL};
-use nitium_store::session::{Session, SessionTab, reconcile_workspace_session};
 use nitium_core::tabs::TabList;
+use nitium_store::session::{Session, SessionTab, reconcile_workspace_session};
 use nitium_store::workspaces::{Workspace, Workspaces};
+
 use crate::WorkspaceInfo;
 
 use super::BrowserApp;
@@ -11,12 +12,13 @@ use super::BrowserApp;
 impl BrowserApp {
     // -- Workspaces ---------------------------------------------------------
 
-    pub(super) fn sync_workspaces(&self) {
+    pub(super) fn sync_workspaces_local(&self) {
+        let active_id = self.active_workspace_id();
         let workspaces = self.workspaces.borrow();
-        let active_id = workspaces.active_id();
-        let active_name = workspaces.active().name.as_str();
-        let active_count = self.tab_list.borrow().len();
-        let inactive = self.inactive_tabs.borrow();
+        let active_name = workspaces
+            .get(&active_id)
+            .map_or("Default", |ws| ws.name.as_str());
+        let shared = self.shared_tabs.borrow();
         let query = self.workspace_query.borrow().trim().to_lowercase();
 
         let rows: Vec<WorkspaceInfo> = workspaces
@@ -29,11 +31,7 @@ impl BrowserApp {
             })
             .map(|ws| {
                 let is_active = ws.id == active_id;
-                let tab_count = if is_active {
-                    active_count
-                } else {
-                    inactive.get(&ws.id).map_or(0, TabList::len)
-                };
+                let tab_count = shared.list(&ws.id).map_or(0, TabList::len);
                 WorkspaceInfo {
                     id: ws.id.as_str().into(),
                     name: ws.name.as_str().into(),
@@ -42,10 +40,11 @@ impl BrowserApp {
                 }
             })
             .collect();
+        drop(shared);
         self.workspaces_model.set_vec(rows);
 
         if let Some(browser) = self.browser() {
-            browser.set_active_workspace_id(active_id.into());
+            browser.set_active_workspace_id(active_id.as_str().into());
             browser.set_active_workspace_name(active_name.into());
             if browser.get_active_page() == input::InternalPage::Bookmarks.id()
                 && let Some(library) = self.library()
@@ -56,27 +55,58 @@ impl BrowserApp {
         }
     }
 
+    pub(super) fn sync_workspaces(&self) {
+        self.sync_workspaces_local();
+    }
+
+    pub(super) fn sync_workspaces_all(&self) {
+        self.sync_workspaces_local();
+        self.for_each_peer(BrowserApp::sync_workspaces_local);
+    }
+
+    /// Ensures the active workspace has at least one tab and selects a tab for this window.
+    ///
+    /// When switching into a workspace already viewed by another window, prefers a tab not
+    /// currently displayed in a peer window if one exists; otherwise pulls the workspace's
+    /// remembered active tab (or creates a blank Start tab when empty).
     pub(super) fn activate_current_workspace_tab(&self) {
+        let ws_id = self.active_workspace_id();
+        self.ensure_workspace_loaded(&ws_id);
         self.rebuild_tabs_model();
-        if self.tab_list.borrow().is_empty() {
+
+        let is_empty = self.with_active_list(TabList::is_empty);
+        if is_empty {
             self.open_tab(BLANK_URL, true);
             return;
         }
-        let target_id = {
-            let list = self.tab_list.borrow();
-            list.active_id().or_else(|| list.id_at(0))
-        };
-        if let Some(target_id) = target_id {
-            let needs_load = self
-                .tab_list
-                .borrow()
-                .get(target_id)
-                .is_some_and(|e| !e.loaded && !input::is_internal_url(&e.url));
-            if needs_load {
-                self.select_tab(target_id);
-            } else {
-                self.show_tab(target_id, false);
+
+        // Collect tabs currently displayed in peer windows viewing this same workspace.
+        let mut peer_active = std::collections::HashSet::new();
+        self.for_each_peer(|peer| {
+            if peer.active_workspace_id() == ws_id
+                && let Some(id) = peer.active_tab_id()
+            {
+                peer_active.insert(id);
             }
+        });
+
+        let target_id = self.with_active_list(|list| {
+            // Prefer the workspace's remembered active tab if it isn't currently shown in a peer.
+            if let Some(id) = list.active_id()
+                && !peer_active.contains(&id)
+            {
+                return Some(id);
+            }
+            // Otherwise prefer any tab not shown in a peer window.
+            if let Some(entry) = list.entries().iter().find(|e| !peer_active.contains(&e.id)) {
+                return Some(entry.id);
+            }
+            // Fall back to the remembered active tab (will pull it to this window).
+            list.active_id().or_else(|| list.id_at(0))
+        });
+
+        if let Some(target_id) = target_id {
+            self.select_tab(target_id);
         }
     }
 
@@ -86,6 +116,12 @@ impl BrowserApp {
         {
             eprintln!("nitium: cannot save workspace {id}: {err}");
         }
+    }
+
+    /// Saves the workspace `.tmt` file and refreshes every peer window viewing `id`.
+    pub(super) fn save_workspace_and_sync_peers(&self, id: &str) {
+        self.save_workspace_file(id);
+        self.sync_peers_for_workspace(id);
     }
 
     pub(super) fn touch_workspace_mru(&self, id: &str) {
@@ -109,7 +145,9 @@ impl BrowserApp {
                 .and_then(|ws| ws.pinned_meta(home_url))
         {
             return (
-                ws_title.map(str::to_string).or_else(|| tab.custom_title.clone()),
+                ws_title
+                    .map(str::to_string)
+                    .or_else(|| tab.custom_title.clone()),
                 ws_note.map(str::to_string).or_else(|| tab.note.clone()),
             );
         }
@@ -146,9 +184,9 @@ impl BrowserApp {
     /// Loads lazy tab metadata (without creating live WebViews) for every inactive workspace
     /// so workspace tab counts are accurate immediately at startup.
     pub(super) fn preload_inactive_workspaces(&self) {
+        let active_id = self.active_workspace_id();
         let inactive_ids: Vec<String> = {
             let workspaces = self.workspaces.borrow();
-            let active_id = workspaces.active_id();
             workspaces
                 .list()
                 .iter()
@@ -157,20 +195,21 @@ impl BrowserApp {
                 .collect()
         };
         for id in inactive_ids {
-            let list = self.take_or_load_workspace_tabs(&id);
-            self.inactive_tabs.borrow_mut().insert(id, list);
+            self.ensure_workspace_loaded(&id);
         }
     }
 
-    pub(super) fn take_or_load_workspace_tabs(&self, id: &str) -> TabList {
-        if let Some(list) = self.inactive_tabs.borrow_mut().remove(id) {
-            return list;
-        }
-        if !self.loaded_workspaces.borrow_mut().insert(id.to_string()) {
-            return TabList::new();
+    /// Ensures workspace `id`'s persisted session and `.tmt` pinned tabs are loaded into
+    /// `shared_tabs` (no-op if already loaded).
+    pub(super) fn ensure_workspace_loaded(&self, id: &str) {
+        {
+            let mut shared = self.shared_tabs.borrow_mut();
+            if !shared.loaded.insert(id.to_string()) {
+                return;
+            }
         }
         let Some(profile) = &self.profile else {
-            return TabList::new();
+            return;
         };
         let restore_session = self.settings.borrow().restore_session;
         let session = if restore_session {
@@ -185,59 +224,73 @@ impl BrowserApp {
             .map(Workspace::pinned_urls)
             .unwrap_or_default();
         let reconciled = reconcile_workspace_session(session, &pinned_urls);
-        self.build_lazy_tab_list(reconciled)
+        let list = self.build_lazy_tab_list(reconciled);
+        self.shared_tabs
+            .borrow_mut()
+            .lists
+            .insert(id.to_string(), list);
     }
 
     pub(super) fn select_workspace(&self, id: &str) {
-        let old_active_id = {
-            let workspaces = self.workspaces.borrow();
-            if id == workspaces.active_id() || workspaces.get(id).is_none() {
-                return;
-            }
-            workspaces.active_id().to_string()
-        };
+        let old_active_id = self.active_workspace_id();
+        if id == old_active_id || self.workspaces.borrow().get(id).is_none() {
+            return;
+        }
 
-        self.save_session();
+        self.save_workspace_session(&old_active_id);
+        self.ensure_workspace_loaded(id);
 
-        let next_list = self.take_or_load_workspace_tabs(id);
-        let old_list = std::mem::replace(&mut *self.tab_list.borrow_mut(), next_list);
-        self.inactive_tabs
-            .borrow_mut()
-            .insert(old_active_id, old_list);
-        self.workspaces.borrow_mut().select(id);
+        *self.active_workspace_id.borrow_mut() = id.to_string();
+        self.active_tab_id.set(None);
         self.touch_workspace_mru(id);
 
         self.activate_current_workspace_tab();
-        self.sync_workspaces();
+        self.sync_workspaces_local();
+        self.save_open_windows();
     }
 
     pub(super) fn create_workspace(&self, name: &str) {
         let id = self.workspaces.borrow_mut().create(name).id.clone();
+        self.shared_tabs.borrow_mut().loaded.insert(id.clone());
         self.save_workspace_file(&id);
         self.select_workspace(&id);
+        self.for_each_peer(BrowserApp::sync_workspaces_local);
+    }
+
+    pub(super) fn handle_workspace_removed_in_peer(&self, removed_id: &str, fallback_id: &str) {
+        if self.active_workspace_id() == removed_id {
+            *self.active_workspace_id.borrow_mut() = fallback_id.to_string();
+            self.active_tab_id.set(None);
+            self.activate_current_workspace_tab();
+        }
+        self.sync_workspaces_local();
     }
 
     pub(super) fn remove_workspace(&self, id: &str) {
-        let was_active = self.workspaces.borrow().active_id() == id;
+        let was_active = self.active_workspace_id() == id;
         let Some(next_active_id) = self.workspaces.borrow_mut().remove(id) else {
             return;
         };
 
-        let removed_list = if was_active {
-            let next_list = self.take_or_load_workspace_tabs(&next_active_id);
-            std::mem::replace(&mut *self.tab_list.borrow_mut(), next_list)
-        } else {
-            self.inactive_tabs
-                .borrow_mut()
-                .remove(id)
-                .unwrap_or_default()
+        let removed_list = {
+            let mut shared = self.shared_tabs.borrow_mut();
+            shared.loaded.remove(id);
+            let list = shared.lists.remove(id).unwrap_or_default();
+            for entry in list.entries() {
+                shared.clear_live_owner(entry.id);
+            }
+            list
         };
-        self.loaded_workspaces.borrow_mut().remove(id);
 
         for entry in removed_list.entries() {
-            self.discard_tab_controls(entry.id);
             if entry.loaded {
+                // Close the live WebView on whichever window owns it (this window or a peer).
+                self.discard_tab_controls(entry.id);
                 self.with_engine(|engine| engine.close_tab(entry.id));
+                self.for_each_peer(|peer| {
+                    peer.discard_tab_controls(entry.id);
+                    peer.with_engine(|engine| engine.close_tab(entry.id));
+                });
             }
         }
 
@@ -251,14 +304,18 @@ impl BrowserApp {
         }
 
         if was_active {
+            *self.active_workspace_id.borrow_mut() = next_active_id.clone();
+            self.active_tab_id.set(None);
             self.touch_workspace_mru(&next_active_id);
             self.activate_current_workspace_tab();
         }
-        self.sync_workspaces();
+        self.sync_workspaces_local();
+        self.for_each_peer(|peer| peer.handle_workspace_removed_in_peer(id, &next_active_id));
+        self.save_open_windows();
     }
 
     pub(super) fn switch_workspace_relative(&self, delta: isize) {
-        if let Some(id) = self.workspaces.borrow().relative_id(delta).map(str::to_string) {
+        if let Some(id) = self.relative_workspace_id(delta) {
             self.select_workspace(&id);
         }
     }
@@ -266,7 +323,7 @@ impl BrowserApp {
     pub(super) fn rename_workspace(&self, id: &str, name: &str) {
         if self.workspaces.borrow_mut().rename(id, name) {
             self.save_workspace_file(id);
-            self.sync_workspaces();
+            self.sync_workspaces_all();
         }
     }
 
@@ -299,5 +356,4 @@ impl BrowserApp {
             self.sync_workspaces();
         }
     }
-
 }
