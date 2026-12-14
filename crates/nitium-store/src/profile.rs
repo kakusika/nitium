@@ -51,6 +51,10 @@ impl Profile {
         self.cache_dir.join("adblock")
     }
 
+    pub fn passwords_dir(&self) -> PathBuf {
+        self.cache_dir.join("passwords")
+    }
+
     pub fn settings_path(&self) -> PathBuf {
         self.dir.join("settings.ctmt")
     }

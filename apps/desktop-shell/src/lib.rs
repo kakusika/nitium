@@ -137,6 +137,11 @@ pub fn run_with_wgpu(
             move |_theme, is_dark| apply_backdrop(&weak, is_dark)
         })
         .on_pick_files(move |request, done| pick_files(weak.clone(), request, done))
+        .on_copy_text(|text| {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let _ = cb.set_text(text.to_string());
+            }
+        })
     });
     nitium_shell::browser::trace_startup("BrowserApp::install done");
 

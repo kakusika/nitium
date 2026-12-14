@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow, PasswordItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -215,4 +215,39 @@ export global LibraryLogic {
     callback edit-note-title(string);
     callback edit-note-body(string);
     callback delete-active-note();
+}
+
+/// Built-in Bitwarden / Vaultwarden password manager state and callbacks.
+export global PasswordsLogic {
+    in-out property <bool> popover-open: false;
+    /// "logged-out" | "needs-2fa" | "locked" | "unlocked"
+    in property <string> status: "logged-out";
+    in property <bool> busy: false;
+    in property <string> error-message: "";
+    in property <string> notice-message: "";
+    in property <int> match-count: 0;
+
+    in-out property <string> server-url: "";
+    in-out property <string> email: "";
+    in-out property <string> master-password: "";
+    in-out property <string> two-factor-code: "";
+    in property <string> two-factor-label: "Authenticator App (TOTP)";
+    in-out property <int> two-factor-provider: 0;
+
+    in-out property <string> search-query: "";
+    in property <[PasswordItem]> items;
+
+    callback toggle-popover();
+    callback login(string, string, string);
+    callback submit-two-factor(int, string);
+    callback cancel-two-factor();
+    callback unlock(string);
+    callback sync();
+    callback lock();
+    callback logout();
+    callback search(string);
+    callback autofill(string);
+    callback copy-username(string);
+    callback copy-password(string);
+    callback copy-totp(string);
 }

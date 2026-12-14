@@ -6,6 +6,7 @@ mod engine;
 mod favicons;
 mod navigation;
 mod pages;
+mod passwords;
 mod settings;
 mod tabs;
 mod workspaces;
@@ -14,8 +15,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use nitium_passwords::PasswordVault;
 
 use nitium_store::bookmarks::Bookmarks;
 use nitium_webview::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
@@ -36,8 +39,8 @@ use slint::{Global, Image, Model, ModelRc, VecModel};
 use nitium_webview::{DialogOwner, EngineFactory, WebEngine};
 
 use crate::{
-    BrowserLogic, LibraryLogic, MenuRow, PageControlsLogic, SettingsLogic, SidebarPinnedRow,
-    TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
+    BrowserLogic, LibraryLogic, MenuRow, PageControlsLogic, PasswordsLogic, SettingsLogic,
+    SidebarPinnedRow, TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
 };
 
 use self::controls::Popup;
@@ -96,6 +99,8 @@ pub struct BrowserHost {
     /// Asks the user for files (or folders) on the host's own terms, then hands the chosen
     /// paths to the callback (none: the user cancelled).
     pub pick_files: Rc<dyn Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>)>,
+    /// Copies plain text to the host OS clipboard.
+    pub copy_text: Rc<dyn Fn(&str)>,
 }
 
 impl BrowserHost {
@@ -112,6 +117,7 @@ impl BrowserHost {
             theme_applied: Rc::new(|_, _| {}),
             // A host without a file dialog leaves the page's selection as it was.
             pick_files: Rc::new(|_, done| done(Vec::new())),
+            copy_text: Rc::new(|_| {}),
         }
     }
 
@@ -146,6 +152,16 @@ impl BrowserHost {
         self
     }
 
+    /// Writes plain text to the host OS clipboard.
+    pub fn on_copy_text(mut self, copy: impl Fn(&str) + 'static) -> Self {
+        self.copy_text = Rc::new(copy);
+        self
+    }
+
+    pub fn copy_text(&self, text: &str) {
+        (self.copy_text)(text);
+    }
+
     /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
     /// dark.
     pub(super) fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
@@ -175,6 +191,7 @@ pub struct BrowserApp {
     controls: slint::Weak<PageControlsLogic<'static>>,
     settings_ui: slint::Weak<SettingsLogic<'static>>,
     library: slint::Weak<LibraryLogic<'static>>,
+    passwords_ui: slint::Weak<PasswordsLogic<'static>>,
     webview: slint::Weak<WebviewLogic<'static>>,
     tokens: slint::Weak<Tokens<'static>>,
     pub(super) engine_factory: EngineFactory,
@@ -233,6 +250,10 @@ pub struct BrowserApp {
     pub(super) color_picker: RefCell<Option<(TabId, PageColorPicker)>>,
     /// The last color change came from the hex field (so the field is not rewritten).
     pub(super) color_hex_typed: Cell<bool>,
+    /// Built-in Bitwarden / Vaultwarden password manager state.
+    pub(super) vault: Arc<Mutex<PasswordVault>>,
+    /// Active tab URL mirrored for background password sync refreshes.
+    pub(super) current_page_url: Arc<Mutex<String>>,
 }
 
 fn resolve_tab_discard_timeout() -> Option<Duration> {
@@ -263,6 +284,10 @@ impl BrowserApp {
         self.library.upgrade()
     }
 
+    pub fn passwords_ui(&self) -> Option<PasswordsLogic<'static>> {
+        self.passwords_ui.upgrade()
+    }
+
     pub fn webview(&self) -> Option<WebviewLogic<'static>> {
         self.webview.upgrade()
     }
@@ -280,6 +305,7 @@ impl BrowserApp {
         controls: PageControlsLogic<'a>,
         settings_ui: SettingsLogic<'a>,
         library: LibraryLogic<'a>,
+        passwords_ui: PasswordsLogic<'a>,
         webview: WebviewLogic<'a>,
         tokens: Tokens<'a>,
         cli_args: Vec<String>,
@@ -290,6 +316,9 @@ impl BrowserApp {
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let history = profile.as_ref().map(History::open).unwrap_or_default();
         let favicons = profile.as_ref().map(FaviconCache::open).unwrap_or_default();
+        let vault = Arc::new(Mutex::new(PasswordVault::open(
+            profile.as_ref().map(Profile::passwords_dir),
+        )));
         let notes = profile.as_ref().map(NotesStore::load).unwrap_or_default();
         let workspaces = profile.as_ref().map(Workspaces::load).unwrap_or_default();
         let active_workspace_id = workspaces.active_id().to_string();
@@ -314,6 +343,7 @@ impl BrowserApp {
             controls: controls.as_weak(),
             settings_ui: settings_ui.as_weak(),
             library: library.as_weak(),
+            passwords_ui: passwords_ui.as_weak(),
             webview: webview.as_weak(),
             tokens: tokens.as_weak(),
             engine_factory,
@@ -352,6 +382,8 @@ impl BrowserApp {
             file_pickers: RefCell::new(Vec::new()),
             color_picker: RefCell::new(None),
             color_hex_typed: Cell::new(false),
+            vault,
+            current_page_url: Arc::new(Mutex::new(String::new())),
         });
 
         {
@@ -373,11 +405,13 @@ impl BrowserApp {
         this.preload_inactive_workspaces();
         this.sync_workspaces();
         this.sync_settings_ui();
+        this.init_passwords_ui();
 
         Self::wire_browser_callbacks(&this, &browser);
         Self::wire_controls_callbacks(&this, &controls);
         Self::wire_settings_callbacks(&this, &settings_ui);
         Self::wire_library_callbacks(&this, &library);
+        Self::wire_passwords_callbacks(&this, &passwords_ui);
         Self::wire_webview_callbacks(&this, &webview);
 
         this
@@ -500,6 +534,28 @@ impl BrowserApp {
             on_edit_note_title(|title| this.edit_active_note(Some(title.to_string()), None)),
             on_edit_note_body(|body| this.edit_active_note(None, Some(body.to_string()))),
             on_delete_active_note(|| this.delete_active_note()),
+        });
+    }
+
+    fn wire_passwords_callbacks(this: &Rc<Self>, passwords: &PasswordsLogic<'_>) {
+        wire_callbacks!(passwords, this, {
+            on_toggle_popover(|| this.toggle_passwords_popover()),
+            on_login(|server, email, password| {
+                this.passwords_login(server.as_str(), email.as_str(), password.as_str())
+            }),
+            on_submit_two_factor(|provider, code| {
+                this.passwords_submit_two_factor(provider, code.as_str())
+            }),
+            on_cancel_two_factor(|| this.passwords_cancel_two_factor()),
+            on_unlock(|password| this.passwords_unlock(password.as_str())),
+            on_sync(|| this.passwords_sync()),
+            on_lock(|| this.passwords_lock()),
+            on_logout(|| this.passwords_logout()),
+            on_search(|query| this.passwords_search(query.as_str())),
+            on_autofill(|id| this.passwords_autofill(id.as_str())),
+            on_copy_username(|id| this.passwords_copy_username(id.as_str())),
+            on_copy_password(|id| this.passwords_copy_password(id.as_str())),
+            on_copy_totp(|id| this.passwords_copy_totp(id.as_str())),
         });
     }
 
@@ -664,5 +720,6 @@ impl BrowserApp {
         if force_address || !browser.get_address_focused() {
             browser.set_address(input::display_url(&entry.url).into());
         }
+        self.refresh_passwords_for_url(&entry.url);
     }
 }

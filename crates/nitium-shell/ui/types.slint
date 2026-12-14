@@ -69,3 +69,12 @@ export struct MenuRow {
     heading: bool,
     indented: bool,
 }
+
+export struct PasswordItem {
+    id: string,
+    name: string,
+    username: string,
+    has-totp: bool,
+    totp-code: string,
+    matched-site: bool,
+}

@@ -10,7 +10,7 @@ import {
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
-import { Tokens, Ground, TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BrowserLogic, Webview, WebviewLogic, LibraryLogic, PageControlsLogic, SettingsLogic } from "@nitium_shell";
+import { Tokens, Ground, TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BrowserLogic, Webview, WebviewLogic, LibraryLogic, PageControlsLogic, PasswordsLogic, SettingsLogic } from "@nitium_shell";
 import { BookmarksPage } from "pages/bookmarks.slint";
 import { HistoryPage } from "pages/history.slint";
 import { NotesPage } from "pages/notes.slint";
@@ -20,6 +20,7 @@ import { TabVisuals, BrowserTab, SidebarTab, SidebarFolderRow } from "components
 import { BrowserBar, FindBar } from "components/bars.slint";
 import { PageDialog, ColorDialog, MenuLayer } from "components/dialogs.slint";
 import { WorkspaceMenu, TabContextMenu, TabEditPopover, BookmarkPopover } from "components/menus.slint";
+import { PasswordsButton, PasswordsPopover } from "components/passwords.slint";
 import {
     LibraryNavButtons,
     NavButtons,
@@ -138,6 +139,10 @@ export component AppWindow inherits Window {
                 LibraryLogic.bookmark-popover-open = false;
                 return accept;
             }
+            if PasswordsLogic.popover-open && event.text == Key.Escape {
+                PasswordsLogic.popover-open = false;
+                return accept;
+            }
             if root.tab-menu-open && event.text == Key.Escape {
                 root.tab-menu-open = false;
                 return accept;
@@ -202,6 +207,10 @@ export component AppWindow inherits Window {
                             selected: BrowserLogic.bookmarked;
                             accessible-label: "Bookmark this page";
                             clicked => { LibraryLogic.open-bookmark-popover(); }
+                        }
+
+                        sidebar-passwords-button := PasswordsButton {
+                            ground: Ground.surface;
                         }
                     }
 
@@ -744,6 +753,10 @@ export component AppWindow inherits Window {
                             clicked => { LibraryLogic.open-bookmark-popover(); }
                         }
 
+                        toolbar-passwords-button := PasswordsButton {
+                            ground: Ground.surface;
+                        }
+
                         LibraryNavButtons {
                             ground: Ground.surface;
                         }
@@ -904,6 +917,18 @@ export component AppWindow inherits Window {
             ? (sidebar-star-button.absolute-position.y + sidebar-star-button.height)
             : (toolbar-star-button.absolute-position.y + toolbar-star-button.height)) + 4px;
         close => { LibraryLogic.bookmark-popover-open = false; }
+    }
+
+    if PasswordsLogic.popover-open: PasswordsPopover {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        anchor-x: root.vertical-mode ? sidebar-passwords-button.absolute-position.x : toolbar-passwords-button.absolute-position.x;
+        anchor-y: (root.vertical-mode
+            ? (sidebar-passwords-button.absolute-position.y + sidebar-passwords-button.height)
+            : (toolbar-passwords-button.absolute-position.y + toolbar-passwords-button.height)) + 4px;
+        close => { PasswordsLogic.popover-open = false; }
     }
 
     if root.dragging-tab: TabDragGhost {

@@ -15,6 +15,7 @@ origiri-theme = { workspace = true, features = ["os"] }
 origiri-windows = { workspace = true, features = ["backdrop"] }
 
 #= Crates.io
+arboard = { workspace = true }
 log = { workspace = true }
 rfd = { workspace = true }
 slint = { workspace = true }
