@@ -73,6 +73,7 @@ struct CefHost {
     scale_factor: f32,
     frame_rate: u32,
     dark_mode: bool,
+    user_data_dir: Option<PathBuf>,
     download_dir: Option<PathBuf>,
     script_req_map: HashMap<WebRequestId, u64>,
 }
@@ -170,6 +171,7 @@ impl CefHost {
             scale_factor: initial_scale,
             frame_rate: self.frame_rate,
             prefer_accelerated: transfer != FrameTransfer::CpuOnly,
+            user_data_dir: self.user_data_dir.clone(),
             devtools_protocol: true,
             handle_permission_requests: true,
             handle_auth_challenges: true,
@@ -408,8 +410,27 @@ impl CefHost {
                 }
             }
             HostCommand::ClearBrowsingData => {
-                if let Some(tab) = self.active_tab_mut() {
-                    let _ = tab.producer.delete_cookies(None, None);
+                // All tabs share one persistent RequestContext, so clearing via the active
+                // (or first available) tab clears the shared cookie jar, storage, and cache.
+                let target_id = self.active.or_else(|| self.tabs.keys().next().copied());
+                if let Some(tab_id) = target_id {
+                    let id1 = self.next_cdp_id;
+                    let id2 = id1 + 1;
+                    let id3 = id1 + 2;
+                    self.next_cdp_id += 3;
+                    if let Some(tab) = self.tabs.get_mut(&tab_id) {
+                        let _ = tab.producer.delete_cookies(None, None);
+                        let _ = tab.producer.send_devtools_message(&format!(
+                            r#"{{"id":{id1},"method":"Network.clearBrowserCookies"}}"#
+                        ));
+                        let _ = tab.producer.send_devtools_message(&format!(
+                            r#"{{"id":{id2},"method":"Network.clearBrowserCache"}}"#
+                        ));
+                        let _ = tab.producer.send_devtools_message(&format!(
+                            r#"{{"id":{id3},"method":"Storage.clearDataForOrigin","params":{{"origin":"*","storageTypes":"all"}}}}"#
+                        ));
+                        let _ = tab.producer.flush_cookies();
+                    }
                 }
             }
             HostCommand::MenuAction { tab, action } => match action {
@@ -752,6 +773,10 @@ impl CefHost {
     }
 
     fn shutdown(&mut self) {
+        let target_id = self.active.or_else(|| self.tabs.keys().next().copied());
+        if let Some(tab) = target_id.and_then(|id| self.tabs.get_mut(&id)) {
+            let _ = tab.producer.flush_cookies();
+        }
         let tabs: Vec<HostTab> = self.tabs.drain().map(|(_, t)| t).collect();
         for mut tab in tabs {
             let _ = tab.producer.close();
@@ -785,7 +810,8 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             scale_factor,
             frame_rate,
             dark_mode,
-        }, _)) => (width, height, scale_factor, frame_rate, dark_mode),
+            profile_dir,
+        }, _)) => (width, height, scale_factor, frame_rate, dark_mode, profile_dir),
         Ok(_) => {
             let _ = send_msg(
                 sock_fd,
@@ -802,6 +828,8 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         }
     };
 
+    let (width, height, scale_factor, frame_rate, dark_mode, init_profile_dir) = init;
+
     let cef_path = match resolve_cef_path() {
         Ok(p) => p,
         Err(message) => {
@@ -812,17 +840,27 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
     let sandbox = resolve_sandbox_mode();
 
     let mut rt_config = CefRuntimeConfig::new(&cef_path, sandbox);
-    let profile_dir = std::env::var("NITIUM_CEF_PROFILE")
-        .ok()
+    let cef_root = std::env::var_os("NITIUM_CEF_PROFILE")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+        .or_else(|| init_profile_dir.map(|d| d.join("cef")))
         .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .map(|cwd| cwd.join(".cache").join("cef-profile"))
+            nitium_core::profile::Profile::default_location().map(|p| p.engine_dir().join("cef"))
+        })
+        .map(|dir| {
+            if dir.is_absolute() {
+                dir
+            } else {
+                std::env::current_dir().map_or(dir.clone(), |cwd| cwd.join(dir))
+            }
         });
-    if let Some(dir) = profile_dir {
-        let _ = std::fs::create_dir_all(&dir);
-        rt_config.cache_path = Some(dir);
+    let user_data_dir = cef_root.as_ref().map(|root| root.join("default"));
+    if let Some(root) = cef_root {
+        let _ = std::fs::create_dir_all(&root);
+        if let Some(ud) = user_data_dir.as_ref() {
+            let _ = std::fs::create_dir_all(ud);
+        }
+        rt_config.cache_path = Some(root);
     }
 
     let runtime = match CefRuntime::initialize(rt_config) {
@@ -871,7 +909,6 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         }
     });
 
-    let (width, height, scale_factor, frame_rate, dark_mode) = init;
     let mut host = CefHost {
         sock: sock_fd,
         runtime,
@@ -888,6 +925,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         scale_factor,
         frame_rate: frame_rate.clamp(30, 240),
         dark_mode,
+        user_data_dir,
         download_dir,
         script_req_map: HashMap::new(),
     };

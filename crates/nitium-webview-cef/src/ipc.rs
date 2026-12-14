@@ -205,6 +205,8 @@ pub(crate) enum HostCommand {
         scale_factor: f32,
         frame_rate: u32,
         dark_mode: bool,
+        #[serde(default)]
+        profile_dir: Option<std::path::PathBuf>,
     },
     OpenTab {
         tab: TabId,

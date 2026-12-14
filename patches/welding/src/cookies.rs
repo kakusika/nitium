@@ -438,6 +438,15 @@ pub(crate) fn delete(
     Ok(())
 }
 
+#[cfg(feature = "cef-runtime")]
+pub(crate) fn flush(browser: &cef::Browser) -> Result<(), crate::error::WeldError> {
+    use cef::ImplCookieManager;
+
+    let manager = manager(browser)?;
+    let _ = manager.flush_store(None);
+    Ok(())
+}
+
 /// Return this browser's cookie manager, never CEF's process-global manager.
 ///
 /// Every CEF producer receives a distinct RequestContext. Going through the

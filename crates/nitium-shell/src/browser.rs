@@ -786,6 +786,7 @@ impl BrowserApp {
             viewport_height: height,
             scale_factor: scale,
             refresh_rate,
+            profile_dir: self.profile.as_ref().map(|p| p.engine_dir()),
             dark_mode: self.dark_mode.get(),
             remote_debugging: self.settings.borrow().remote_debugging,
         };

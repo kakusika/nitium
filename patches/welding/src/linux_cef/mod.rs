@@ -575,6 +575,19 @@ impl CefSurfaceProducer for LinuxCefProducer {
         }
     }
 
+    fn flush_cookies(&mut self) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            return crate::cookies::flush(&self.browser);
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            Err(WeldError::PlatformUnsupported(
+                "cookies require the cef-runtime feature",
+            ))
+        }
+    }
+
     fn set_visible(&mut self, visible: bool) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser.host() {

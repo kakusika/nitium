@@ -416,6 +416,7 @@ impl CefBrowser {
                 scale_factor: config.scale_factor,
                 frame_rate: config.refresh_rate,
                 dark_mode: config.dark_mode,
+                profile_dir: config.profile_dir,
             },
             None,
         )

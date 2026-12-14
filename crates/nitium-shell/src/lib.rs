@@ -128,6 +128,8 @@ pub struct EngineConfig {
     pub scale_factor: f32,
     /// Display refresh rate in Hz (used by engines to pace OSR rendering).
     pub refresh_rate: u32,
+    /// Persistent directory for engine state (cookies, web storage, cache).
+    pub profile_dir: Option<std::path::PathBuf>,
     pub dark_mode: bool,
     /// Accept Firefox DevTools connections (each one is confirmed through a
     /// [`DialogOwner::Browser`] dialog).

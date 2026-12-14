@@ -978,6 +978,14 @@ pub trait CefSurfaceProducer {
         ))
     }
 
+    /// Flush the cookie store to disk (best-effort; call before shutdown so
+    /// recently modified cookies are persisted).
+    fn flush_cookies(&mut self) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "cookies require the cef-runtime feature",
+        ))
+    }
+
     /// Update the browser's `windowless_frame_rate` at runtime.
     fn set_frame_rate(&mut self, _frame_rate: u32) -> Result<(), WeldError> {
         Err(WeldError::PlatformUnsupported(

@@ -52,6 +52,7 @@ impl ServoBrowser {
             scale_factor,
             dark_mode,
             remote_debugging,
+            ..
         } = config;
         let _ = rustls::crypto::ring::default_provider().install_default();
 
