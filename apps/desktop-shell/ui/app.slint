@@ -41,7 +41,7 @@ global TabVisuals {
         if info.url == "nitium://settings" { return TablerIcons.settings; }
         if info.url == "nitium://bookmarks" { return TablerIcons.bookmark; }
         if info.url == "nitium://history" { return TablerIcons.history; }
-        if info.url == "nitium://notes" { return TablerIcons.pencil; }
+        if info.url == "nitium://notes" || info.is-note { return TablerIcons.pencil; }
         return TablerIcons.world;
     }
 
@@ -93,25 +93,36 @@ component BrowserTab inherits Wash {
         HorizontalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
-            spacing: 0px;
+            spacing: Tokens.spacing-small;
 
-            TabLabel {
-                min-width: 0px;
-                ground: Ground.background;
-                tab: {
-                    id: "",
-                    title: root.label,
-                    icon: TabVisuals.icon(root.info),
-                    has-icon: true,
-                    badge: "",
-                };
-                current: root.info.active;
-                hovered: touch.has-hover;
+            if root.info.has-favicon && !root.info.loading: VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 16px;
+                    height: 16px;
+                    source: root.info.favicon;
+                    image-fit: contain;
+                }
             }
 
-            Rectangle {
+            if !(root.info.has-favicon && !root.info.loading): VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    source: TabVisuals.icon(root.info);
+                    colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+                }
+            }
+
+            Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
+                text: root.label;
+                color: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+                font-size: Tokens.font-size-small;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
 
@@ -127,7 +138,16 @@ component BrowserTab inherits Wash {
         }
     }
 
-    if root.info.pinned: Icon {
+    if root.info.pinned && root.info.has-favicon && !root.info.loading: Image {
+        width: 16px;
+        height: 16px;
+        x: round(((parent.width - self.width) / 2) / 1px) * 1px;
+        y: round(((parent.height - self.height) / 2) / 1px) * 1px;
+        source: root.info.favicon;
+        image-fit: contain;
+    }
+
+    if root.info.pinned && !(root.info.has-favicon && !root.info.loading): Icon {
         width: 16px;
         height: 16px;
         x: round(((parent.width - self.width) / 2) / 1px) * 1px;
@@ -195,7 +215,17 @@ component SidebarTab inherits Wash {
         padding-right: Tokens.spacing-small;
         spacing: Tokens.spacing-small;
 
-        VerticalLayout {
+        if root.info.has-favicon && !root.info.loading: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: root.info.favicon;
+                image-fit: contain;
+            }
+        }
+
+        if !(root.info.has-favicon && !root.info.loading): VerticalLayout {
             alignment: center;
             Icon {
                 width: 16px;
@@ -608,14 +638,11 @@ component WorkspaceMenu inherits Rectangle {
 
     property <length> row-height: Tokens.control-height + Tokens.spacing-small;
     property <length> search-height: Tokens.control-height + Tokens.spacing-small;
-    property <length> sep-height: Tokens.spacing-small * 2 + Tokens.border-width;
     property <int> visible-rows: max(1, BrowserLogic.workspaces.length);
     property <length> content-height: Tokens.spacing-small * 2
         + root.search-height
         + Tokens.spacing-small
-        + root.visible-rows * root.row-height
-        + root.sep-height
-        + root.row-height;
+        + root.visible-rows * root.row-height;
 
     function close-menu() {
         root.editing-id = "";
@@ -654,16 +681,35 @@ component WorkspaceMenu inherits Rectangle {
             padding: Tokens.spacing-small;
             spacing: Tokens.spacing-small;
 
-            // Search box (auto-focused on open).
-            TextField {
+            // Search box (auto-focused on open) + New workspace (+) button.
+            HorizontalLayout {
                 height: Tokens.control-height;
-                text <=> root.search-query;
-                placeholder-text: "Search workspaces...";
-                init => { self.focus(); }
-                edited => { BrowserLogic.workspace-search-changed(self.text); }
-                accepted => {
-                    BrowserLogic.workspace-search-accept(self.text);
-                    root.close-menu();
+                spacing: Tokens.spacing-small;
+
+                TextField {
+                    horizontal-stretch: 1;
+                    height: Tokens.control-height;
+                    text <=> root.search-query;
+                    placeholder-text: "Search workspaces...";
+                    init => { self.focus(); }
+                    edited => { BrowserLogic.workspace-search-changed(self.text); }
+                    accepted => {
+                        BrowserLogic.workspace-search-accept(self.text);
+                        root.close-menu();
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        ground: Ground.raised;
+                        icon: TablerIcons.plus;
+                        accessible-label: "New workspace";
+                        clicked => {
+                            BrowserLogic.create-workspace(root.search-query);
+                            root.close-menu();
+                        }
+                    }
                 }
             }
 
@@ -802,54 +848,6 @@ component WorkspaceMenu inherits Rectangle {
                                     accessible-label: "Remove workspace";
                                     clicked => { BrowserLogic.remove-workspace(ws.id); }
                                 }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        height: root.sep-height;
-                        Separator {
-                            ground: Ground.raised;
-                            y: (parent.height - self.height) / 2;
-                        }
-                    }
-
-                    Wash {
-                        height: root.row-height;
-                        ground: Ground.raised;
-                        border-radius: Tokens.corner-radius;
-                        highlighted: new-touch.has-hover;
-
-                        new-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                BrowserLogic.create-workspace(root.search-query);
-                                root.close-menu();
-                            }
-                        }
-
-                        HorizontalLayout {
-                            padding-left: Tokens.spacing-medium;
-                            padding-right: Tokens.spacing-medium;
-                            spacing: Tokens.spacing-small;
-
-                            VerticalLayout {
-                                alignment: center;
-                                Icon {
-                                    width: 14px;
-                                    height: 14px;
-                                    source: TablerIcons.plus;
-                                    colorize: Tokens.on(Ground.raised).text-secondary;
-                                }
-                            }
-
-                            Text {
-                                horizontal-stretch: 1;
-                                text: root.search-query != "" ? "New workspace \"\{root.search-query}\"" : "New workspace";
-                                color: Tokens.text-primary;
-                                font-size: Tokens.font-size-small;
-                                vertical-alignment: center;
-                                overflow: elide;
                             }
                         }
                     }
@@ -1342,40 +1340,87 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                Wash {
+                                HorizontalLayout {
                                     height: 32px;
-                                    ground: Ground.surface;
-                                    highlighted: new-tab-touch.has-hover;
-                                    accessible-role: button;
-                                    accessible-label: "New tab";
-                                    accessible-action-default => { BrowserLogic.new-tab(); }
+                                    spacing: 2px;
 
-                                    new-tab-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { BrowserLogic.new-tab(); }
-                                    }
+                                    Wash {
+                                        horizontal-stretch: 1;
+                                        height: 32px;
+                                        ground: Ground.surface;
+                                        highlighted: new-tab-touch.has-hover;
+                                        accessible-role: button;
+                                        accessible-label: "New tab";
+                                        accessible-action-default => { BrowserLogic.new-tab(); }
 
-                                    HorizontalLayout {
-                                        padding-left: Tokens.spacing-medium;
-                                        padding-right: Tokens.spacing-medium;
-                                        spacing: Tokens.spacing-small;
-
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Icon {
-                                                width: 16px;
-                                                height: 16px;
-                                                source: TablerIcons.plus;
-                                                colorize: new-tab-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
-                                            }
+                                        new-tab-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { BrowserLogic.new-tab(); }
                                         }
 
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: "New tab";
-                                            color: new-tab-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
-                                            font-size: Tokens.font-size-small;
-                                            vertical-alignment: center;
+                                        HorizontalLayout {
+                                            padding-left: Tokens.spacing-medium;
+                                            padding-right: Tokens.spacing-small;
+                                            spacing: Tokens.spacing-small;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Icon {
+                                                    width: 16px;
+                                                    height: 16px;
+                                                    source: TablerIcons.plus;
+                                                    colorize: new-tab-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+                                                }
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: "New tab";
+                                                color: new-tab-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+                                                font-size: Tokens.font-size-small;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    Wash {
+                                        horizontal-stretch: 1;
+                                        height: 32px;
+                                        ground: Ground.surface;
+                                        highlighted: new-note-touch.has-hover;
+                                        accessible-role: button;
+                                        accessible-label: "New note";
+                                        accessible-action-default => { BrowserLogic.create-note(); }
+
+                                        new-note-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { BrowserLogic.create-note(); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: Tokens.spacing-medium;
+                                            padding-right: Tokens.spacing-small;
+                                            spacing: Tokens.spacing-small;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Icon {
+                                                    width: 16px;
+                                                    height: 16px;
+                                                    source: TablerIcons.pencil;
+                                                    colorize: new-note-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+                                                }
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: "New note";
+                                                color: new-note-touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary;
+                                                font-size: Tokens.font-size-small;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
                                         }
                                     }
                                 }
@@ -1559,6 +1604,15 @@ export component AppWindow inherits Window {
                                 icon: TablerIcons.plus;
                                 accessible-label: "New tab";
                                 clicked => { BrowserLogic.new-tab(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: TablerIcons.pencil;
+                                accessible-label: "New note";
+                                clicked => { BrowserLogic.create-note(); }
                             }
                         }
 

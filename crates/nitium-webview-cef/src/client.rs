@@ -323,6 +323,19 @@ impl ClientUiState {
                 HostEvent::ClipboardWrite { text } => {
                     write_clipboard(&self.clipboard, &text);
                 }
+                HostEvent::Favicon {
+                    tab,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    (self.on_event)(BrowserEvent::Favicon {
+                        tab,
+                        width,
+                        height,
+                        rgba,
+                    });
+                }
                 HostEvent::Zoom { zoom } => {
                     self.current_zoom = zoom;
                 }

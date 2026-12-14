@@ -13,6 +13,7 @@ use nitium_core::controls::{
     ControlId, DeviceRect, DialogKind, FileRequest, PageColorPicker, PageDialog, PageFilePicker,
     PageMenu, PageSelect, Rgb, TabId,
 };
+use nitium_core::favicons::{self, FaviconCache};
 use nitium_core::find::{self, FindCommand};
 use nitium_core::history::History;
 use nitium_core::ime::{ImeAction, ImeState};
@@ -27,7 +28,7 @@ use nitium_core::unix_now;
 use nitium_core::workspaces::{Workspace, Workspaces};
 use nitium_core::zoom;
 use slint::platform::Key;
-use slint::{Global, Model, ModelRc, SharedString, VecModel};
+use slint::{Global, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::{
     BookmarkItem, BrowserEvent, BrowserLogic, DialogOwner, EngineConfig, EngineFactory,
@@ -197,6 +198,8 @@ pub struct BrowserApp {
     settings: RefCell<Settings>,
     bookmarks: RefCell<Bookmarks>,
     history: RefCell<History>,
+    favicons: FaviconCache,
+    favicon_images: RefCell<HashMap<String, Option<Image>>>,
     notes: RefCell<NotesStore>,
     dirty_notes: RefCell<HashSet<String>>,
     note_autosave: slint::Timer,
@@ -386,6 +389,7 @@ impl BrowserApp {
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let history = profile.as_ref().map(History::open).unwrap_or_default();
+        let favicons = profile.as_ref().map(FaviconCache::open).unwrap_or_default();
         let notes = profile.as_ref().map(NotesStore::load).unwrap_or_default();
         let workspaces = profile.as_ref().map(Workspaces::load).unwrap_or_default();
         let active_workspace_id = workspaces.active_id().to_string();
@@ -429,6 +433,8 @@ impl BrowserApp {
             settings: RefCell::new(settings),
             bookmarks: RefCell::new(bookmarks),
             history: RefCell::new(history),
+            favicons,
+            favicon_images: RefCell::new(HashMap::new()),
             notes: RefCell::new(notes),
             dirty_notes: RefCell::new(HashSet::new()),
             note_autosave: slint::Timer::default(),
@@ -1080,6 +1086,14 @@ impl BrowserApp {
                     }
                 }
             }
+            BrowserEvent::Favicon {
+                tab,
+                width,
+                height,
+                rgba,
+            } => {
+                self.handle_favicon(tab, width, height, rgba);
+            }
             BrowserEvent::Dialog { owner, dialog } => self.queue_dialog(owner, dialog),
             BrowserEvent::ContextMenu { tab, menu } => self.open_menu(tab, menu),
             BrowserEvent::SelectPopup { tab, select } => self.open_select(tab, select),
@@ -1190,7 +1204,7 @@ impl BrowserApp {
         let mut list = self.tab_list.borrow_mut();
         list.push(tab, url);
         let entry = list.get(tab).expect("just pushed");
-        self.tabs.push(to_tab_info(entry));
+        self.tabs.push(self.to_tab_info(entry));
         list.len()
     }
 
@@ -1198,7 +1212,7 @@ impl BrowserApp {
         let mut list = self.tab_list.borrow_mut();
         list.push_lazy(tab, url, title);
         let entry = list.get(tab).expect("just pushed");
-        self.tabs.push(to_tab_info(entry));
+        self.tabs.push(self.to_tab_info(entry));
         list.len()
     }
 
@@ -1206,7 +1220,7 @@ impl BrowserApp {
         let mut list = self.tab_list.borrow_mut();
         let index = list.push_pinned(tab, url, home_url);
         let entry = &list.entries()[index];
-        self.tabs.insert(index, to_tab_info(entry));
+        self.tabs.insert(index, self.to_tab_info(entry));
         list.len()
     }
 
@@ -1220,7 +1234,7 @@ impl BrowserApp {
         let mut list = self.tab_list.borrow_mut();
         let index = list.push_lazy_pinned(tab, url, title, home_url);
         let entry = &list.entries()[index];
-        self.tabs.insert(index, to_tab_info(entry));
+        self.tabs.insert(index, self.to_tab_info(entry));
         list.len()
     }
 
@@ -1230,7 +1244,7 @@ impl BrowserApp {
             .borrow()
             .entries()
             .iter()
-            .map(to_tab_info)
+            .map(|e| self.to_tab_info(e))
             .collect();
         self.tabs.set_vec(rows);
     }
@@ -1995,7 +2009,7 @@ impl BrowserApp {
             let updated = {
                 let mut list = self.tab_list.borrow_mut();
                 list.convert_to_internal(entry.id, new_id, page)
-                    .map(|(index, e)| (index, to_tab_info(e), e.id))
+                    .map(|(index, e)| (index, self.to_tab_info(e), e.id))
             };
             if let Some((index, row, target_id)) = updated {
                 self.tabs.set_row_data(index, row);
@@ -2024,7 +2038,7 @@ impl BrowserApp {
             let updated = {
                 let mut list = self.tab_list.borrow_mut();
                 list.convert_to_note(entry.id, new_id, &note_url, &title)
-                    .map(|(index, e)| (index, to_tab_info(e), e.id))
+                    .map(|(index, e)| (index, self.to_tab_info(e), e.id))
             };
             if let Some((index, row, target_id)) = updated {
                 self.tabs.set_row_data(index, row);
@@ -2044,7 +2058,7 @@ impl BrowserApp {
                 let updated = {
                     let mut list = self.tab_list.borrow_mut();
                     list.convert_to_web(entry.id, live_id, &url)
-                        .map(|(index, e)| (index, to_tab_info(e)))
+                        .map(|(index, e)| (index, self.to_tab_info(e)))
                 };
                 if let Some((index, row)) = updated {
                     self.tabs.set_row_data(index, row);
@@ -2807,7 +2821,7 @@ impl BrowserApp {
             let updated = {
                 let mut list = self.tab_list.borrow_mut();
                 list.update(tab, edit)
-                    .map(|(index, entry)| (index, to_tab_info(entry), entry.active))
+                    .map(|(index, entry)| (index, self.to_tab_info(entry), entry.active))
             };
             if let Some((index, row, active)) = updated {
                 self.tabs.set_row_data(index, row);
@@ -3045,6 +3059,9 @@ impl BrowserApp {
 
     fn clear_browsing_data(&self) {
         self.with_engine(|engine| engine.clear_browsing_data());
+        self.favicons.clear();
+        self.favicon_images.borrow_mut().clear();
+        self.rebuild_tabs_model();
         if let Some(browser) = self.browser() {
             browser.set_settings_status("Cookies and cache cleared.".into());
         }
@@ -3233,7 +3250,7 @@ impl BrowserApp {
             for tab_id in matching {
                 if let Some((idx, entry)) = list.update(tab_id, |e| e.title = display_title.clone())
                 {
-                    self.tabs.set_row_data(idx, to_tab_info(entry));
+                    self.tabs.set_row_data(idx, self.to_tab_info(entry));
                 }
             }
         }
@@ -3322,18 +3339,86 @@ impl BrowserApp {
             self.populate_history(filter.as_str());
         }
     }
-}
 
-fn to_tab_info(entry: &TabEntry) -> TabInfo {
-    TabInfo {
-        id: entry.id as i32,
-        title: entry.title.as_str().into(),
-        url: entry.url.as_str().into(),
-        loading: entry.loading,
-        active: entry.active,
-        can_go_back: entry.can_go_back,
-        can_go_forward: entry.can_go_forward,
-        pinned: entry.is_pinned(),
+    // -- Favicons ------------------------------------------------------------
+
+    fn resolve_favicon(&self, url: &str) -> Option<Image> {
+        let origin = favicons::origin_key(url)?;
+        if let Some(cached) = self.favicon_images.borrow().get(&origin) {
+            return cached.clone();
+        }
+        let image = self.favicons.get(&origin).map(|fav| {
+            let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                &fav.rgba, fav.width, fav.height,
+            );
+            Image::from_rgba8(buf)
+        });
+        self.favicon_images
+            .borrow_mut()
+            .insert(origin, image.clone());
+        image
+    }
+
+    fn handle_favicon(&self, tab: TabId, width: u32, height: u32, rgba: Vec<u8>) {
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return;
+        }
+        let current_url = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .map(|entry| entry.url.clone())
+            .or_else(|| {
+                self.inactive_tabs
+                    .borrow()
+                    .values()
+                    .find_map(|list| list.get(tab).map(|entry| entry.url.clone()))
+            });
+        let Some(origin) = current_url.as_deref().and_then(favicons::origin_key) else {
+            return;
+        };
+
+        self.favicons.put(&origin, width, height, &rgba);
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
+        let image = Image::from_rgba8(buf);
+        self.favicon_images
+            .borrow_mut()
+            .insert(origin.clone(), Some(image));
+
+        // Refresh every visible tab in the active workspace sharing this origin.
+        let updates: Vec<(usize, TabInfo)> = {
+            let list = self.tab_list.borrow();
+            list.entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| favicons::origin_key(&entry.url).as_deref() == Some(&origin))
+                .map(|(index, entry)| (index, self.to_tab_info(entry)))
+                .collect()
+        };
+        for (index, info) in updates {
+            self.tabs.set_row_data(index, info);
+        }
+    }
+
+    fn to_tab_info(&self, entry: &TabEntry) -> TabInfo {
+        let favicon = self.resolve_favicon(&entry.url);
+        let has_favicon = favicon.is_some();
+        TabInfo {
+            id: entry.id as i32,
+            title: entry.title.as_str().into(),
+            url: entry.url.as_str().into(),
+            loading: entry.loading,
+            active: entry.active,
+            can_go_back: entry.can_go_back,
+            can_go_forward: entry.can_go_forward,
+            pinned: entry.is_pinned(),
+            is_note: input::parse_note_id(&entry.url).is_some(),
+            has_favicon,
+            favicon: favicon.unwrap_or_default(),
+        }
     }
 }
 

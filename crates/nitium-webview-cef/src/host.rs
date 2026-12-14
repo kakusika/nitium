@@ -832,6 +832,18 @@ impl CefHost {
                             });
                         }
                     }
+                    CefSurfaceEvent::Favicon {
+                        width,
+                        height,
+                        rgba,
+                    } => {
+                        tab_events.push(HostEvent::Favicon {
+                            tab: tab_id,
+                            width,
+                            height,
+                            rgba,
+                        });
+                    }
                     CefSurfaceEvent::ProducerFailed { message } => {
                         eprintln!("nitium-cef-host: tab {tab_id} producer failed: {message}");
                     }

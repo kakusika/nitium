@@ -358,6 +358,12 @@ pub(crate) enum HostEvent {
     ClipboardWrite {
         text: String,
     },
+    Favicon {
+        tab: TabId,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     Zoom {
         zoom: f32,
     },

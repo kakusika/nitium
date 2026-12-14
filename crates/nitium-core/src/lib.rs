@@ -5,6 +5,7 @@
 
 pub mod bookmarks;
 pub mod controls;
+pub mod favicons;
 pub mod find;
 pub mod history;
 pub mod ime;

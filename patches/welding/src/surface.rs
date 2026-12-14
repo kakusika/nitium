@@ -99,6 +99,12 @@ pub enum CefSurfaceEvent {
         id: WebRequestId,
         result: Result<Vec<Cookie>, String>,
     },
+    /// Decoded RGBA8 site favicon bitmap (at most 32x32) downloaded by CEF.
+    Favicon {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
 }
 
 /// Shared callback queue used by every platform producer.

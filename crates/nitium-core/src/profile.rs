@@ -11,24 +11,40 @@ pub const PROFILE_DIR_ENV: &str = "NITIUM_PROFILE_DIR";
 #[derive(Debug, Clone)]
 pub struct Profile {
     dir: PathBuf,
+    cache_dir: PathBuf,
 }
 
 impl Profile {
     pub fn from_dir(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        let dir = dir.into();
+        Self {
+            cache_dir: dir.clone(),
+            dir,
+        }
     }
 
-    /// `$NITIUM_PROFILE_DIR`, else the platform data directory (e.g. `~/.local/share/nitium`).
+    /// `$NITIUM_PROFILE_DIR`, else the platform data directory (e.g. `~/.local/share/nitium`)
+    /// paired with the platform cache directory (e.g. `~/.cache/nitium`).
     pub fn default_location() -> Option<Self> {
         if let Some(dir) = std::env::var_os(PROFILE_DIR_ENV).filter(|d| !d.is_empty()) {
             return Some(Self::from_dir(dir));
         }
-        ProjectDirs::from("dev", "origiri", "nitium")
-            .map(|dirs| Self::from_dir(dirs.data_dir().to_path_buf()))
+        ProjectDirs::from("dev", "origiri", "nitium").map(|dirs| Self {
+            dir: dirs.data_dir().to_path_buf(),
+            cache_dir: dirs.cache_dir().to_path_buf(),
+        })
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    pub fn favicons_path(&self) -> PathBuf {
+        self.cache_dir.join("favicons.db")
     }
 
     pub fn settings_path(&self) -> PathBuf {

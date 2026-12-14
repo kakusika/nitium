@@ -632,6 +632,71 @@ impl WeldLoadHandler {
 
 // ── Display handler ───────────────────────────────────────────────────────
 
+cef::wrap_download_image_callback! {
+    struct WeldFaviconDownloadCallback {
+        events: Arc<crate::surface::WebEventQueue>,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&cef::CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut cef::Image>,
+        ) {
+            crate::callback_boundary(|| {
+                let Some(image) = image else {
+                    return;
+                };
+                let mut w: ::std::os::raw::c_int = 0;
+                let mut h: ::std::os::raw::c_int = 0;
+                let Some(bin) = image.as_bitmap(
+                    1.0,
+                    cef::ColorType::RGBA_8888,
+                    cef::AlphaType::POSTMULTIPLIED,
+                    Some(&mut w),
+                    Some(&mut h),
+                ) else {
+                    return;
+                };
+                if w <= 0 || h <= 0 || w > 64 || h > 64 {
+                    return;
+                }
+                let size = bin.size();
+                let expected = (w as usize) * (h as usize) * 4;
+                if size == 0 || size != expected {
+                    return;
+                }
+                let mut rgba = vec![0u8; size];
+                let copied = bin.data(Some(&mut rgba), 0);
+                if copied == expected {
+                    self.events.push(CefSurfaceEvent::Favicon {
+                        width: w as u32,
+                        height: h as u32,
+                        rgba,
+                    });
+                }
+            })
+        }
+    }
+}
+
+fn first_string_in_list(list: &mut cef::CefStringList) -> Option<String> {
+    let ptr: *mut cef::sys::_cef_string_list_t = list.into();
+    let ptr = unsafe { ptr.as_mut()? };
+    let count = unsafe { cef::sys::cef_string_list_size(ptr) };
+    for i in 0..count {
+        let mut raw = unsafe { std::mem::zeroed() };
+        if unsafe { cef::sys::cef_string_list_value(ptr, i, &mut raw) } > 0 {
+            let s = cef::CefString::from(std::ptr::from_ref(&raw)).to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
 cef::wrap_display_handler! {
     pub(super) struct WeldDisplayHandler {
         inner: WeldRenderHandlerInner,
@@ -652,6 +717,27 @@ cef::wrap_display_handler! {
                     crate::surface::NavigationEvent::AddressChanged { url }
                 );
 
+            })
+        }
+
+        fn on_favicon_urlchange(
+            &self,
+            browser: Option<&mut cef::Browser>,
+            icon_urls: Option<&mut cef::CefStringList>,
+        ) {
+            crate::callback_boundary(|| {
+                let (Some(browser), Some(list)) = (browser, icon_urls) else {
+                    return;
+                };
+                let Some(url_str) = first_string_in_list(list) else {
+                    return;
+                };
+                let Some(host) = browser.host() else {
+                    return;
+                };
+                let url = cef::CefString::from(url_str.as_str());
+                let mut cb = WeldFaviconDownloadCallback::new(Arc::clone(&self.inner.events));
+                host.download_image(Some(&url), 1, 32, 0, Some(&mut cb));
             })
         }
 

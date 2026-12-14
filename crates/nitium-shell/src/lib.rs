@@ -72,6 +72,13 @@ pub enum BrowserEvent {
     /// The page wants a different mouse cursor. `cursor` is a CSS cursor name that maps
     /// onto Slint's `MouseCursor` (`"default"`, `"pointer"`, `"text"`, `"ew-resize"`, …).
     Cursor { tab: TabId, cursor: &'static str },
+    /// A decoded RGBA8 site favicon bitmap downloaded for `tab`.
+    Favicon {
+        tab: TabId,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
 }
 
 /// Who asked a [`BrowserEvent::Dialog`] question, which decides when it is on screen.
