@@ -223,6 +223,36 @@ impl History {
         )
     }
 
+    /// Returns the most visited unique-host sites for the Start Page, up to `limit`.
+    pub fn top_sites(&self, limit: usize) -> Vec<HistoryEntry> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let fetch = i64::try_from(limit.saturating_mul(5)).unwrap_or(i64::MAX);
+        let candidates = self.query_entries(
+            "SELECT url, title, visits, last_visit
+             FROM history
+             ORDER BY visits DESC, last_visit DESC
+             LIMIT ?1",
+            params![fetch],
+        );
+        let mut seen_hosts = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(limit);
+        for entry in candidates {
+            let host = url::Url::parse(&entry.url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_else(|| entry.url.clone());
+            if seen_hosts.insert(host) {
+                out.push(entry);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     /// Deletes all recorded history entries.
     pub fn clear(&mut self) {
         if let Err(err) = self.conn.execute("DELETE FROM history", []) {

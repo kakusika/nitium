@@ -226,10 +226,15 @@ impl BrowserApp {
                 let url_for_iv = url.clone();
                 self.update_row(tab, |entry| entry.url = url);
                 if self.is_active(tab) {
-                    if self.should_open_in_image_viewer(&url_for_iv) {
+                    if input::display_url(&url_for_iv).is_empty() {
+                        if let Some(browser) = self.browser() {
+                            browser.set_active_page("start".into());
+                        }
+                        self.populate_start_page();
+                    } else if self.should_open_in_image_viewer(&url_for_iv) {
                         self.open_image_viewer(&url_for_iv);
                     } else if let Some(browser) = self.browser()
-                        && browser.get_active_page() == "image"
+                        && matches!(browser.get_active_page().as_str(), "image" | "start")
                     {
                         browser.set_active_page(slint::SharedString::new());
                     }

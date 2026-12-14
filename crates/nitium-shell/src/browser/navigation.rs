@@ -126,6 +126,11 @@ impl BrowserApp {
             return;
         }
 
+        if let Some(browser) = self.browser()
+            && browser.get_active_page() == "start"
+        {
+            browser.set_active_page(SharedString::new());
+        }
         self.with_engine(|engine| engine.load_url(&url));
         if let Some(browser) = self.browser() {
             browser.invoke_focus_content();

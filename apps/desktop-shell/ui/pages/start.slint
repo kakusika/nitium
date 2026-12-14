@@ -1,0 +1,428 @@
+import { ScrollView } from "std-widgets.slint";
+import {
+    ActionButton,
+    Raised,
+    TextField,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import {
+    Tokens,
+    Ground,
+    StartSiteItem,
+    BrowserLogic,
+    LibraryLogic,
+} from "@nitium_shell";
+
+component TopSiteTile inherits Rectangle {
+    in property <StartSiteItem> info;
+    callback open();
+
+    height: 84px;
+    background: tile-touch.has-hover ? Tokens.surface-raised : Tokens.surface;
+    border-radius: Tokens.corner-radius;
+    border-width: 1px;
+    border-color: tile-touch.has-hover ? Tokens.accent : Tokens.on(Ground.surface).border;
+    clip: true;
+
+    tile-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+
+    VerticalLayout {
+        padding: Tokens.spacing-medium;
+        spacing: Tokens.spacing-small;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            if root.info.has-favicon: Image {
+                width: 24px;
+                height: 24px;
+                source: root.info.favicon;
+                image-fit: contain;
+            }
+            if !root.info.has-favicon: Icon {
+                width: 22px;
+                height: 22px;
+                source: TablerIcons.world;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        Text {
+            text: root.info.title;
+            color: Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            font-weight: 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.info.domain;
+            color: Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component StartPage inherits Rectangle {
+    background: Tokens.background;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 64px;
+            padding-bottom: Tokens.spacing-large * 2;
+            padding-left: Tokens.spacing-large;
+            padding-right: Tokens.spacing-large;
+
+            VerticalLayout {
+                width: min(720px, root.width - Tokens.spacing-large * 2);
+                spacing: Tokens.spacing-large * 1.5;
+                alignment: start;
+
+                // 1. Brand & active workspace pill
+                VerticalLayout {
+                    spacing: Tokens.spacing-small;
+                    alignment: center;
+
+                    Text {
+                        text: "Nitium";
+                        color: Tokens.text-primary;
+                        font-size: 32px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 24px;
+                            width: ws-pill.preferred-width;
+                            background: Tokens.surface;
+                            border-radius: Tokens.corner-radius;
+                            border-width: 1px;
+                            border-color: Tokens.on(Ground.surface).border;
+
+                            ws-pill := HorizontalLayout {
+                                padding-left: Tokens.spacing-medium;
+                                padding-right: Tokens.spacing-medium;
+                                spacing: Tokens.spacing-small;
+
+                                Text {
+                                    text: BrowserLogic.active-workspace-name;
+                                    color: Tokens.on(Ground.surface).text-secondary;
+                                    font-size: Tokens.font-size-small;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Centered hero search / URL bar + live suggestions
+                VerticalLayout {
+                    spacing: Tokens.spacing-small;
+
+                    FocusScope {
+                        height: 46px;
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if start-input.has-focus {
+                                if event.text == Key.DownArrow && LibraryLogic.start-suggestions.length > 0 {
+                                    LibraryLogic.start-suggestion-index = min(
+                                        LibraryLogic.start-suggestions.length - 1,
+                                        LibraryLogic.start-suggestion-index + 1,
+                                    );
+                                    return accept;
+                                }
+                                if event.text == Key.UpArrow && LibraryLogic.start-suggestions.length > 0 {
+                                    LibraryLogic.start-suggestion-index = max(
+                                        -1,
+                                        LibraryLogic.start-suggestion-index - 1,
+                                    );
+                                    return accept;
+                                }
+                                if event.text == Key.Escape && LibraryLogic.start-suggestions.length > 0 {
+                                    LibraryLogic.filter-start-suggestions("");
+                                    return accept;
+                                }
+                            }
+                            reject
+                        }
+
+                        start-input := TextField {
+                            width: 100%;
+                            height: 46px;
+                            text <=> LibraryLogic.start-query;
+                            placeholder-text: "Search the web or enter a URL...";
+                            init => { self.focus(); }
+                            edited(q) => { LibraryLogic.filter-start-suggestions(q); }
+                            accepted => {
+                                if LibraryLogic.start-suggestion-index >= 0
+                                    && LibraryLogic.start-suggestion-index < LibraryLogic.start-suggestions.length
+                                {
+                                    BrowserLogic.navigate(
+                                        LibraryLogic.start-suggestions[LibraryLogic.start-suggestion-index].url,
+                                    );
+                                } else {
+                                    BrowserLogic.navigate(LibraryLogic.start-query);
+                                }
+                            }
+                        }
+                    }
+
+                    if LibraryLogic.start-suggestions.length > 0: Raised {
+                        width: 100%;
+                        height: sugg-col.preferred-height;
+                        clip: true;
+
+                        sugg-col := VerticalLayout {
+                            padding: Tokens.spacing-small;
+                            spacing: 2px;
+
+                            for s[idx] in LibraryLogic.start-suggestions: Wash {
+                                height: 34px;
+                                ground: Ground.raised;
+                                selected: idx == LibraryLogic.start-suggestion-index;
+                                highlighted: s-touch.has-hover;
+                                border-radius: Tokens.corner-radius;
+
+                                s-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { BrowserLogic.navigate(s.url); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: Tokens.spacing-medium;
+                                    padding-right: Tokens.spacing-medium;
+                                    spacing: Tokens.spacing-medium;
+
+                                    Text {
+                                        text: s.title != "" ? s.title : s.url;
+                                        color: Tokens.text-primary;
+                                        font-size: Tokens.font-size-small;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: s.url;
+                                        color: Tokens.on(Ground.raised).text-secondary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Top Sites grid (4 columns x up to 2 rows)
+                if LibraryLogic.start-top-sites.length > 0: VerticalLayout {
+                    spacing: Tokens.spacing-medium;
+
+                    Text {
+                        text: "Top Sites";
+                        color: Tokens.on(Ground.background).text-secondary;
+                        font-size: Tokens.font-size-small;
+                        font-weight: 600;
+                    }
+
+                    sites-grid := Rectangle {
+                        property <length> gutter: Tokens.spacing-medium;
+                        property <int> cols: min(4, max(2, floor((self.width + self.gutter) / 160px)));
+                        property <length> tile-w: (self.width - (self.cols - 1) * self.gutter) / self.cols;
+                        property <int> rows: ceil(LibraryLogic.start-top-sites.length / self.cols);
+                        height: self.rows * (84px + self.gutter) - self.gutter;
+
+                        for site[idx] in LibraryLogic.start-top-sites: TopSiteTile {
+                            info: site;
+                            x: mod(idx, sites-grid.cols) * (sites-grid.tile-w + sites-grid.gutter);
+                            y: floor(idx / sites-grid.cols) * (84px + sites-grid.gutter);
+                            width: sites-grid.tile-w;
+                            open => { BrowserLogic.navigate(site.url); }
+                        }
+                    }
+                }
+
+                // 4. Quick Access: Recent Notes & Recent Bookmarks
+                HorizontalLayout {
+                    spacing: Tokens.spacing-large;
+
+                    // Recent Notes
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Tokens.surface;
+                        border-radius: Tokens.corner-radius;
+                        border-width: 1px;
+                        border-color: Tokens.on(Ground.surface).border;
+                        height: notes-col.preferred-height;
+
+                        notes-col := VerticalLayout {
+                            padding: Tokens.spacing-medium;
+                            spacing: Tokens.spacing-small;
+
+                            HorizontalLayout {
+                                alignment: stretch;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Recent Notes";
+                                    color: Tokens.text-primary;
+                                    font-size: Tokens.font-size-normal;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                ActionButton {
+                                    text: "+ New Note";
+                                    clicked => { BrowserLogic.create-note(); }
+                                }
+                            }
+
+                            if LibraryLogic.start-recent-notes.length == 0: Text {
+                                text: "No notes yet.";
+                                color: Tokens.on(Ground.surface).text-secondary;
+                                font-size: Tokens.font-size-small;
+                            }
+
+                            for n in LibraryLogic.start-recent-notes: Wash {
+                                height: 32px;
+                                ground: Ground.surface;
+                                highlighted: n-touch.has-hover;
+                                border-radius: Tokens.corner-radius;
+
+                                n-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { LibraryLogic.open-note(n.id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: Tokens.spacing-small;
+                                    padding-right: Tokens.spacing-small;
+                                    spacing: Tokens.spacing-small;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: n.title;
+                                        color: Tokens.text-primary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: n.date-label;
+                                        color: Tokens.on(Ground.surface).text-secondary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Recent Bookmarks
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Tokens.surface;
+                        border-radius: Tokens.corner-radius;
+                        border-width: 1px;
+                        border-color: Tokens.on(Ground.surface).border;
+                        height: bm-col.preferred-height;
+
+                        bm-col := VerticalLayout {
+                            padding: Tokens.spacing-medium;
+                            spacing: Tokens.spacing-small;
+
+                            HorizontalLayout {
+                                alignment: stretch;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Recent Bookmarks";
+                                    color: Tokens.text-primary;
+                                    font-size: Tokens.font-size-normal;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                ActionButton {
+                                    text: "All Bookmarks";
+                                    clicked => { BrowserLogic.open-bookmarks(); }
+                                }
+                            }
+
+                            if LibraryLogic.start-recent-bookmarks.length == 0: Text {
+                                text: "No bookmarks yet.";
+                                color: Tokens.on(Ground.surface).text-secondary;
+                                font-size: Tokens.font-size-small;
+                            }
+
+                            for bm in LibraryLogic.start-recent-bookmarks: Wash {
+                                height: 32px;
+                                ground: Ground.surface;
+                                highlighted: bm-touch.has-hover;
+                                border-radius: Tokens.corner-radius;
+
+                                bm-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { LibraryLogic.open-bookmark(bm.url); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: Tokens.spacing-small;
+                                    padding-right: Tokens.spacing-small;
+                                    spacing: Tokens.spacing-small;
+
+                                    if bm.has-favicon: VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 14px;
+                                            height: 14px;
+                                            source: bm.favicon;
+                                            image-fit: contain;
+                                        }
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: bm.title != "" ? bm.title : bm.domain;
+                                        color: Tokens.text-primary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: bm.domain;
+                                        color: Tokens.on(Ground.surface).text-secondary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

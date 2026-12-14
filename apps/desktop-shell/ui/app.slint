@@ -14,6 +14,7 @@ import { Tokens, Ground, TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInf
 import { BookmarksPage } from "pages/bookmarks.slint";
 import { HistoryPage } from "pages/history.slint";
 import { ImageViewerPage } from "pages/image-viewer.slint";
+import { StartPage } from "pages/start.slint";
 import { NotesPage } from "pages/notes.slint";
 import { NoteEditorPage } from "pages/note-editor.slint";
 import { SettingsPage } from "pages/settings.slint";
@@ -870,6 +871,11 @@ export component AppWindow inherits Window {
                     }
 
                     if BrowserLogic.active-page == "image": ImageViewerPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if BrowserLogic.active-page == "start": StartPage {
                         width: 100%;
                         height: 100%;
                     }

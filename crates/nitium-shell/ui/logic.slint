@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -239,6 +239,15 @@ export global LibraryLogic {
     callback edit-note-title(string);
     callback edit-note-body(string);
     callback delete-active-note();
+
+    // Start page (shown on blank / new tabs)
+    in property <[StartSiteItem]> start-top-sites;
+    in property <[NoteItem]> start-recent-notes;
+    in property <[BookmarkItem]> start-recent-bookmarks;
+    in property <[SuggestionInfo]> start-suggestions;
+    in-out property <string> start-query: "";
+    in-out property <int> start-suggestion-index: -1;
+    callback filter-start-suggestions(string);
 }
 
 /// Built-in Bitwarden / Vaultwarden password manager state and callbacks.

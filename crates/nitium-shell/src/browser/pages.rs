@@ -11,7 +11,10 @@ use nitium_core::time::format_relative_timestamp;
 use nitium_core::unix_now;
 use slint::{Global, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
-use crate::{BookmarkCollectionRow, BookmarkItem, BookmarkTagRow, HistoryItem, NoteItem};
+use crate::{
+    BookmarkCollectionRow, BookmarkItem, BookmarkTagRow, HistoryItem, NoteItem, StartSiteItem,
+    SuggestionInfo,
+};
 
 use super::{BrowserApp, NOTE_AUTOSAVE_DEBOUNCE};
 
@@ -602,6 +605,107 @@ impl BrowserApp {
 
     pub(super) fn open_bookmark_new_tab(&self, url: &str) {
         self.open_tab(url, true);
+    }
+
+    // -- Start page (blank / new tab) ---------------------------------------
+
+    pub(super) fn populate_start_page(&self) {
+        let Some(library) = self.library() else {
+            return;
+        };
+
+        // Top sites (up to 8 unique hosts by visit count)
+        let top_sites: Vec<StartSiteItem> = self
+            .history
+            .borrow()
+            .top_sites(8)
+            .into_iter()
+            .map(|entry| {
+                let domain = url::Url::parse(&entry.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_default();
+                let title = if entry.title.trim().is_empty() {
+                    domain.clone()
+                } else {
+                    summarize_snippet(&entry.title, 36)
+                };
+                let favicon = self.resolve_favicon(&entry.url);
+                StartSiteItem {
+                    url: entry.url.into(),
+                    title: title.into(),
+                    domain: domain.into(),
+                    has_favicon: favicon.is_some(),
+                    favicon: favicon.unwrap_or_default(),
+                }
+            })
+            .collect();
+        library.set_start_top_sites(ModelRc::new(VecModel::from(top_sites)));
+
+        // Recent notes (up to 4)
+        let recent_notes: Vec<NoteItem> = self
+            .notes
+            .borrow()
+            .search("")
+            .into_iter()
+            .take(4)
+            .map(|n| NoteItem {
+                id: n.id.as_str().into(),
+                title: n.display_title().into(),
+                preview: summarize_snippet(&n.preview(), 72).into(),
+                date_label: notes::format_display_date(n.updated_at).into(),
+            })
+            .collect();
+        library.set_start_recent_notes(ModelRc::new(VecModel::from(recent_notes)));
+
+        // Recent bookmarks (up to 4, newest first)
+        let b = self.bookmarks.borrow();
+        let mut recent_bms: Vec<_> = b.iter().collect();
+        recent_bms.sort_by(|a, b| b.added.cmp(&a.added));
+        let recent_bookmarks: Vec<BookmarkItem> = recent_bms
+            .into_iter()
+            .take(4)
+            .map(|entry| {
+                let domain = url::Url::parse(&entry.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_default();
+                let favicon = self.resolve_favicon(&entry.url);
+                BookmarkItem {
+                    url: entry.url.as_str().into(),
+                    title: summarize_snippet(&entry.title, 56).into(),
+                    domain: domain.into(),
+                    description: Default::default(),
+                    note: entry
+                        .note
+                        .as_deref()
+                        .map(|n| summarize_snippet(n, 64))
+                        .unwrap_or_default()
+                        .into(),
+                    tags_label: entry.tags.join(" · ").into(),
+                    added_label: entry.added.get(..10).unwrap_or(&entry.added).into(),
+                    collection_path: Default::default(),
+                    has_thumbnail: false,
+                    thumbnail: Default::default(),
+                    has_favicon: favicon.is_some(),
+                    favicon: favicon.unwrap_or_default(),
+                }
+            })
+            .collect();
+        library.set_start_recent_bookmarks(ModelRc::new(VecModel::from(recent_bookmarks)));
+
+        library.set_start_query("".into());
+        library.set_start_suggestion_index(-1);
+        library.set_start_suggestions(ModelRc::new(VecModel::<SuggestionInfo>::default()));
+    }
+
+    pub(super) fn filter_start_suggestions(&self, query: &str) {
+        let Some(library) = self.library() else {
+            return;
+        };
+        let suggestions = self.suggestions_for(query);
+        library.set_start_suggestions(ModelRc::new(VecModel::from(suggestions)));
+        library.set_start_suggestion_index(-1);
     }
 
     pub(super) fn remove_bookmark(&self, url: &str) {

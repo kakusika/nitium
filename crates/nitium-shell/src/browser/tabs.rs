@@ -386,6 +386,19 @@ impl BrowserApp {
 
         let row = self.tabs.row_data(index).expect("row in range");
         let row_url = row.url.to_string();
+        if input::display_url(&row_url).is_empty() {
+            if let Some(browser) = self.browser() {
+                browser.set_active_page("start".into());
+            }
+            self.with_engine(|engine| engine.activate_tab(tab));
+            self.populate_start_page();
+            self.sync_active(true);
+            self.refresh_dialog();
+            if let Some(browser) = self.browser() {
+                browser.invoke_focus_content();
+            }
+            return;
+        }
         if self.should_open_in_image_viewer(&row_url) {
             self.open_image_viewer(&row_url);
             self.sync_active(true);

@@ -625,6 +625,7 @@ impl BrowserApp {
             on_edit_note_title(|title| this.edit_active_note(Some(title.to_string()), None)),
             on_edit_note_body(|body| this.edit_active_note(None, Some(body.to_string()))),
             on_delete_active_note(|| this.delete_active_note()),
+            on_filter_start_suggestions(|q| this.filter_start_suggestions(q.as_str())),
         });
     }
 
