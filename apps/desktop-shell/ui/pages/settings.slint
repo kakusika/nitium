@@ -3,14 +3,16 @@ import {
     AdaptiveToggleGroup,
     ButtonEmphasis,
     ColorSwatchRow,
+    IconButton,
     Section,
     Separator,
     TextField,
     ToggleSwitch,
     VerticalTabBar,
 } from "@origiri/widgets.slint";
-import { TablerIcons } from "@origiri-icons/icons.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
 import { Tokens, Ground, SettingsLogic } from "@nitium_shell";
+import { MenuIconMap } from "../components/dialogs.slint";
 
 /// A label above a field in a settings section.
 component FieldLabel inherits Text {
@@ -235,6 +237,7 @@ export component SettingsPage inherits Rectangle {
                     { id: "general", title: "General", icon: TablerIcons.adjustments, has-icon: true, badge: "" },
                     { id: "privacy", title: "Privacy", icon: TablerIcons.shield-lock, has-icon: true, badge: "" },
                     { id: "developer", title: "Developer", icon: TablerIcons.code, has-icon: true, badge: "" },
+                    { id: "menus", title: "Menus", icon: TablerIcons.menu-2, has-icon: true, badge: "" },
                 ];
             }
 
@@ -613,6 +616,165 @@ export component SettingsPage inherits Rectangle {
                             FieldLabel {
                                 text: "Applied the next time Nitium starts. Every connection still asks first.";
                                 wrap: word-wrap;
+                            }
+                        }
+
+                        // -- Category 4: Menus --
+                        if root.active-category == 4: CategoryHeader {
+                            title: "Menus";
+
+                            VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: "Reset section";
+                                    clicked => { SettingsLogic.menu-editor-reset-context(); }
+                                }
+                            }
+                        }
+
+                        if root.active-category == 4: Section {
+                            title: "Context";
+                            collapsible: false;
+
+                            SyncedToggleGroup {
+                                items: [
+                                    { id: "page", label: "Page" },
+                                    { id: "link", label: "Link" },
+                                    { id: "image", label: "Image" },
+                                    { id: "selection", label: "Selection" },
+                                    { id: "editable", label: "Text Field" },
+                                    { id: "tab", label: "Tab" },
+                                ];
+                                synced-id: SettingsLogic.menu-editor-context;
+                                selected(id) => { SettingsLogic.select-menu-editor-context(id); }
+                            }
+
+                            FieldLabel {
+                                text: "Customize right-click menu items for each context. Changes are saved automatically to menus.ctmt.";
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.active-category == 4: Section {
+                            title: "Current items";
+                            collapsible: false;
+
+                            for item[i] in SettingsLogic.menu-editor-items: HorizontalLayout {
+                                height: max(Tokens.control-height, 32px);
+                                spacing: Tokens.spacing-small;
+                                alignment: stretch;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 20px;
+                                    if !item.separator && item.icon != "": Icon {
+                                        width: 15px;
+                                        height: 15px;
+                                        source: MenuIconMap.resolve(item.icon);
+                                        colorize: Tokens.on(Ground.surface).text-secondary;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    if item.separator: HorizontalLayout {
+                                        spacing: Tokens.spacing-small;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Separator {
+                                                ground: Ground.surface;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Separator";
+                                            color: Tokens.on(Ground.surface).text-secondary;
+                                            font-size: Tokens.font-size-small;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Separator {
+                                                ground: Ground.surface;
+                                            }
+                                        }
+                                    }
+                                    if !item.separator: Text {
+                                        text: item.label;
+                                        color: Tokens.text-primary;
+                                        font-size: Tokens.font-size-small;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                IconButton {
+                                    icon: TablerIcons.arrow-up;
+                                    accessible-label: "Move up";
+                                    enabled: i > 0;
+                                    clicked => { SettingsLogic.menu-editor-move(i, -1); }
+                                }
+
+                                IconButton {
+                                    icon: TablerIcons.arrow-down;
+                                    accessible-label: "Move down";
+                                    enabled: i + 1 < SettingsLogic.menu-editor-items.length;
+                                    clicked => { SettingsLogic.menu-editor-move(i, 1); }
+                                }
+
+                                IconButton {
+                                    icon: TablerIcons.x;
+                                    accessible-label: "Remove item";
+                                    clicked => { SettingsLogic.menu-editor-remove(i); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: start;
+                                ActionButton {
+                                    text: "Add separator";
+                                    clicked => { SettingsLogic.menu-editor-add-separator(); }
+                                }
+                            }
+                        }
+
+                        if root.active-category == 4 && SettingsLogic.menu-editor-available.length > 0: Section {
+                            title: "Available commands";
+                            collapsible: false;
+
+                            for cmd in SettingsLogic.menu-editor-available: HorizontalLayout {
+                                height: max(Tokens.control-height, 32px);
+                                spacing: Tokens.spacing-small;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 20px;
+                                    if cmd.icon != "": Icon {
+                                        width: 15px;
+                                        height: 15px;
+                                        source: MenuIconMap.resolve(cmd.icon);
+                                        colorize: Tokens.on(Ground.surface).text-secondary;
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: cmd.label;
+                                    color: Tokens.text-primary;
+                                    font-size: Tokens.font-size-small;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: "Add";
+                                        clicked => { SettingsLogic.menu-editor-add-command(cmd.id); }
+                                    }
+                                }
                             }
                         }
                 }

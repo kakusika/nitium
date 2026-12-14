@@ -120,12 +120,28 @@ export struct NoteItem {
 /// One row of the popup menu (a context menu or a `<select>` list).
 export struct MenuRow {
     label: string,
+    icon: string,
     enabled: bool,
     separator: bool,
     checked: bool,
     /// A group heading: shown dimmed, not clickable.
     heading: bool,
     indented: bool,
+}
+
+/// One row in the Settings context-menu editor.
+export struct MenuEditorItem {
+    id: string,
+    label: string,
+    icon: string,
+    separator: bool,
+}
+
+/// One available command that can be added to the selected menu context in Settings.
+export struct MenuCommandOption {
+    id: string,
+    label: string,
+    icon: string,
 }
 
 export struct PasswordItem {

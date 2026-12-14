@@ -192,14 +192,44 @@ export component ColorDialog inherits ModalDialog {
 
 // -- Popup menu -----------------------------------------------------------------
 
-/// A page's context menu or `<select>` list, floating over the window. A press
-/// anywhere outside dismisses it. Rows do not take the keyboard focus.
+/// Maps canonical menu icon names from `nitium-core::menus` to `TablerIcons`.
+export global MenuIconMap {
+    public pure function resolve(name: string) -> image {
+        if name == "app-window" { return TablerIcons.app-window; }
+        if name == "arrow-left" { return TablerIcons.arrow-left; }
+        if name == "arrow-right" { return TablerIcons.arrow-right; }
+        if name == "bookmark" { return TablerIcons.bookmark; }
+        if name == "clipboard" { return TablerIcons.clipboard; }
+        if name == "copy" { return TablerIcons.copy; }
+        if name == "copy-plus" { return TablerIcons.copy-plus; }
+        if name == "download" { return TablerIcons.download; }
+        if name == "external-link" { return TablerIcons.external-link; }
+        if name == "link" { return TablerIcons.link; }
+        if name == "pencil" { return TablerIcons.pencil; }
+        if name == "photo" { return TablerIcons.photo; }
+        if name == "pin" { return TablerIcons.pin; }
+        if name == "pinned-off" { return TablerIcons.pinned-off; }
+        if name == "plus" { return TablerIcons.plus; }
+        if name == "refresh" { return TablerIcons.refresh; }
+        if name == "scissors" { return TablerIcons.scissors; }
+        if name == "search" { return TablerIcons.search; }
+        if name == "select-all" { return TablerIcons.select-all; }
+        if name == "trash" { return TablerIcons.trash; }
+        if name == "x" { return TablerIcons.x; }
+        return TablerIcons.check;
+    }
+}
+
+/// A page's context menu, tab context menu, or `<select>` list, floating over the window.
+/// A press anywhere outside dismisses it. Rows do not take the keyboard focus.
 export component MenuLayer inherits Rectangle {
-    /// Where the page area starts in the window; menu positions are relative to it.
+    /// Where the page area starts in the window; ignored when `menu-window-coords` is true.
     in property <length> origin-x;
     in property <length> origin-y;
 
-    property <length> row-height: Tokens.target-min + Tokens.spacing-small;
+    property <length> row-height: 30px;
+    property <length> anchor-x: (PageControlsLogic.menu-window-coords ? 0px : root.origin-x) + PageControlsLogic.menu-x;
+    property <length> anchor-y: (PageControlsLogic.menu-window-coords ? 0px : root.origin-y) + PageControlsLogic.menu-y;
 
     TouchArea {
         pointer-event(event) => {
@@ -210,10 +240,10 @@ export component MenuLayer inherits Rectangle {
     }
 
     Raised {
-        width: min(max(PageControlsLogic.menu-width, 180px), root.width - 8px);
+        width: min(max(PageControlsLogic.menu-width, 200px), root.width - 8px);
         height: min(PageControlsLogic.menu-height, root.height - 8px);
-        x: max(4px, min(root.origin-x + PageControlsLogic.menu-x, root.width - self.width - 4px));
-        y: max(4px, min(root.origin-y + PageControlsLogic.menu-y, root.height - self.height - 4px));
+        x: max(4px, min(root.anchor-x, root.width - self.width - 4px));
+        y: max(4px, min(root.anchor-y, root.height - self.height - 4px));
         clip: true;
 
         Flickable {
@@ -221,7 +251,7 @@ export component MenuLayer inherits Rectangle {
                 padding: Tokens.spacing-small;
 
                 for row[i] in PageControlsLogic.menu-rows: Rectangle {
-                    height: row.separator ? Tokens.spacing-medium + Tokens.border-width : root.row-height;
+                    height: row.separator ? 11px : root.row-height;
 
                     if row.separator: Separator {
                         ground: Ground.raised;
@@ -234,7 +264,7 @@ export component MenuLayer inherits Rectangle {
                         highlighted: row.enabled && !row.heading && row-touch.has-hover;
 
                         if row.checked: Icon {
-                            x: Tokens.spacing-small;
+                            x: Tokens.spacing-small + 2px;
                             y: (parent.height - self.height) / 2;
                             width: 14px;
                             height: 14px;
@@ -242,8 +272,17 @@ export component MenuLayer inherits Rectangle {
                             colorize: Tokens.accent;
                         }
 
+                        if !row.checked && row.icon != "": Icon {
+                            x: Tokens.spacing-small + 2px;
+                            y: (parent.height - self.height) / 2;
+                            width: 15px;
+                            height: 15px;
+                            source: MenuIconMap.resolve(row.icon);
+                            colorize: row.enabled ? Tokens.on(Ground.raised).text-secondary : Tokens.on(Ground.raised).text-disabled;
+                        }
+
                         Text {
-                            x: row.indented ? 26px : 24px;
+                            x: row.indented ? 30px : 28px;
                             width: parent.width - self.x - Tokens.spacing-small;
                             height: parent.height;
                             text: row.label;

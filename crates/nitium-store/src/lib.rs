@@ -5,6 +5,7 @@ pub mod bookmarks_tree;
 pub mod downloads;
 pub mod favicons;
 pub mod history;
+pub mod menus;
 pub mod notes;
 pub mod profile;
 pub mod session;

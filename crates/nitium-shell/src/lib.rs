@@ -230,3 +230,55 @@ where
     wire_window_hooks(app, &browser);
     browser
 }
+
+/// Attaches an additional browser window that pulls an existing workspace tab into it.
+pub fn attach_window_with_tab<W: ShellWindow>(
+    app: &W,
+    peer: &std::rc::Rc<BrowserApp>,
+    workspace_id: String,
+    tab_id: nitium_webview::controls::TabId,
+    configure_host: impl FnOnce(BrowserHost, slint::Weak<W>) -> BrowserHost,
+) -> std::rc::Rc<BrowserApp>
+where
+    for<'a> BrowserLogic<'a>: slint::Global<'a, W>,
+    for<'a> PageControlsLogic<'a>: slint::Global<'a, W>,
+    for<'a> SettingsLogic<'a>: slint::Global<'a, W>,
+    for<'a> LibraryLogic<'a>: slint::Global<'a, W>,
+    for<'a> PasswordsLogic<'a>: slint::Global<'a, W>,
+    for<'a> ImageViewerLogic<'a>: slint::Global<'a, W>,
+    for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
+    for<'a> Tokens<'a>: slint::Global<'a, W>,
+{
+    let weak = app.as_weak();
+    let base_host = BrowserHost::new(
+        {
+            let weak = weak.clone();
+            move || weak.upgrade().map_or(1.0, |a| a.window().scale_factor())
+        },
+        {
+            let weak = weak.clone();
+            move || {
+                if let Some(a) = weak.upgrade() {
+                    a.window().request_redraw();
+                }
+            }
+        },
+    );
+    let host = configure_host(base_host, weak);
+    let browser = BrowserApp::install_pull_tab(
+        peer,
+        host,
+        app.global::<BrowserLogic>(),
+        app.global::<PageControlsLogic>(),
+        app.global::<SettingsLogic>(),
+        app.global::<LibraryLogic>(),
+        app.global::<PasswordsLogic>(),
+        app.global::<ImageViewerLogic>(),
+        app.global::<WebviewLogic>(),
+        app.global::<Tokens>(),
+        workspace_id,
+        tab_id,
+    );
+    wire_window_hooks(app, &browser);
+    browser
+}

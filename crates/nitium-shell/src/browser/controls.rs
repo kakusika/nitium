@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nitium_core::input;
+use nitium_core::menus::{MenuCommand, MenuContext, MenuEntrySpec};
 use nitium_webview::controls::{
-    ControlId, DialogKind, PageColorPicker, PageDialog, PageFilePicker, PageMenu, PageSelect, Rgb,
-    TabId,
+    ControlId, DialogKind, PageColorPicker, PageDialog, PageFilePicker, PageMenu, PageMenuAction,
+    PageMenuContext, PageSelect, Rgb, TabId,
 };
 use slint::{Model, SharedString};
 
@@ -17,7 +19,20 @@ use super::BrowserApp;
 
 /// The popup menu currently shown, with what is needed to answer it.
 pub(super) enum Popup {
+    /// Legacy/Servo menu backed by engine-provided entry indices.
     Menu(PageMenu),
+    /// Shell-built customizable page context menu (CEF and context-reporting engines).
+    CustomPageMenu {
+        menu: PageMenu,
+        commands: Vec<Option<MenuCommand>>,
+        context: PageMenuContext,
+        page_url: String,
+    },
+    /// Shell-built customizable tab context menu.
+    TabMenu {
+        tab: TabId,
+        commands: Vec<Option<MenuCommand>>,
+    },
     Select {
         select: PageSelect,
         /// Identifiers of the options chosen so far (a multi-select is applied on close).
@@ -26,10 +41,11 @@ pub(super) enum Popup {
 }
 
 impl Popup {
-    pub(super) fn control_id(&self) -> ControlId {
+    pub(super) fn control_id(&self) -> Option<ControlId> {
         match self {
-            Popup::Menu(menu) => menu.control_id(),
-            Popup::Select { select, .. } => select.control_id(),
+            Popup::Menu(menu) | Popup::CustomPageMenu { menu, .. } => Some(menu.control_id()),
+            Popup::TabMenu { .. } => None,
+            Popup::Select { select, .. } => Some(select.control_id()),
         }
     }
 }
@@ -164,7 +180,7 @@ impl BrowserApp {
             .popup
             .borrow()
             .as_ref()
-            .is_some_and(|popup| popup.control_id() == id);
+            .is_some_and(|popup| popup.control_id() == Some(id));
         if popup_withdrawn {
             self.dismiss_popup();
         }
@@ -283,11 +299,93 @@ impl BrowserApp {
         if !self.is_active(tab) {
             return;
         }
+        // A context menu opens where the user clicked.
+        let (x, y) = self.last_pointer.get();
+        let scale = self.scale_factor();
+
+        if let Some(ctx) = menu.context().cloned() {
+            let page_url = self
+                .active_tab_entry()
+                .map(|e| e.url)
+                .unwrap_or_default();
+            let mut active_contexts = Vec::new();
+            if !ctx.media_url.is_empty() {
+                active_contexts.push(MenuContext::Image);
+            }
+            if !ctx.link_url.is_empty() {
+                active_contexts.push(MenuContext::Link);
+            }
+            if !ctx.selection_text.trim().is_empty() {
+                active_contexts.push(MenuContext::Selection);
+            }
+            if ctx.editable {
+                active_contexts.push(MenuContext::Editable);
+            }
+            active_contexts.push(MenuContext::Page);
+
+            let specs = self.menu_config.borrow().compose(&active_contexts);
+            let mut rows = Vec::with_capacity(specs.len());
+            let mut commands = Vec::with_capacity(specs.len());
+            let is_web_page = input::is_web_url(&page_url);
+            let is_bookmarked = is_web_page && self.bookmarks.borrow().contains(&page_url);
+
+            for spec in specs {
+                match spec {
+                    MenuEntrySpec::Separator => {
+                        rows.push(MenuRow {
+                            label: SharedString::new(),
+                            icon: SharedString::new(),
+                            enabled: false,
+                            separator: true,
+                            checked: false,
+                            heading: false,
+                            indented: false,
+                        });
+                        commands.push(None);
+                    }
+                    MenuEntrySpec::Command(cmd) => {
+                        let (label, icon, enabled) =
+                            resolve_page_command_row(cmd, &ctx, is_web_page, is_bookmarked);
+                        rows.push(MenuRow {
+                            label: label.into(),
+                            icon: icon.into(),
+                            enabled,
+                            separator: false,
+                            checked: false,
+                            heading: false,
+                            indented: false,
+                        });
+                        commands.push(Some(cmd));
+                    }
+                }
+            }
+            if rows.is_empty() {
+                menu.dismiss();
+                return;
+            }
+            self.show_popup(
+                rows,
+                x / scale,
+                y / scale,
+                216.0,
+                false,
+                Popup::CustomPageMenu {
+                    menu,
+                    commands,
+                    context: ctx,
+                    page_url,
+                },
+            );
+            return;
+        }
+
+        // Fallback for engines that provide pre-built menu entries without PageMenuContext.
         let rows: Vec<MenuRow> = menu
             .entries()
             .iter()
             .map(|entry| MenuRow {
                 label: entry.label.as_str().into(),
+                icon: SharedString::new(),
                 enabled: entry.enabled,
                 separator: entry.separator,
                 checked: false,
@@ -295,10 +393,95 @@ impl BrowserApp {
                 indented: false,
             })
             .collect();
-        // A context menu opens where the user clicked.
-        let (x, y) = self.last_pointer.get();
-        let scale = self.scale_factor();
-        self.show_popup(rows, x / scale, y / scale, 0.0, Popup::Menu(menu));
+        self.show_popup(rows, x / scale, y / scale, 180.0, false, Popup::Menu(menu));
+    }
+
+    /// Opens the customizable tab context menu at window coordinates `(x, y)`.
+    pub(super) fn open_tab_context_menu(&self, tab: TabId, x: f32, y: f32) {
+        let Some(entry) = self.with_active_list(|list| list.get(tab).cloned()) else {
+            return;
+        };
+        let tab_count = self.with_active_list(|list| list.len());
+        let specs = self.menu_config.borrow().items(MenuContext::Tab).to_vec();
+        let can_pin =
+            entry.is_pinned() || (!entry.url.is_empty() && entry.url != input::BLANK_URL);
+        let can_copy_url = !input::display_url(&entry.url).is_empty();
+        let can_close_others = tab_count > 1;
+
+        let mut rows = Vec::with_capacity(specs.len());
+        let mut commands = Vec::with_capacity(specs.len());
+
+        for spec in specs {
+            match spec {
+                MenuEntrySpec::Separator => {
+                    rows.push(MenuRow {
+                        label: SharedString::new(),
+                        icon: SharedString::new(),
+                        enabled: false,
+                        separator: true,
+                        checked: false,
+                        heading: false,
+                        indented: false,
+                    });
+                    commands.push(None);
+                }
+                MenuEntrySpec::Command(cmd) => {
+                    let (label, icon, enabled) = match cmd {
+                        MenuCommand::TabPin => (
+                            if entry.is_pinned() {
+                                "Unpin tab"
+                            } else {
+                                "Pin tab"
+                            },
+                            if entry.is_pinned() {
+                                "pinned-off"
+                            } else {
+                                "pin"
+                            },
+                            can_pin,
+                        ),
+                        MenuCommand::TabClose => (
+                            if entry.is_pinned() {
+                                "Reset to pinned URL"
+                            } else {
+                                "Close tab"
+                            },
+                            if entry.is_pinned() { "refresh" } else { "x" },
+                            true,
+                        ),
+                        MenuCommand::TabCloseOthers => {
+                            (cmd.default_label(), cmd.icon(), can_close_others)
+                        }
+                        MenuCommand::TabCopyUrl => {
+                            (cmd.default_label(), cmd.icon(), can_copy_url)
+                        }
+                        _ => (cmd.default_label(), cmd.icon(), true),
+                    };
+                    rows.push(MenuRow {
+                        label: label.into(),
+                        icon: icon.into(),
+                        enabled,
+                        separator: false,
+                        checked: false,
+                        heading: false,
+                        indented: false,
+                    });
+                    commands.push(Some(cmd));
+                }
+            }
+        }
+
+        if rows.is_empty() {
+            return;
+        }
+        self.show_popup(
+            rows,
+            x,
+            y,
+            216.0,
+            true,
+            Popup::TabMenu { tab, commands },
+        );
     }
 
     pub(super) fn open_select(&self, tab: TabId, select: PageSelect) {
@@ -310,6 +493,7 @@ impl BrowserApp {
             .iter()
             .map(|choice| MenuRow {
                 label: choice.label.as_str().into(),
+                icon: SharedString::new(),
                 enabled: choice.selectable,
                 separator: false,
                 checked: choice.selected,
@@ -331,22 +515,32 @@ impl BrowserApp {
             area.x / scale,
             (area.y + area.height) / scale,
             area.width / scale,
+            false,
             Popup::Select { select, chosen },
         );
     }
 
-    pub(super) fn show_popup(&self, rows: Vec<MenuRow>, x: f32, y: f32, min_width: f32, popup: Popup) {
+    pub(super) fn show_popup(
+        &self,
+        rows: Vec<MenuRow>,
+        x: f32,
+        y: f32,
+        min_width: f32,
+        window_coords: bool,
+        popup: Popup,
+    ) {
         self.dismiss_popup();
         let Some(browser) = self.controls() else {
             return;
         };
-        // Rows are 28px (9px for separators) plus 4px padding above and below.
+        // Rows are 30px (11px for separators) plus 4px padding above and below.
         let height: f32 = 8.0
             + rows
                 .iter()
-                .map(|row| if row.separator { 9.0 } else { 28.0 })
+                .map(|row| if row.separator { 11.0 } else { 30.0 })
                 .sum::<f32>();
         self.menu_rows.set_vec(rows);
+        browser.set_menu_window_coords(window_coords);
         browser.set_menu_x(x);
         browser.set_menu_y(y);
         browser.set_menu_width(min_width);
@@ -364,6 +558,108 @@ impl BrowserApp {
                 self.hide_popup();
                 menu.select(index);
                 self.focus_page();
+            }
+            Some(Popup::CustomPageMenu {
+                menu,
+                commands,
+                context,
+                page_url,
+            }) => {
+                self.hide_popup();
+                let cmd = commands.get(index).copied().flatten();
+                match cmd {
+                    Some(MenuCommand::OpenLinkNewTab) if !context.link_url.is_empty() => {
+                        menu.dismiss();
+                        self.open_tab(&context.link_url, true);
+                    }
+                    Some(MenuCommand::OpenLinkNewWindow) if !context.link_url.is_empty() => {
+                        menu.dismiss();
+                        self.host.open_new_window(vec![context.link_url]);
+                    }
+                    Some(MenuCommand::CopyLink) if !context.link_url.is_empty() => {
+                        menu.dismiss();
+                        self.host.copy_text(&context.link_url);
+                    }
+                    Some(MenuCommand::DownloadImage) if !context.media_url.is_empty() => {
+                        menu.perform_action(PageMenuAction::DownloadUrl(context.media_url));
+                    }
+                    Some(MenuCommand::OpenImageNewTab) if !context.media_url.is_empty() => {
+                        menu.dismiss();
+                        self.open_tab(&context.media_url, true);
+                    }
+                    Some(MenuCommand::OpenImageNewWindow) if !context.media_url.is_empty() => {
+                        menu.dismiss();
+                        self.host.open_new_window(vec![context.media_url]);
+                    }
+                    Some(MenuCommand::CopyImageAddress) if !context.media_url.is_empty() => {
+                        menu.dismiss();
+                        self.host.copy_text(&context.media_url);
+                    }
+                    Some(MenuCommand::SearchSelection)
+                        if !context.selection_text.trim().is_empty() =>
+                    {
+                        menu.dismiss();
+                        let search_url = input::resolve(
+                            context.selection_text.trim(),
+                            &self.settings.borrow().search_url,
+                        );
+                        self.open_tab(&search_url, true);
+                    }
+                    Some(MenuCommand::Cut) => menu.perform_action(PageMenuAction::Cut),
+                    Some(MenuCommand::Copy) => menu.perform_action(PageMenuAction::Copy),
+                    Some(MenuCommand::Paste) => menu.perform_action(PageMenuAction::Paste),
+                    Some(MenuCommand::SelectAll) => menu.perform_action(PageMenuAction::SelectAll),
+                    Some(MenuCommand::Back) => menu.perform_action(PageMenuAction::Back),
+                    Some(MenuCommand::Forward) => menu.perform_action(PageMenuAction::Forward),
+                    Some(MenuCommand::Reload) => menu.perform_action(PageMenuAction::Reload),
+                    Some(MenuCommand::BookmarkPage) => {
+                        menu.dismiss();
+                        self.open_bookmark_popover();
+                    }
+                    Some(MenuCommand::CopyPageUrl) if !page_url.is_empty() => {
+                        menu.dismiss();
+                        self.host.copy_text(&page_url);
+                    }
+                    Some(MenuCommand::NewWindow) => {
+                        menu.dismiss();
+                        self.host.open_new_window(Vec::new());
+                    }
+                    _ => {
+                        menu.dismiss();
+                    }
+                }
+                self.focus_page();
+            }
+            Some(Popup::TabMenu { tab, commands }) => {
+                self.hide_popup();
+                let cmd = commands.get(index).copied().flatten();
+                match cmd {
+                    Some(MenuCommand::TabEdit) => {
+                        if let Some(controls) = self.controls() {
+                            controls.set_tab_edit_seq(controls.get_tab_edit_seq().wrapping_add(1));
+                        }
+                    }
+                    Some(MenuCommand::TabPin) => self.toggle_pin_tab(tab),
+                    Some(MenuCommand::TabReload) => self.reload_tab(tab),
+                    Some(MenuCommand::TabDuplicate) => self.duplicate_tab(tab),
+                    Some(MenuCommand::TabOpenNewWindow) => {
+                        let ws_id = self.active_workspace_id();
+                        self.host.open_new_window_with_tab(ws_id, tab);
+                    }
+                    Some(MenuCommand::TabCopyUrl) => {
+                        if let Some(url) = self.with_active_list(|list| {
+                            list.get(tab).map(|entry| entry.url.clone())
+                        }) {
+                            let display = input::display_url(&url);
+                            if !display.is_empty() {
+                                self.host.copy_text(display);
+                            }
+                        }
+                    }
+                    Some(MenuCommand::TabClose) => self.close_tab(tab),
+                    Some(MenuCommand::TabCloseOthers) => self.close_other_tabs(tab),
+                    _ => {}
+                }
             }
             Some(Popup::Select { select, mut chosen }) => {
                 let choice = select.choices().get(index).cloned();
@@ -426,5 +722,66 @@ impl BrowserApp {
             browser.invoke_focus_content();
         }
     }
+}
 
+fn resolve_page_command_row(
+    cmd: MenuCommand,
+    ctx: &PageMenuContext,
+    is_web_page: bool,
+    is_bookmarked: bool,
+) -> (String, &'static str, bool) {
+    match cmd {
+        MenuCommand::SearchSelection => {
+            let trimmed = ctx.selection_text.trim();
+            let preview: String = trimmed.chars().take(20).collect();
+            let suffix = if trimmed.chars().count() > 20 { "…" } else { "" };
+            let label = if preview.is_empty() {
+                cmd.default_label().to_string()
+            } else {
+                format!("Search \"{preview}{suffix}\"")
+            };
+            (label, cmd.icon(), !trimmed.is_empty())
+        }
+        MenuCommand::Cut => (
+            cmd.default_label().to_string(),
+            cmd.icon(),
+            ctx.editable && !ctx.selection_text.is_empty(),
+        ),
+        MenuCommand::Copy => (
+            cmd.default_label().to_string(),
+            cmd.icon(),
+            !ctx.selection_text.is_empty(),
+        ),
+        MenuCommand::Paste => (cmd.default_label().to_string(), cmd.icon(), ctx.editable),
+        MenuCommand::Back => (cmd.default_label().to_string(), cmd.icon(), ctx.can_go_back),
+        MenuCommand::Forward => (
+            cmd.default_label().to_string(),
+            cmd.icon(),
+            ctx.can_go_forward,
+        ),
+        MenuCommand::BookmarkPage => (
+            if is_bookmarked {
+                "Edit bookmark".to_string()
+            } else {
+                cmd.default_label().to_string()
+            },
+            cmd.icon(),
+            is_web_page,
+        ),
+        MenuCommand::CopyPageUrl => (cmd.default_label().to_string(), cmd.icon(), is_web_page),
+        MenuCommand::OpenLinkNewTab | MenuCommand::OpenLinkNewWindow | MenuCommand::CopyLink => (
+            cmd.default_label().to_string(),
+            cmd.icon(),
+            !ctx.link_url.is_empty(),
+        ),
+        MenuCommand::DownloadImage
+        | MenuCommand::OpenImageNewTab
+        | MenuCommand::OpenImageNewWindow
+        | MenuCommand::CopyImageAddress => (
+            cmd.default_label().to_string(),
+            cmd.icon(),
+            !ctx.media_url.is_empty(),
+        ),
+        _ => (cmd.default_label().to_string(), cmd.icon(), true),
+    }
 }

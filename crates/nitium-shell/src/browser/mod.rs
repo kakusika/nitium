@@ -32,6 +32,8 @@ use nitium_store::history::History;
 use nitium_store::thumbnails::ThumbnailCache;
 use nitium_webview::ime::ImeState;
 use nitium_core::input::{self, InternalPage};
+use nitium_core::menus::{MenuConfig, MenuContext};
+use nitium_store::menus::load_menu_config;
 use nitium_store::notes::NotesStore;
 use nitium_store::profile::Profile;
 use nitium_store::session::{SavedWindowView, SessionTab, load_open_windows, startup_pages};
@@ -45,8 +47,9 @@ use slint::{Global, Image, Model, ModelRc, VecModel};
 use nitium_webview::{DialogOwner, EngineFactory, WebEngine};
 
 use crate::{
-    BrowserLogic, ImageViewerLogic, LibraryLogic, MenuRow, PageControlsLogic, PasswordsLogic,
-    SettingsLogic, SidebarPinnedRow, TabInfo, Tokens, WebviewLogic, WorkspaceInfo,
+    BrowserLogic, ImageViewerLogic, LibraryLogic, MenuCommandOption, MenuEditorItem, MenuRow,
+    PageControlsLogic, PasswordsLogic, SettingsLogic, SidebarPinnedRow, TabInfo, Tokens,
+    WebviewLogic, WorkspaceInfo,
 };
 
 use self::controls::Popup;
@@ -116,6 +119,8 @@ pub struct BrowserHost {
     pub save_file: Rc<dyn Fn(&str, Box<dyn FnOnce(Option<PathBuf>)>)>,
     /// Requests opening an additional browser window with optional initial URLs.
     pub open_new_window: Rc<dyn Fn(Vec<String>)>,
+    /// Requests opening an additional browser window and pulling an existing tab into it.
+    pub open_new_window_with_tab: Rc<dyn Fn(String, TabId)>,
     /// Invoked once on the primary window after the web engine finishes initializing.
     pub on_engine_ready: Rc<dyn Fn()>,
 }
@@ -138,6 +143,7 @@ impl BrowserHost {
             copy_image: Rc::new(|_, _, _| {}),
             save_file: Rc::new(|_, done| done(None)),
             open_new_window: Rc::new(|_| {}),
+            open_new_window_with_tab: Rc::new(|_, _| {}),
             on_engine_ready: Rc::new(|| {}),
         }
     }
@@ -216,6 +222,18 @@ impl BrowserHost {
         (self.open_new_window)(urls);
     }
 
+    pub fn on_open_new_window_with_tab(
+        mut self,
+        open: impl Fn(String, TabId) + 'static,
+    ) -> Self {
+        self.open_new_window_with_tab = Rc::new(open);
+        self
+    }
+
+    pub fn open_new_window_with_tab(&self, workspace_id: String, tab: TabId) {
+        (self.open_new_window_with_tab)(workspace_id, tab);
+    }
+
     /// Registers a callback invoked once when the web engine finishes initializing.
     pub fn on_engine_ready(mut self, ready: impl Fn() + 'static) -> Self {
         self.on_engine_ready = Rc::new(ready);
@@ -255,6 +273,8 @@ pub(crate) enum WindowInitMode {
     NewTabs { urls: Vec<String> },
     /// Additional window restored from persisted `open_windows` (`SavedWindowView`).
     RestoredView { active_tab: usize },
+    /// Additional window opened to pull an existing workspace tab into its own window.
+    PullTab { tab_id: TabId },
 }
 
 pub struct BrowserApp {
@@ -304,6 +324,10 @@ pub struct BrowserApp {
     /// `None` when no profile directory could be determined; nothing is persisted then.
     pub(super) profile: Option<Profile>,
     pub(super) settings: Rc<RefCell<Settings>>,
+    pub(super) menu_config: Rc<RefCell<MenuConfig>>,
+    pub(super) menu_editor_context: RefCell<MenuContext>,
+    pub(super) menu_editor_items: Rc<VecModel<MenuEditorItem>>,
+    pub(super) menu_editor_available: Rc<VecModel<MenuCommandOption>>,
     pub(super) bookmarks: Rc<RefCell<Bookmarks>>,
     pub(super) bookmark_tree: Rc<RefCell<BookmarkTree>>,
     pub(super) collapsed_collections: RefCell<HashSet<String>>,
@@ -404,6 +428,7 @@ impl BrowserApp {
     ) -> Rc<Self> {
         let profile = Profile::default_location();
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
+        let menu_config = profile.as_ref().map(load_menu_config).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let mut bookmark_tree = profile
             .as_ref()
@@ -509,6 +534,10 @@ impl BrowserApp {
             dark_mode: Cell::new(dark_mode),
             profile,
             settings: Rc::new(RefCell::new(settings)),
+            menu_config: Rc::new(RefCell::new(menu_config)),
+            menu_editor_context: RefCell::new(MenuContext::Page),
+            menu_editor_items: Rc::new(VecModel::default()),
+            menu_editor_available: Rc::new(VecModel::default()),
             bookmarks: Rc::new(RefCell::new(bookmarks)),
             bookmark_tree: Rc::new(RefCell::new(bookmark_tree)),
             collapsed_collections: RefCell::new(HashSet::new()),
@@ -554,10 +583,13 @@ impl BrowserApp {
         browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
         browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
         controls.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
+        settings_ui.set_menu_editor_items(ModelRc::from(this.menu_editor_items.clone()));
+        settings_ui.set_menu_editor_available(ModelRc::from(this.menu_editor_available.clone()));
         settings_ui.set_settings_system_scheme_available(crate::theme::system_scheme_available());
         this.preload_inactive_workspaces();
         this.sync_workspaces();
         this.sync_settings_ui();
+        this.sync_menu_editor_ui();
         this.sync_downloads_ui();
         this.init_passwords_ui();
         this.init_image_viewer_ui();
@@ -652,6 +684,43 @@ impl BrowserApp {
         )
     }
 
+    /// Installs an additional browser window that pulls an existing tab into its own window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn install_pull_tab<'a>(
+        peer: &Rc<Self>,
+        host: BrowserHost,
+        browser: BrowserLogic<'a>,
+        controls: PageControlsLogic<'a>,
+        settings_ui: SettingsLogic<'a>,
+        library: LibraryLogic<'a>,
+        passwords_ui: PasswordsLogic<'a>,
+        image_viewer_ui: ImageViewerLogic<'a>,
+        webview: WebviewLogic<'a>,
+        tokens: Tokens<'a>,
+        workspace_id: String,
+        tab_id: TabId,
+    ) -> Rc<Self> {
+        let active_ws_id = if peer.workspaces.borrow().get(&workspace_id).is_some() {
+            workspace_id
+        } else {
+            peer.active_workspace_id()
+        };
+        Self::install_peer_window(
+            peer,
+            host,
+            browser,
+            controls,
+            settings_ui,
+            library,
+            passwords_ui,
+            image_viewer_ui,
+            webview,
+            tokens,
+            active_ws_id,
+            WindowInitMode::PullTab { tab_id },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn install_peer_window<'a>(
         peer: &Rc<Self>,
@@ -708,6 +777,10 @@ impl BrowserApp {
             dark_mode: Cell::new(dark_mode),
             profile: peer.profile.clone(),
             settings: Rc::clone(&peer.settings),
+            menu_config: Rc::clone(&peer.menu_config),
+            menu_editor_context: RefCell::new(MenuContext::Page),
+            menu_editor_items: Rc::new(VecModel::default()),
+            menu_editor_available: Rc::new(VecModel::default()),
             bookmarks: Rc::clone(&peer.bookmarks),
             bookmark_tree: Rc::clone(&peer.bookmark_tree),
             collapsed_collections: RefCell::new(HashSet::new()),
@@ -753,10 +826,13 @@ impl BrowserApp {
         browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
         browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
         controls.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
+        settings_ui.set_menu_editor_items(ModelRc::from(this.menu_editor_items.clone()));
+        settings_ui.set_menu_editor_available(ModelRc::from(this.menu_editor_available.clone()));
         settings_ui.set_settings_system_scheme_available(crate::theme::system_scheme_available());
         this.rebuild_tabs_model();
         this.sync_workspaces();
         this.sync_settings_ui();
+        this.sync_menu_editor_ui();
         this.sync_downloads_ui_local();
         this.init_passwords_ui();
         this.init_image_viewer_ui();
@@ -1052,6 +1128,9 @@ impl BrowserApp {
             on_dialog_cancel(|| this.answer_dialog(false)),
             on_menu_activate(|index| this.menu_activate(index.max(0) as usize)),
             on_menu_dismiss(|| this.menu_dismiss()),
+            on_open_tab_context_menu(|tab_id, x, y| {
+                this.open_tab_context_menu(tab_id as TabId, x, y)
+            }),
             on_color_picker_accept(|color| this.answer_color_picker(Some(color))),
             on_color_picker_cancel(|| this.answer_color_picker(None)),
             on_color_picker_color_changed(|color| this.color_picker_color_changed(color)),
@@ -1084,6 +1163,20 @@ impl BrowserApp {
             on_clear_history(|| this.clear_history()),
             on_clear_bookmarks(|| this.clear_bookmarks()),
             on_clear_browsing_data(|| this.clear_browsing_data()),
+            on_select_menu_editor_context(|ctx| this.select_menu_editor_context(ctx.as_str())),
+            on_menu_editor_move(|index, delta| {
+                if index >= 0 {
+                    this.menu_editor_move(index as usize, delta as isize);
+                }
+            }),
+            on_menu_editor_remove(|index| {
+                if index >= 0 {
+                    this.menu_editor_remove(index as usize);
+                }
+            }),
+            on_menu_editor_add_command(|id| this.menu_editor_add_command(id.as_str())),
+            on_menu_editor_add_separator(|| this.menu_editor_add_separator()),
+            on_menu_editor_reset_context(|| this.menu_editor_reset_context()),
         });
     }
 

@@ -225,6 +225,17 @@ impl BrowserApp {
                     self.activate_current_workspace_tab();
                 }
             }
+            Some(WindowInitMode::PullTab { tab_id }) => {
+                let ws_id = self.active_workspace_id();
+                self.ensure_workspace_loaded(&ws_id);
+                self.rebuild_tabs_model();
+                let exists = self.with_active_list(|list| list.get(tab_id).is_some());
+                if exists {
+                    self.select_tab(tab_id);
+                } else {
+                    self.activate_current_workspace_tab();
+                }
+            }
             None => {}
         }
         let ws_id = self.active_workspace_id();

@@ -22,7 +22,7 @@ import { SettingsPage } from "pages/settings.slint";
 import { TabVisuals, BrowserTab, SidebarTab, SidebarFolderRow } from "components/tabs.slint";
 import { BrowserBar, FindBar } from "components/bars.slint";
 import { PageDialog, ColorDialog, MenuLayer } from "components/dialogs.slint";
-import { WorkspaceMenu, TabContextMenu, TabEditPopover, BookmarkPopover } from "components/menus.slint";
+import { WorkspaceMenu, TabEditPopover, BookmarkPopover } from "components/menus.slint";
 import { PasswordsButton, PasswordsPopover } from "components/passwords.slint";
 import { DownloadsButton, DownloadsPopover } from "components/downloads.slint";
 import {
@@ -45,7 +45,6 @@ export component AppWindow inherits Window {
     property <bool> vertical-mode: SettingsLogic.settings-tab-bar-layout == "vertical";
     property <length> sidebar-width: 248px;
     property <bool> workspace-menu-open: false;
-    property <bool> tab-menu-open: false;
     property <length> tab-menu-x: 0px;
     property <length> tab-menu-y: 0px;
     property <TabInfo> tab-menu-tab;
@@ -171,8 +170,8 @@ export component AppWindow inherits Window {
                 PasswordsLogic.popover-open = false;
                 return accept;
             }
-            if root.tab-menu-open && event.text == Key.Escape {
-                root.tab-menu-open = false;
+            if PageControlsLogic.menu-visible && event.text == Key.Escape {
+                PageControlsLogic.menu-dismiss();
                 return accept;
             }
             if root.workspace-menu-open && event.text == Key.Escape {
@@ -458,7 +457,7 @@ export component AppWindow inherits Window {
                                     root.tab-menu-tab = row.tab;
                                     root.tab-menu-x = mx;
                                     root.tab-menu-y = my;
-                                    root.tab-menu-open = true;
+                                    PageControlsLogic.open-tab-context-menu(row.tab.id, mx, my);
                                 }
                                 drag-move(px, py) => {
                                     root.dragging-tab = true;
@@ -522,7 +521,7 @@ export component AppWindow inherits Window {
                                                 root.tab-menu-tab = tab;
                                                 root.tab-menu-x = mx;
                                                 root.tab-menu-y = my;
-                                                root.tab-menu-open = true;
+                                                PageControlsLogic.open-tab-context-menu(tab.id, mx, my);
                                             }
                                             drag-move(px, py) => {
                                                 root.dragging-tab = true;
@@ -730,7 +729,7 @@ export component AppWindow inherits Window {
                                 root.tab-menu-tab = tab;
                                 root.tab-menu-x = mx;
                                 root.tab-menu-y = my;
-                                root.tab-menu-open = true;
+                                PageControlsLogic.open-tab-context-menu(tab.id, mx, my);
                             }
                         }
 
@@ -952,23 +951,6 @@ export component AppWindow inherits Window {
         close => { root.workspace-menu-open = false; }
     }
 
-    if root.tab-menu-open: TabContextMenu {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        tab: root.tab-menu-tab;
-        anchor-x: root.tab-menu-x;
-        anchor-y: root.tab-menu-y;
-        edit-tab => {
-            root.tab-edit-tab = root.tab-menu-tab;
-            root.tab-edit-x = root.tab-menu-x;
-            root.tab-edit-y = root.tab-menu-y;
-            root.tab-edit-open = true;
-        }
-        close => { root.tab-menu-open = false; }
-    }
-
     if root.tab-edit-open: TabEditPopover {
         x: 0px;
         y: 0px;
@@ -1043,6 +1025,15 @@ export component AppWindow inherits Window {
 
     // A color request withdrawn by the engine closes the picker.
     property <bool> color-picker-visible: PageControlsLogic.color-picker-visible;
+
+    // Triggered when the user picks "Edit tab..." from the customizable tab context menu.
+    property <int> tab-edit-seq: PageControlsLogic.tab-edit-seq;
+    changed tab-edit-seq => {
+        root.tab-edit-tab = root.tab-menu-tab;
+        root.tab-edit-x = root.tab-menu-x;
+        root.tab-edit-y = root.tab-menu-y;
+        root.tab-edit-open = true;
+    }
     changed color-picker-visible => {
         if !self.color-picker-visible {
             color-dialog.close();

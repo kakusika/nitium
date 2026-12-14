@@ -215,4 +215,107 @@ impl BrowserApp {
         }
     }
 
+    // -- Context menu customization -----------------------------------------
+
+    pub(super) fn sync_menu_editor_ui(&self) {
+        let ctx = *self.menu_editor_context.borrow();
+        let cfg = self.menu_config.borrow();
+        let current = cfg.items(ctx);
+
+        let item_rows: Vec<crate::MenuEditorItem> = current
+            .iter()
+            .map(|spec| match spec {
+                nitium_core::menus::MenuEntrySpec::Separator => crate::MenuEditorItem {
+                    id: nitium_core::menus::MenuEntrySpec::SEPARATOR_TOKEN.into(),
+                    label: "Separator".into(),
+                    icon: slint::SharedString::new(),
+                    separator: true,
+                },
+                nitium_core::menus::MenuEntrySpec::Command(cmd) => crate::MenuEditorItem {
+                    id: cmd.id().into(),
+                    label: cmd.default_label().into(),
+                    icon: cmd.icon().into(),
+                    separator: false,
+                },
+            })
+            .collect();
+        self.menu_editor_items.set_vec(item_rows);
+
+        let present: std::collections::HashSet<nitium_core::menus::MenuCommand> = current
+            .iter()
+            .filter_map(|spec| match spec {
+                nitium_core::menus::MenuEntrySpec::Command(cmd) => Some(*cmd),
+                nitium_core::menus::MenuEntrySpec::Separator => None,
+            })
+            .collect();
+        let available_rows: Vec<crate::MenuCommandOption> =
+            nitium_core::menus::MenuCommand::available_for(ctx)
+                .iter()
+                .filter(|cmd| !present.contains(cmd))
+                .map(|cmd| crate::MenuCommandOption {
+                    id: cmd.id().into(),
+                    label: cmd.default_label().into(),
+                    icon: cmd.icon().into(),
+                })
+                .collect();
+        self.menu_editor_available.set_vec(available_rows);
+
+        if let Some(settings_ui) = self.settings_ui() {
+            settings_ui.set_menu_editor_context(ctx.id().into());
+        }
+    }
+
+    fn save_menu_config_and_sync(&self) {
+        if let Some(profile) = self.profile.as_ref()
+            && let Err(err) =
+                nitium_store::menus::save_menu_config(profile, &self.menu_config.borrow())
+        {
+            eprintln!("nitium: cannot save menus.ctmt: {err}");
+        }
+        self.sync_menu_editor_ui();
+        self.for_each_peer(BrowserApp::sync_menu_editor_ui);
+    }
+
+    pub(super) fn select_menu_editor_context(&self, ctx_id: &str) {
+        let Some(ctx) = nitium_core::menus::MenuContext::from_id(ctx_id) else {
+            return;
+        };
+        *self.menu_editor_context.borrow_mut() = ctx;
+        self.sync_menu_editor_ui();
+    }
+
+    pub(super) fn menu_editor_move(&self, index: usize, delta: isize) {
+        let ctx = *self.menu_editor_context.borrow();
+        if self.menu_config.borrow_mut().move_item(ctx, index, delta) {
+            self.save_menu_config_and_sync();
+        }
+    }
+
+    pub(super) fn menu_editor_remove(&self, index: usize) {
+        let ctx = *self.menu_editor_context.borrow();
+        if self.menu_config.borrow_mut().remove_item(ctx, index) {
+            self.save_menu_config_and_sync();
+        }
+    }
+
+    pub(super) fn menu_editor_add_command(&self, cmd_id: &str) {
+        let Some(cmd) = nitium_core::menus::MenuCommand::from_id(cmd_id) else {
+            return;
+        };
+        let ctx = *self.menu_editor_context.borrow();
+        self.menu_config.borrow_mut().push_command(ctx, cmd);
+        self.save_menu_config_and_sync();
+    }
+
+    pub(super) fn menu_editor_add_separator(&self) {
+        let ctx = *self.menu_editor_context.borrow();
+        self.menu_config.borrow_mut().push_separator(ctx);
+        self.save_menu_config_and_sync();
+    }
+
+    pub(super) fn menu_editor_reset_context(&self) {
+        let ctx = *self.menu_editor_context.borrow();
+        self.menu_config.borrow_mut().reset_context(ctx);
+        self.save_menu_config_and_sync();
+    }
 }

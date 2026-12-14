@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -125,8 +125,9 @@ export global PageControlsLogic {
     in property <length> tooltip-x;
     in property <length> tooltip-y;
 
-    // The popup menu, positioned relative to the page area.
+    // The popup menu, positioned relative to the page area (or window when `menu-window-coords`).
     in property <bool> menu-visible;
+    in property <bool> menu-window-coords;
     in property <[MenuRow]> menu-rows;
     in property <length> menu-x;
     in property <length> menu-y;
@@ -134,6 +135,10 @@ export global PageControlsLogic {
     in property <length> menu-height;
     callback menu-activate(int);
     callback menu-dismiss();
+    /// Opens the customizable tab context menu at window coordinates `(x, y)` for `tab-id`.
+    callback open-tab-context-menu(int, length, length);
+    /// Incremented by the shell when the user picks `Edit tab...` from the tab context menu.
+    in property <int> tab-edit-seq: 0;
 }
 
 /// Live auto-saved user settings synchronized with `nitium-settings`.
@@ -175,6 +180,17 @@ export global SettingsLogic {
     callback clear-history();
     callback clear-bookmarks();
     callback clear-browsing-data();
+
+    // Context menu customization (Vivaldi-style)
+    in property <string> menu-editor-context: "page";
+    in property <[MenuEditorItem]> menu-editor-items;
+    in property <[MenuCommandOption]> menu-editor-available;
+    callback select-menu-editor-context(string);
+    callback menu-editor-move(int, int);
+    callback menu-editor-remove(int);
+    callback menu-editor-add-command(string);
+    callback menu-editor-add-separator();
+    callback menu-editor-reset-context();
 }
 
 /// User library state: bookmark popover, bookmarks page, history page, and notes/editor.

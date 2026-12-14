@@ -6,6 +6,7 @@
 pub mod find;
 pub mod id;
 pub mod input;
+pub mod menus;
 pub mod shortcuts;
 pub mod tabs;
 pub mod time;

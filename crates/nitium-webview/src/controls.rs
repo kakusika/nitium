@@ -121,9 +121,37 @@ pub struct MenuEntry {
     pub separator: bool,
 }
 
+/// Contextual hit-test details captured on a page right-click so the shell can build
+/// a user-customizable, icon-rich context menu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageMenuContext {
+    pub editable: bool,
+    pub link_url: String,
+    pub media_url: String,
+    pub selection_text: String,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+/// Engine-side action invoked by the shell from a customized [`PageMenu`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageMenuAction {
+    DownloadUrl(String),
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Back,
+    Forward,
+    Reload,
+}
+
 /// Engine callback for answering a [`PageMenu`].
 pub trait MenuResponder {
     fn select(self: Box<Self>, index: usize);
+    fn perform_action(self: Box<Self>, _action: PageMenuAction) {
+        self.dismiss();
+    }
     fn dismiss(self: Box<Self>);
 }
 
@@ -131,6 +159,7 @@ pub trait MenuResponder {
 pub struct PageMenu {
     entries: Vec<MenuEntry>,
     control: ControlId,
+    context: Option<PageMenuContext>,
     responder: Box<dyn MenuResponder>,
 }
 
@@ -143,12 +172,22 @@ impl PageMenu {
         Self {
             entries,
             control,
+            context: None,
             responder,
         }
     }
 
+    pub fn with_context(mut self, context: PageMenuContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+
     pub fn entries(&self) -> &[MenuEntry] {
         &self.entries
+    }
+
+    pub fn context(&self) -> Option<&PageMenuContext> {
+        self.context.as_ref()
     }
 
     pub fn control_id(&self) -> ControlId {
@@ -166,6 +205,11 @@ impl PageMenu {
         } else {
             self.responder.dismiss();
         }
+    }
+
+    /// Executes an engine-side [`PageMenuAction`] from a shell-built custom menu.
+    pub fn perform_action(self, action: PageMenuAction) {
+        self.responder.perform_action(action);
     }
 
     pub fn dismiss(self) {

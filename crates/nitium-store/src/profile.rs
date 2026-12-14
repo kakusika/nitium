@@ -63,6 +63,11 @@ impl Profile {
         self.dir.join("settings.ctmt")
     }
 
+    /// Customizable context menu layouts (`menus.ctmt`, Cotomet format).
+    pub fn menus_path(&self) -> PathBuf {
+        self.dir.join("menus.ctmt")
+    }
+
     /// URL-keyed cross-app metadata dictionary (`title`, `note`, `tags`, `added`).
     pub fn pages_path(&self) -> PathBuf {
         self.dir.join("pages.ctmt")

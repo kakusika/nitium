@@ -110,6 +110,29 @@ fn configure_desktop_host(host: BrowserHost, weak: slint::Weak<AppWindow>) -> Br
         move |suggested, done| save_file(weak.clone(), suggested, done)
     })
     .on_open_new_window(|urls| spawn_additional_window(urls))
+    .on_open_new_window_with_tab(|workspace_id, tab_id| spawn_window_with_tab(workspace_id, tab_id))
+}
+
+fn spawn_window_with_tab(workspace_id: String, tab_id: nitium_webview::controls::TabId) {
+    let peer = LIVE_WINDOWS.with(|list| list.borrow().first().map(|w| w.browser.clone()));
+    let Some(peer) = peer else {
+        return;
+    };
+    let app = match AppWindow::new() {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("nitium: cannot create new window for tab: {err}");
+            return;
+        }
+    };
+    let browser = nitium_shell::attach_window_with_tab(
+        &app,
+        &peer,
+        workspace_id,
+        tab_id,
+        configure_desktop_host,
+    );
+    register_additional_window(app, browser, true);
 }
 
 fn spawn_additional_window(urls: Vec<String>) {

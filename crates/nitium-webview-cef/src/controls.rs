@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use nitium_webview::controls::{
-    ControlId, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog, PageMenu, TabId,
+    ControlId, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog, PageMenu,
+    PageMenuAction, PageMenuContext, TabId,
 };
 
 use crate::clipboard::SharedClipboard;
@@ -14,6 +15,7 @@ pub(crate) type CommandSender = Rc<dyn Fn(HostCommand)>;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_context_menu(
+    window: u32,
     tab: TabId,
     control: ControlId,
     editable: bool,
@@ -25,6 +27,15 @@ pub(crate) fn build_context_menu(
     send_cmd: CommandSender,
     clipboard: SharedClipboard,
 ) -> PageMenu {
+    let context = PageMenuContext {
+        editable,
+        link_url: link_url.clone(),
+        media_url: media_url.clone(),
+        selection_text: selection_text.clone(),
+        can_go_back,
+        can_go_forward,
+    };
+
     let mut entries = Vec::new();
     let mut actions: Vec<Option<IpcContextAction>> = Vec::new();
 
@@ -138,12 +149,14 @@ pub(crate) fn build_context_menu(
         entries,
         control,
         Box::new(CefMenuResponder {
+            window,
             tab,
             actions,
             send_cmd,
             clipboard,
         }),
     )
+    .with_context(context)
 }
 
 pub(crate) fn build_permission_dialog(
@@ -191,6 +204,7 @@ pub(crate) fn build_auth_dialog(
 }
 
 struct CefMenuResponder {
+    window: u32,
     tab: TabId,
     actions: Vec<Option<IpcContextAction>>,
     send_cmd: CommandSender,
@@ -206,7 +220,10 @@ impl MenuResponder for CefMenuResponder {
                 }
                 IpcContextAction::PasteClipboard => {
                     if let Some(text) = self.clipboard.read() {
-                        (self.send_cmd)(HostCommand::ClipboardPaste { window: 0, text });
+                        (self.send_cmd)(HostCommand::ClipboardPaste {
+                            window: self.window,
+                            text,
+                        });
                     }
                 }
                 other => {
@@ -215,6 +232,61 @@ impl MenuResponder for CefMenuResponder {
                         action: other,
                     });
                 }
+            }
+        }
+    }
+
+    fn perform_action(self: Box<Self>, action: PageMenuAction) {
+        match action {
+            PageMenuAction::Paste => {
+                if let Some(text) = self.clipboard.read() {
+                    (self.send_cmd)(HostCommand::ClipboardPaste {
+                        window: self.window,
+                        text,
+                    });
+                }
+            }
+            PageMenuAction::DownloadUrl(url) => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::DownloadUrl(url),
+                });
+            }
+            PageMenuAction::Cut => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::CutSelection,
+                });
+            }
+            PageMenuAction::Copy => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::CopySelection,
+                });
+            }
+            PageMenuAction::SelectAll => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::SelectAll,
+                });
+            }
+            PageMenuAction::Back => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::Back,
+                });
+            }
+            PageMenuAction::Forward => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::Forward,
+                });
+            }
+            PageMenuAction::Reload => {
+                (self.send_cmd)(HostCommand::MenuAction {
+                    tab: self.tab,
+                    action: IpcContextAction::Reload,
+                });
             }
         }
     }
