@@ -10,31 +10,33 @@ pub use nitium_shell::{
 
 slint::include_modules!();
 
+impl nitium_shell::ShellWindow for AppWindow {
+    fn invoke_focus_address(&self) {
+        AppWindow::invoke_focus_address(self);
+    }
+    fn invoke_focus_content(&self) {
+        AppWindow::invoke_focus_content(self);
+    }
+    fn invoke_show_dialog(&self) {
+        AppWindow::invoke_show_dialog(self);
+    }
+    fn invoke_show_color_picker(&self) {
+        AppWindow::invoke_show_color_picker(self);
+    }
+    fn invoke_focus_find(&self) {
+        AppWindow::invoke_focus_find(self);
+    }
+}
+
 /// Runs the Nitium Android application with the provided [`EngineFactory`].
 pub fn run(
     cli_args: Vec<String>,
     engine_factory: EngineFactory,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = AppWindow::new()?;
-    let weak = app.as_weak();
-    let host = BrowserHost::new(
-        {
-            let weak = weak.clone();
-            move || weak.upgrade().map_or(1.0, |a| a.window().scale_factor())
-        },
-        {
-            let weak = weak.clone();
-            move || {
-                if let Some(a) = weak.upgrade() {
-                    a.window().request_redraw();
-                }
-            }
-        },
-    )
-    // The origiri-mobile widgets have their own palette: give them the browser's theme.
-    .on_theme_applied({
-        let weak = weak.clone();
-        move |theme, _is_dark| {
+    let browser = nitium_shell::attach_window(&app, cli_args, engine_factory, |host, weak| {
+        // The origiri-mobile widgets have their own palette: give them the browser's theme.
+        host.on_theme_applied(move |theme, _is_dark| {
             if let Some(a) = weak.upgrade() {
                 origiri_mobile::push_mobile_color_tokens!(
                     a.global::<ThemeColors>(),
@@ -43,62 +45,11 @@ pub fn run(
                     nitium_shell::theme::color
                 );
             }
-        }
+        })
     });
-    let browser = BrowserApp::install(
-        host,
-        app.global::<nitium_shell::BrowserLogic>(),
-        app.global::<nitium_shell::WebviewLogic>(),
-        app.global::<nitium_shell::Tokens>(),
-        cli_args,
-        engine_factory,
-    );
-
-    {
-        let weak = app.as_weak();
-        let logic = app.global::<nitium_shell::BrowserLogic>();
-        let w = weak.clone();
-        logic.on_focus_address(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_focus_address();
-            }
-        });
-        let w = weak.clone();
-        logic.on_focus_content(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_focus_content();
-            }
-        });
-        let w = weak.clone();
-        logic.on_show_dialog(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_show_dialog();
-            }
-        });
-        let w = weak.clone();
-        logic.on_show_color_picker(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_show_color_picker();
-            }
-        });
-        let w = weak.clone();
-        logic.on_focus_find(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_focus_find();
-            }
-        });
-    }
-
-    {
-        let browser = browser.clone();
-        let _ = app.window().set_rendering_notifier(move |rendering, api| {
-            browser.on_rendering_notifier(&rendering, api);
-        });
-    }
 
     let run_result = app.run();
     browser.save_all();
     run_result?;
     Ok(())
 }
-

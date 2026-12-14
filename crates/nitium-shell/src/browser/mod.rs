@@ -1,0 +1,629 @@
+//! Browser application state: the tab list, the address bar and the glue between
+//! the Slint UI, the [`WebEngine`] and the persistent stores of `nitium-core`.
+
+mod controls;
+mod engine;
+mod favicons;
+mod navigation;
+mod pages;
+mod settings;
+mod tabs;
+mod workspaces;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use nitium_core::bookmarks::Bookmarks;
+use nitium_core::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
+use nitium_core::favicons::FaviconCache;
+use nitium_core::history::History;
+use nitium_core::ime::ImeState;
+use nitium_core::input::{self, InternalPage};
+use nitium_core::notes::NotesStore;
+use nitium_core::profile::Profile;
+use nitium_core::session::{SessionTab, startup_pages};
+use nitium_core::settings::{Settings, SettingsExt};
+use nitium_core::tabs::{TabEntry, TabList};
+use nitium_core::workspaces::Workspaces;
+use nitium_core::zoom;
+use slint::{Global, Image, Model, ModelRc, VecModel};
+
+use crate::{
+    BrowserLogic, DialogOwner, EngineFactory, MenuRow, SidebarPinnedRow, TabInfo, Tokens,
+    WebEngine, WebviewLogic, WorkspaceInfo,
+};
+
+use self::controls::Popup;
+
+pub(super) const MAX_SUGGESTIONS: usize = 8;
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const NOTE_AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+/// How long to wait after an input-method preedit is cleared for a commit to follow.
+pub(super) const IME_SETTLE_DELAY: Duration = Duration::from_millis(40);
+/// Default inactivity duration before an unpinned background tab is discarded (15 minutes).
+const DEFAULT_TAB_DISCARD_SECS: u64 = 15 * 60;
+
+static STARTUP_TRACE_ORIGIN: OnceLock<Option<Instant>> = OnceLock::new();
+
+/// Logs elapsed startup time since the first traced stage when `NITIUM_TRACE_STARTUP` is set.
+pub fn trace_startup(stage: &str) {
+    let origin = STARTUP_TRACE_ORIGIN
+        .get_or_init(|| std::env::var_os("NITIUM_TRACE_STARTUP").map(|_| Instant::now()));
+    if let Some(origin) = origin {
+        eprintln!(
+            "nitium[startup +{:.1}ms]: {stage}",
+            origin.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+/// Wires Slint global callbacks to methods on an `Rc<BrowserApp>` without repetitive cloning blocks.
+macro_rules! wire_callbacks {
+    ($target:expr, $this:ident, {}) => {};
+    ($target:expr, $this:ident, { $on_cb:ident(|| $body:expr) $(, $($rest:tt)*)? }) => {
+        {
+            let $this = $this.clone();
+            $target.$on_cb(move || $body);
+        }
+        wire_callbacks!($target, $this, { $($($rest)*)? });
+    };
+    ($target:expr, $this:ident, { $on_cb:ident(|$($arg:ident),+| $body:expr) $(, $($rest:tt)*)? }) => {
+        {
+            let $this = $this.clone();
+            $target.$on_cb(move |$($arg),+| $body);
+        }
+        wire_callbacks!($target, $this, { $($($rest)*)? });
+    };
+}
+
+/// Abstraction over the host window: scaling, redraw requests, system backdrop state,
+/// and what the host does with a newly applied theme beyond the `Tokens` global (e.g. its
+/// own widget palette or window backdrop mode).
+#[derive(Clone)]
+pub struct BrowserHost {
+    pub scale_factor: Rc<dyn Fn() -> f32>,
+    pub request_redraw: Rc<dyn Fn()>,
+    pub refresh_rate: Rc<dyn Fn() -> u32>,
+    pub backdrop: Rc<dyn Fn() -> bool>,
+    pub theme_applied: Rc<dyn Fn(&origiri_theme::ResolvedTheme, bool)>,
+    /// Asks the user for files (or folders) on the host's own terms, then hands the chosen
+    /// paths to the callback (none: the user cancelled).
+    pub pick_files: Rc<dyn Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>)>,
+}
+
+impl BrowserHost {
+    pub fn new<FScale, FRedraw>(scale_factor: FScale, request_redraw: FRedraw) -> Self
+    where
+        FScale: Fn() -> f32 + 'static,
+        FRedraw: Fn() + 'static,
+    {
+        Self {
+            scale_factor: Rc::new(scale_factor),
+            request_redraw: Rc::new(request_redraw),
+            refresh_rate: Rc::new(|| 60),
+            backdrop: Rc::new(|| false),
+            theme_applied: Rc::new(|_, _| {}),
+            // A host without a file dialog leaves the page's selection as it was.
+            pick_files: Rc::new(|_, done| done(Vec::new())),
+        }
+    }
+
+    /// Reports the host display's refresh rate in Hz (defaulting to 60).
+    pub fn with_refresh_rate(mut self, hz: impl Fn() -> u32 + 'static) -> Self {
+        self.refresh_rate = Rc::new(hz);
+        self
+    }
+
+    /// Reports whether the host window currently uses a transparent system backdrop.
+    pub fn with_backdrop(mut self, active: impl Fn() -> bool + 'static) -> Self {
+        self.backdrop = Rc::new(active);
+        self
+    }
+
+    /// Asks the user for files with `pick`, which hands the chosen paths (none: cancelled)
+    /// to its callback, now or later.
+    pub fn on_pick_files(
+        mut self,
+        pick: impl Fn(FileRequest, Box<dyn FnOnce(Vec<PathBuf>)>) + 'static,
+    ) -> Self {
+        self.pick_files = Rc::new(pick);
+        self
+    }
+
+    /// Also hands every applied theme and its `is_dark` flag to `apply`.
+    pub fn on_theme_applied(
+        mut self,
+        apply: impl Fn(&origiri_theme::ResolvedTheme, bool) + 'static,
+    ) -> Self {
+        self.theme_applied = Rc::new(apply);
+        self
+    }
+
+    /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
+    /// dark.
+    pub(super) fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
+        let (theme, is_dark) = crate::theme::resolve_theme(settings, (self.backdrop)());
+        crate::theme::push_to_tokens(tokens, &theme);
+        (self.theme_applied)(&theme, is_dark);
+        is_dark
+    }
+
+    pub fn scale_factor(&self) -> f32 {
+        (self.scale_factor)()
+    }
+
+    pub fn refresh_rate(&self) -> u32 {
+        (self.refresh_rate)()
+    }
+
+    pub fn request_redraw(&self) {
+        (self.request_redraw)();
+    }
+}
+
+pub struct BrowserApp {
+    pub(super) weak_self: Weak<BrowserApp>,
+    pub(super) host: BrowserHost,
+    browser: slint::Weak<BrowserLogic<'static>>,
+    webview: slint::Weak<WebviewLogic<'static>>,
+    tokens: slint::Weak<Tokens<'static>>,
+    pub(super) engine_factory: EngineFactory,
+    pub(super) engine_init_scheduled: Cell<bool>,
+    pub(super) engine: RefCell<Option<Box<dyn WebEngine>>>,
+    /// Pure domain model for open tabs and the closed-tab stack.
+    pub(super) tab_list: RefCell<TabList>,
+    /// Slint view model mirrored from `tab_list`.
+    pub(super) tabs: Rc<VecModel<TabInfo>>,
+    /// Flattened pinned-tree view model (Tomet section folders + pinned tabs) for the sidebar.
+    pub(super) sidebar_pinned_rows: Rc<VecModel<SidebarPinnedRow>>,
+    /// Collapsed folder keys (`"<workspace_id>:<folder_path>"`).
+    pub(super) collapsed_folders: RefCell<HashSet<String>>,
+    /// Ordered in-memory workspaces and active workspace selection.
+    pub(super) workspaces: RefCell<Workspaces>,
+    /// Tab lists (including live WebViews) for inactive workspaces.
+    pub(super) inactive_tabs: RefCell<HashMap<String, TabList>>,
+    /// Workspaces whose persisted session / `.tmt` pinned tabs have been loaded in this run.
+    pub(super) loaded_workspaces: RefCell<HashSet<String>>,
+    /// Slint view model mirrored from `workspaces` (filtered by `workspace_query`).
+    pub(super) workspaces_model: Rc<VecModel<WorkspaceInfo>>,
+    /// Current filter text in the workspace switcher menu.
+    pub(super) workspace_query: RefCell<String>,
+    /// Pages to open once the engine is up, and the index of the one to show.
+    pub(super) start_tabs: Vec<SessionTab>,
+    pub(super) start_active: usize,
+    pub(super) lazy_id_counter: Cell<u32>,
+    /// Last time each loaded tab was active (used to discard idle background tabs).
+    pub(super) tab_last_active: RefCell<HashMap<TabId, Instant>>,
+    /// Inactivity timeout after which unpinned background tabs are discarded (`None` = disabled).
+    pub(super) tab_discard_timeout: Option<Duration>,
+    pub(super) dark_mode: Cell<bool>,
+
+    /// `None` when no profile directory could be determined; nothing is persisted then.
+    pub(super) profile: Option<Profile>,
+    pub(super) settings: RefCell<Settings>,
+    pub(super) bookmarks: RefCell<Bookmarks>,
+    pub(super) history: RefCell<History>,
+    pub(super) favicons: FaviconCache,
+    pub(super) favicon_images: RefCell<HashMap<String, Option<Image>>>,
+    pub(super) notes: RefCell<NotesStore>,
+    pub(super) dirty_notes: RefCell<HashSet<String>>,
+    pub(super) note_autosave: slint::Timer,
+    autosave: slint::Timer,
+    pub(super) ime: RefCell<ImeState>,
+    /// Questions waiting for the user, oldest first.
+    pub(super) dialogs: RefCell<Vec<(DialogOwner, PageDialog)>>,
+    popup: RefCell<Option<Popup>>,
+    pub(super) menu_rows: Rc<VecModel<MenuRow>>,
+    /// Where the pointer last was over the page, in physical pixels (a right click opens
+    /// its context menu there).
+    pub(super) last_pointer: Cell<(f32, f32)>,
+    /// File requests waiting for the host's file dialog.
+    pub(super) file_pickers: RefCell<Vec<(TabId, PageFilePicker)>>,
+    /// The color request on screen.
+    pub(super) color_picker: RefCell<Option<(TabId, PageColorPicker)>>,
+    /// The last color change came from the hex field (so the field is not rewritten).
+    pub(super) color_hex_typed: Cell<bool>,
+}
+
+fn resolve_tab_discard_timeout() -> Option<Duration> {
+    match std::env::var("NITIUM_TAB_DISCARD_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        Some(0) => None,
+        Some(secs) => Some(Duration::from_secs(secs)),
+        None => Some(Duration::from_secs(DEFAULT_TAB_DISCARD_SECS)),
+    }
+}
+
+impl BrowserApp {
+    pub fn browser(&self) -> Option<BrowserLogic<'static>> {
+        self.browser.upgrade()
+    }
+
+    pub fn webview(&self) -> Option<WebviewLogic<'static>> {
+        self.webview.upgrade()
+    }
+
+    pub fn tokens(&self) -> Option<Tokens<'static>> {
+        self.tokens.upgrade()
+    }
+
+    /// Wires every UI callback to the browser. The engine itself is created later,
+    /// from [`Self::on_rendering_notifier`], once the GPU device exists.
+    pub fn install<'a>(
+        host: BrowserHost,
+        browser: BrowserLogic<'a>,
+        webview: WebviewLogic<'a>,
+        tokens: Tokens<'a>,
+        cli_args: Vec<String>,
+        engine_factory: EngineFactory,
+    ) -> Rc<Self> {
+        let profile = Profile::default_location();
+        let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
+        let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
+        let history = profile.as_ref().map(History::open).unwrap_or_default();
+        let favicons = profile.as_ref().map(FaviconCache::open).unwrap_or_default();
+        let notes = profile.as_ref().map(NotesStore::load).unwrap_or_default();
+        let workspaces = profile.as_ref().map(Workspaces::load).unwrap_or_default();
+        let active_workspace_id = workspaces.active_id().to_string();
+        let pinned_urls = workspaces.active().pinned_urls();
+        let startup = startup_pages(
+            &cli_args,
+            profile.as_ref(),
+            &settings,
+            &active_workspace_id,
+            &pinned_urls,
+        );
+        let mut tab_list = TabList::new();
+        if !startup.closed_urls.is_empty() {
+            tab_list.restore_closed_urls(startup.closed_urls);
+        }
+        let dark_mode = host.apply_theme(&tokens, &settings);
+
+        let this = Rc::new_cyclic(|weak| Self {
+            weak_self: weak.clone(),
+            host,
+            browser: browser.as_weak(),
+            webview: webview.as_weak(),
+            tokens: tokens.as_weak(),
+            engine_factory,
+            engine_init_scheduled: Cell::new(false),
+            engine: RefCell::new(None),
+            tab_list: RefCell::new(tab_list),
+            tabs: Rc::new(VecModel::default()),
+            sidebar_pinned_rows: Rc::new(VecModel::default()),
+            collapsed_folders: RefCell::new(HashSet::new()),
+            workspaces: RefCell::new(workspaces),
+            inactive_tabs: RefCell::new(HashMap::new()),
+            loaded_workspaces: RefCell::new(HashSet::from([active_workspace_id])),
+            workspaces_model: Rc::new(VecModel::default()),
+            workspace_query: RefCell::new(String::new()),
+            start_tabs: startup.tabs,
+            start_active: startup.active,
+            lazy_id_counter: Cell::new(1_000_000),
+            tab_last_active: RefCell::new(HashMap::new()),
+            tab_discard_timeout: resolve_tab_discard_timeout(),
+            dark_mode: Cell::new(dark_mode),
+            profile,
+            settings: RefCell::new(settings),
+            bookmarks: RefCell::new(bookmarks),
+            history: RefCell::new(history),
+            favicons,
+            favicon_images: RefCell::new(HashMap::new()),
+            notes: RefCell::new(notes),
+            dirty_notes: RefCell::new(HashSet::new()),
+            note_autosave: slint::Timer::default(),
+            autosave: slint::Timer::default(),
+            ime: RefCell::new(ImeState::default()),
+            dialogs: RefCell::new(Vec::new()),
+            popup: RefCell::new(None),
+            menu_rows: Rc::new(VecModel::default()),
+            last_pointer: Cell::new((0.0, 0.0)),
+            file_pickers: RefCell::new(Vec::new()),
+            color_picker: RefCell::new(None),
+            color_hex_typed: Cell::new(false),
+        });
+
+        {
+            let weak = Rc::downgrade(&this);
+            this.autosave
+                .start(slint::TimerMode::Repeated, AUTOSAVE_INTERVAL, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.discard_idle_tabs();
+                        this.save_all();
+                    }
+                });
+        }
+
+        browser.set_tabs(ModelRc::from(this.tabs.clone()));
+        browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
+        browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
+        browser.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
+        browser.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        this.preload_inactive_workspaces();
+        this.sync_workspaces();
+        this.sync_settings_ui();
+
+        Self::wire_browser_callbacks(&this, &browser);
+        Self::wire_webview_callbacks(&this, &webview);
+
+        this
+    }
+
+    fn wire_browser_callbacks(this: &Rc<Self>, browser: &BrowserLogic<'_>) {
+        wire_callbacks!(browser, this, {
+            // Tabs & folders
+            on_new_tab(|| this.new_tab()),
+            on_close_tab(|id| this.close_tab(id as TabId)),
+            on_select_tab(|id| this.select_tab(id as TabId)),
+            on_toggle_pin_tab(|id| this.toggle_pin_tab(id as TabId)),
+            on_toggle_pin_active_tab(|| this.toggle_pin_active_tab()),
+            on_update_tab_meta(|id, custom_title, note| {
+                this.update_tab_meta(id as TabId, custom_title.as_str(), note.as_str())
+            }),
+            on_reload_tab(|id| this.reload_tab(id as TabId)),
+            on_duplicate_tab(|id| this.duplicate_tab(id as TabId)),
+            on_close_other_tabs(|id| this.close_other_tabs(id as TabId)),
+            on_reorder_tab(|from, to| this.reorder_tab(from as TabId, to as TabId)),
+            on_move_tab_to_folder(|id, folder| {
+                this.move_tab_to_folder(id as TabId, folder.as_str())
+            }),
+            on_toggle_folder(|path| this.toggle_folder(path.as_str())),
+            on_create_folder(|name| this.create_folder(name.as_str())),
+            on_rename_folder(|path, name| this.rename_folder(path.as_str(), name.as_str())),
+            on_delete_folder(|path| this.delete_folder(path.as_str())),
+
+            // Workspaces & chrome
+            on_select_workspace(|id| this.select_workspace(id.as_str())),
+            on_create_workspace(|name| this.create_workspace(name.as_str())),
+            on_rename_workspace(|id, name| this.rename_workspace(id.as_str(), name.as_str())),
+            on_remove_workspace(|id| this.remove_workspace(id.as_str())),
+            on_workspace_search_changed(|query| this.workspace_search_changed(query.as_str())),
+            on_workspace_search_accept(|query| this.workspace_search_accept(query.as_str())),
+            on_toggle_sidebar(|| this.toggle_sidebar()),
+
+            // Navigation, shortcuts, zoom & find
+            on_navigate(|text| this.navigate(text.as_str())),
+            on_address_edited(|text| this.address_edited(text.as_str())),
+            on_back(|| this.with_web_engine(|engine| engine.go_back())),
+            on_forward(|| this.with_web_engine(|engine| engine.go_forward())),
+            on_reload(|| this.with_web_engine(|engine| engine.reload())),
+            on_shortcut(|event| this.handle_shortcut(&event)),
+            on_find_changed(|text| this.find_search(text.as_str())),
+            on_find_next(|| this.find_step(true)),
+            on_find_previous(|| this.find_step(false)),
+            on_find_close(|| this.close_find()),
+            on_reset_zoom(|| this.zoom_by(|_| zoom::DEFAULT)),
+
+            // Page controls (dialogs, menus, color picker)
+            on_dialog_accept(|| this.answer_dialog(true)),
+            on_dialog_cancel(|| this.answer_dialog(false)),
+            on_menu_activate(|index| this.menu_activate(index.max(0) as usize)),
+            on_menu_dismiss(|| this.menu_dismiss()),
+            on_color_picker_accept(|color| this.answer_color_picker(Some(color))),
+            on_color_picker_cancel(|| this.answer_color_picker(None)),
+            on_color_picker_color_changed(|color| this.color_picker_color_changed(color)),
+            on_color_picker_hex_edited(|text| this.color_picker_hex_edited(&text)),
+
+            // Settings
+            on_open_settings(|| this.open_internal_page(InternalPage::Settings)),
+            on_set_home_url(|url| this.set_home_url(url.as_str())),
+            on_set_search_url(|url| this.set_search_url(url.as_str())),
+            on_select_search_preset(|index| {
+                if index >= 0 {
+                    this.select_search_preset(index as usize);
+                }
+            }),
+            on_set_restore_session(|restore| this.set_restore_session(restore)),
+            on_set_remote_debugging(|enabled| this.set_remote_debugging(enabled)),
+            on_set_theme_scheme(|scheme| this.set_theme_scheme(scheme.as_str())),
+            on_set_theme_variant(|variant| this.set_theme_variant(variant.as_str())),
+            on_set_accent_color(|color| this.set_accent_color(color.as_str())),
+            on_set_corner_radius(|radius| this.set_corner_radius(radius.as_str())),
+            on_set_border_width(|width| this.set_border_width(width.as_str())),
+            on_set_ui_scale(|scale| this.set_ui_scale(scale.as_str())),
+            on_set_animation_speed(|speed| this.set_animation_speed(speed.as_str())),
+            on_set_tab_bar_layout(|layout| this.set_tab_bar_layout(layout.as_str())),
+            on_reset_appearance(|| this.reset_appearance()),
+            on_clear_history(|| this.clear_history()),
+            on_clear_bookmarks(|| this.clear_bookmarks()),
+            on_clear_browsing_data(|| this.clear_browsing_data()),
+
+            // Bookmarks, history & notes
+            on_open_bookmark_popover(|| this.open_bookmark_popover()),
+            on_save_bookmark_popover(|title, note, tags| {
+                this.save_bookmark_popover(title.as_str(), note.as_str(), tags.as_str())
+            }),
+            on_remove_bookmark_popover(|| this.remove_bookmark_popover()),
+            on_toggle_bookmark(|| this.toggle_bookmark()),
+            on_open_bookmarks(|| this.open_internal_page(InternalPage::Bookmarks)),
+            on_filter_bookmarks(|query| this.filter_bookmarks(query.as_str())),
+            on_open_bookmark(|url| this.open_bookmark(url.as_str())),
+            on_open_bookmark_new_tab(|url| this.open_bookmark_new_tab(url.as_str())),
+            on_remove_bookmark(|url| this.remove_bookmark(url.as_str())),
+            on_open_history(|| this.open_internal_page(InternalPage::History)),
+            on_filter_history(|query| this.filter_history(query.as_str())),
+            on_open_history_item(|url| this.open_history_item(url.as_str())),
+            on_open_history_new_tab(|url| this.open_history_new_tab(url.as_str())),
+            on_remove_history_item(|url| this.remove_history_item(url.as_str())),
+            on_clear_all_history(|| this.clear_all_history()),
+            on_open_notes(|| this.open_internal_page(InternalPage::Notes)),
+            on_create_note(|| this.create_and_open_note()),
+            on_filter_notes(|query| this.populate_notes(query.as_str())),
+            on_open_note(|id| this.open_note_by_id(id.as_str(), false)),
+            on_open_note_new_tab(|id| this.open_note_by_id(id.as_str(), true)),
+            on_delete_note(|id| this.delete_note_by_id(id.as_str())),
+            on_edit_note_title(|title| this.edit_active_note(Some(title.to_string()), None)),
+            on_edit_note_body(|body| this.edit_active_note(None, Some(body.to_string()))),
+            on_delete_active_note(|| this.delete_active_note()),
+        });
+    }
+
+    fn wire_webview_callbacks(this: &Rc<Self>, webview: &WebviewLogic<'_>) {
+        wire_callbacks!(webview, this, {
+            on_theme(|_scheme| {
+                let needs_os_refresh = {
+                    let s = this.settings.borrow();
+                    s.theme_scheme == "system" || s.accent_color == "system"
+                };
+                if needs_os_refresh {
+                    this.apply_current_theme();
+                }
+            }),
+            // The size arrives in physical pixels (`physical-length` in the .slint).
+            on_resize(|width, height| {
+                let scale = this.scale_factor();
+                this.with_engine(|engine| engine.resize(width, height, scale));
+            }),
+            on_wheel(|event, x, y| {
+                this.with_engine(|engine| engine.handle_wheel(&event, x, y));
+            }),
+            on_pointer(|event, x, y| {
+                this.last_pointer.set((x, y));
+                this.with_engine(|engine| engine.handle_pointer(&event, x, y));
+            }),
+            on_key_event(|event, is_pressed| {
+                this.with_engine(|engine| engine.handle_key_event(&event, is_pressed));
+            }),
+            on_ime_preedit(|text| this.ime_preedit(text.as_str())),
+            on_ime_commit(|text| this.ime_commit(text.as_str())),
+        });
+    }
+
+    /// Writes the open-tabs session to the profile. Called periodically and
+    /// on exit; history and bookmarks are saved the moment they change.
+    pub fn save_all(&self) {
+        self.flush_dirty_notes();
+        self.save_session();
+    }
+
+    /// Saves the current workspace's open-tabs session to the profile once the engine has started.
+    pub(super) fn save_session(&self) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        // Without an engine no tab was ever opened; saving would wipe the last session.
+        if self.engine.borrow().is_some() {
+            let workspace_id = self.workspaces.borrow().active_id().to_string();
+            let session = self.tab_list.borrow().to_session_for(&workspace_id);
+            if let Err(err) = session.save(profile) {
+                eprintln!("nitium: cannot save session: {err}");
+            }
+        }
+    }
+
+    pub(super) fn save_inactive_session(&self, workspace_id: &str) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        if self.engine.borrow().is_some()
+            && let Some(list) = self.inactive_tabs.borrow().get(workspace_id)
+        {
+            let session = list.to_session_for(workspace_id);
+            if let Err(err) = session.save(profile) {
+                eprintln!("nitium: cannot save session: {err}");
+            }
+        }
+    }
+
+    // -- Shared helpers -----------------------------------------------------
+
+    pub(super) fn is_active(&self, tab: TabId) -> bool {
+        self.tab_list.borrow().is_active(tab)
+    }
+
+    pub(super) fn is_active_internal_page(&self) -> bool {
+        self.tab_list
+            .borrow()
+            .active()
+            .is_some_and(|e| input::is_internal_url(&e.url))
+    }
+
+    pub(super) fn with_engine(&self, f: impl FnOnce(&dyn WebEngine)) {
+        if let Some(engine) = self.engine.borrow().as_deref() {
+            f(engine);
+        }
+    }
+
+    pub(super) fn with_web_engine(&self, f: impl FnOnce(&dyn WebEngine)) {
+        if !self.is_active_internal_page() {
+            self.with_engine(f);
+        }
+    }
+
+    pub(super) fn scale_factor(&self) -> f32 {
+        self.host.scale_factor()
+    }
+
+    /// Edits a tab's entry in `tab_list` (or in `inactive_tabs` if it belongs to a background
+    /// workspace), mirrors active-workspace changes to `tabs`, and refreshes the toolbar if it is
+    /// the active tab.
+    pub(super) fn update_row(&self, tab: TabId, edit: impl FnOnce(&mut TabEntry)) {
+        let in_active = self.tab_list.borrow().index_of(tab).is_some();
+        if in_active {
+            let updated = {
+                let mut list = self.tab_list.borrow_mut();
+                list.update(tab, edit)
+                    .map(|(index, entry)| (index, self.to_tab_info(entry), entry.active))
+            };
+            if let Some((index, row, active)) = updated {
+                let is_pinned = row.pinned;
+                self.tabs.set_row_data(index, row);
+                if is_pinned {
+                    self.rebuild_sidebar_pinned_rows();
+                }
+                if active {
+                    self.sync_active(false);
+                }
+            }
+            return;
+        }
+        let mut inactive = self.inactive_tabs.borrow_mut();
+        for list in inactive.values_mut() {
+            if list.index_of(tab).is_some() {
+                list.update(tab, edit);
+                break;
+            }
+        }
+    }
+
+    /// Mirrors the active tab into the toolbar, address bar and window title.
+    /// The address is left alone while the user is typing unless `force_address`.
+    pub(super) fn sync_active(&self, force_address: bool) {
+        let active_entry = self.tab_list.borrow().active().cloned();
+        let Some(entry) = active_entry else {
+            return;
+        };
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let is_internal = input::is_internal_url(&entry.url);
+        browser.set_active_tab_pinned(entry.is_pinned());
+        browser.set_can_go_back(!is_internal && entry.can_go_back);
+        browser.set_can_go_forward(!is_internal && entry.can_go_forward);
+        browser.set_loading(!is_internal && entry.loading);
+        let page_zoom = if is_internal {
+            zoom::DEFAULT
+        } else {
+            self.engine
+                .borrow()
+                .as_ref()
+                .map_or(zoom::DEFAULT, |engine| engine.zoom())
+        };
+        browser.set_zoom_percent(zoom::percent(page_zoom));
+        browser.set_bookmarked(!is_internal && self.bookmarks.borrow().contains(&entry.url));
+        browser.set_window_title(if entry.title.is_empty() {
+            "Nitium".into()
+        } else {
+            format!("{} — Nitium", entry.title).into()
+        });
+        if force_address || !browser.get_address_focused() {
+            browser.set_address(input::display_url(&entry.url).into());
+        }
+    }
+}

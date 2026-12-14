@@ -1,0 +1,100 @@
+import { IconButton, SearchField, Separator } from "@origiri/widgets.slint";
+import { TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, BrowserLogic } from "@nitium_shell";
+
+export component BrowserBar inherits Rectangle {
+    height: max(40px, Tokens.control-height + Tokens.spacing-small * 2);
+    background: Tokens.layer;
+    clip: true;
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-medium;
+        padding-top: Tokens.spacing-small;
+        padding-bottom: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        @children
+    }
+
+    Separator {
+        y: parent.height - self.height;
+    }
+}
+
+/// The find-in-page bar: query field, match counter, previous / next, close.
+/// Return finds the next match, Shift+Return the previous one.
+export component FindBar inherits BrowserBar {
+    in-out property <string> text <=> field.text;
+    in property <string> status;
+    out property <bool> has-focus: field.has-focus;
+    callback edited(string);
+    callback next();
+    callback previous();
+    callback close();
+
+    public function focus-and-select() {
+        field.focus();
+        field.select-all();
+    }
+
+    field := SearchField {
+        width: 260px;
+        placeholder-text: "Find in page";
+        edited(text) => { root.edited(text); }
+        key-pressed(event) => {
+            if event.text == Key.Return {
+                if event.modifiers.shift {
+                    root.previous();
+                } else {
+                    root.next();
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Text {
+        min-width: 70px;
+        text: root.status;
+        color: Tokens.on(Ground.surface).text-secondary;
+        font-size: Tokens.font-size-small;
+        vertical-alignment: center;
+    }
+
+    IconButton {
+        ground: Ground.surface;
+        icon: TablerIcons.chevron-up;
+        accessible-label: "Previous match";
+        clicked => { root.previous(); }
+    }
+
+    IconButton {
+        ground: Ground.surface;
+        icon: TablerIcons.chevron-down;
+        accessible-label: "Next match";
+        clicked => { root.next(); }
+    }
+
+    Rectangle {
+        horizontal-stretch: 1;
+    }
+
+    IconButton {
+        ground: Ground.surface;
+        icon: TablerIcons.x;
+        accessible-label: "Close find bar";
+        clicked => { root.close(); }
+    }
+}
+
+// -- Questions from pages -------------------------------------------------------
+
+/// A question waiting for the user: a page's alert, confirm or prompt, a permission
+/// request, an HTTP sign-in, or the browser's own (a DevTools connection).
+/// Answering it closes it; the window reopens it for the next question.

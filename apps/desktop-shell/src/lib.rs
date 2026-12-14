@@ -19,14 +19,30 @@ pub use nitium_shell::{
 
 slint::include_modules!();
 
+impl nitium_shell::ShellWindow for AppWindow {
+    fn invoke_focus_address(&self) {
+        AppWindow::invoke_focus_address(self);
+    }
+    fn invoke_focus_content(&self) {
+        AppWindow::invoke_focus_content(self);
+    }
+    fn invoke_show_dialog(&self) {
+        AppWindow::invoke_show_dialog(self);
+    }
+    fn invoke_show_color_picker(&self) {
+        AppWindow::invoke_show_color_picker(self);
+    }
+    fn invoke_focus_find(&self) {
+        AppWindow::invoke_focus_find(self);
+    }
+}
+
 /// Set once a window was created transparent for the system backdrop ([`window_attributes`]).
 static TRANSPARENT_WINDOWS: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Active browser controller while the desktop event loop runs, used by the OS theme watcher.
     static ACTIVE_BROWSER: RefCell<Option<Weak<BrowserApp>>> = const { RefCell::new(None) };
-    /// Live OS theme watcher guard while the desktop event loop runs.
-    static THEME_WATCH: RefCell<Option<origiri_theme::os::Watch>> = const { RefCell::new(None) };
 }
 
 /// Reports whether the main window shows a transparent system backdrop (Mica).
@@ -99,61 +115,39 @@ pub fn run_with_wgpu(
 
     let app = AppWindow::new()?;
     nitium_shell::browser::trace_startup("AppWindow::new done");
-    let weak = app.as_weak();
-    let host = nitium_shell::BrowserHost::new(
-        {
-            let weak = weak.clone();
-            move || weak.upgrade().map_or(1.0, |a| a.window().scale_factor())
-        },
-        {
+    let browser = nitium_shell::attach_window(&app, cli_args, engine_factory, |host, weak| {
+        host.with_refresh_rate({
             let weak = weak.clone();
             move || {
-                if let Some(a) = weak.upgrade() {
-                    a.window().request_redraw();
-                }
+                weak.upgrade()
+                    .and_then(|a| {
+                        a.window()
+                            .with_winit_window(|native| {
+                                native
+                                    .current_monitor()
+                                    .or_else(|| native.primary_monitor())
+                                    .and_then(|m| m.refresh_rate_millihertz())
+                            })
+                            .flatten()
+                    })
+                    .map(|mhz| ((mhz + 500) / 1000).clamp(30, 240))
+                    .unwrap_or(60)
             }
-        },
-    )
-    .with_refresh_rate({
-        let weak = weak.clone();
-        move || {
-            weak.upgrade()
-                .and_then(|a| {
-                    a.window()
-                        .with_winit_window(|native| {
-                            native
-                                .current_monitor()
-                                .or_else(|| native.primary_monitor())
-                                .and_then(|m| m.refresh_rate_millihertz())
-                        })
-                        .flatten()
-                })
-                .map(|mhz| ((mhz + 500) / 1000).clamp(30, 240))
-                .unwrap_or(60)
-        }
-    })
-    .with_backdrop(backdrop_active)
-    .on_theme_applied({
-        let weak = weak.clone();
-        move |_theme, is_dark| apply_backdrop(&weak, is_dark)
-    })
-    .on_pick_files({
-        let weak = weak.clone();
-        move |request, done| pick_files(weak.clone(), request, done)
+        })
+        .with_backdrop(backdrop_active)
+        .on_theme_applied({
+            let weak = weak.clone();
+            move |_theme, is_dark| apply_backdrop(&weak, is_dark)
+        })
+        .on_pick_files(move |request, done| pick_files(weak.clone(), request, done))
     });
-    let browser = BrowserApp::install(
-        host,
-        app.global::<nitium_shell::BrowserLogic>(),
-        app.global::<nitium_shell::WebviewLogic>(),
-        app.global::<nitium_shell::Tokens>(),
-        cli_args,
-        engine_factory,
-    );
     nitium_shell::browser::trace_startup("BrowserApp::install done");
 
     ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&browser)));
+    let theme_watch: Rc<RefCell<Option<origiri_theme::os::Watch>>> = Rc::new(RefCell::new(None));
     {
         let weak = app.as_weak();
+        let watch_slot = Rc::clone(&theme_watch);
         slint::Timer::single_shot(Duration::ZERO, move || {
             if ACTIVE_BROWSER.with(|slot| slot.borrow().is_none()) {
                 return;
@@ -169,54 +163,12 @@ pub fn run_with_wgpu(
                 });
             }) {
                 Ok(watch) => {
-                    THEME_WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
+                    *watch_slot.borrow_mut() = Some(watch);
                 }
                 Err(err) => {
                     eprintln!("nitium: not following the system theme: {err}");
                 }
             }
-        });
-    }
-
-    {
-        let weak = app.as_weak();
-        let logic = app.global::<nitium_shell::BrowserLogic>();
-        let w = weak.clone();
-        logic.on_focus_address(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_focus_address();
-            }
-        });
-        let w = weak.clone();
-        logic.on_focus_content(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_focus_content();
-            }
-        });
-        let w = weak.clone();
-        logic.on_show_dialog(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_show_dialog();
-            }
-        });
-        let w = weak.clone();
-        logic.on_show_color_picker(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_show_color_picker();
-            }
-        });
-        let w = weak.clone();
-        logic.on_focus_find(move || {
-            if let Some(app) = w.upgrade() {
-                app.invoke_focus_find();
-            }
-        });
-    }
-
-    {
-        let browser = browser.clone();
-        let _ = app.window().set_rendering_notifier(move |rendering, api| {
-            browser.on_rendering_notifier(&rendering, api);
         });
     }
 
@@ -230,7 +182,7 @@ pub fn run_with_wgpu(
 
     let run_result = app.run();
     ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = None);
-    THEME_WATCH.with(|slot| *slot.borrow_mut() = None);
+    *theme_watch.borrow_mut() = None;
     browser.save_all();
     run_result?;
     Ok(())

@@ -76,10 +76,12 @@ pub fn note_url(id: &str) -> String {
 /// Extracts `<id>` from a `nitium://note/<id>` URL if valid.
 pub fn parse_note_id(url: &str) -> Option<&str> {
     let trimmed = url.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("nitium://note/")
-        .or_else(|| trimmed.strip_prefix("NITIUM://note/"))?;
-    crate::notes::is_valid_note_id(rest).then_some(rest)
+    const PREFIX: &str = "nitium://note/";
+    if trimmed.len() < PREFIX.len() || !trimmed[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    let rest = &trimmed[PREFIX.len()..];
+    crate::id::is_valid_id(rest).then_some(rest)
 }
 
 /// Returns `true` if `url` is a built-in page (either a fixed [`InternalPage`] or a `nitium://note/<id>`).

@@ -1,0 +1,271 @@
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
+import { ActionRow, ActionSheet, Divider, IconButton, TopBar } from "@origiri-mobile/widgets.slint";
+import { BrowserLogic } from "@nitium_shell";
+import { MobileField } from "common.slint";
+
+export component MobileTopBar inherits TopBar {
+    out property <bool> address-has-focus: address.has-focus;
+
+    public function focus-address() {
+        address.focus-and-select();
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        address := MobileField {
+            placeholder: "Search or enter address";
+            icon: TablerIcons.search;
+            has-icon: true;
+            text <=> BrowserLogic.address;
+            accepted(text) => {
+                if BrowserLogic.suggestion-index >= 0 && BrowserLogic.suggestion-index < BrowserLogic.suggestions.length {
+                    BrowserLogic.navigate(BrowserLogic.suggestions[BrowserLogic.suggestion-index].url);
+                } else {
+                    BrowserLogic.navigate(text);
+                }
+            }
+            edited(text) => { BrowserLogic.address-edited(text); }
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    BrowserLogic.suggestion-index = min(BrowserLogic.suggestions.length - 1, BrowserLogic.suggestion-index + 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    BrowserLogic.suggestion-index = max(-1, BrowserLogic.suggestion-index - 1);
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+
+    IconButton {
+        icon: TablerIcons.refresh;
+        accessible-label: "Reload";
+        clicked => { BrowserLogic.reload(); }
+    }
+}
+
+/// The find-in-page bar: query field, match counter, previous / next, close.
+export component FindBar inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    in property <string> status;
+    out property <bool> has-focus: field.has-focus;
+    callback edited(string);
+    callback next();
+    callback previous();
+    callback close();
+
+    public function focus-and-select() {
+        field.focus-and-select();
+    }
+
+    background: Colors.surface;
+
+    HorizontalLayout {
+        padding-left: Metrics.spacing-md;
+        padding-right: Metrics.spacing-sm;
+        spacing: Metrics.spacing-xs;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+
+            field := MobileField {
+                placeholder: "Find in page";
+                edited(text) => { root.edited(text); }
+                key-pressed(event) => {
+                    if event.text == Key.Return {
+                        if event.modifiers.shift {
+                            root.previous();
+                        } else {
+                            root.next();
+                        }
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+
+        if root.status != "": Text {
+            text: root.status;
+            color: Colors.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+
+        IconButton {
+            icon: TablerIcons.chevron-up;
+            accessible-label: "Previous match";
+            clicked => { root.previous(); }
+        }
+
+        IconButton {
+            icon: TablerIcons.chevron-down;
+            accessible-label: "Next match";
+            clicked => { root.next(); }
+        }
+
+        IconButton {
+            icon: TablerIcons.x;
+            accessible-label: "Close find bar";
+            clicked => { root.close(); }
+        }
+    }
+}
+
+export component MobileBottomBar inherits Rectangle {
+    in property <length> inset-bottom: 0px;
+    callback open-tabs();
+    callback open-menu();
+
+    height: root.inset-bottom + Metrics.bottom-bar-height;
+    background: Colors.surface;
+
+    Divider {
+        y: 0px;
+        width: 100%;
+    }
+
+    VerticalLayout {
+        padding-bottom: root.inset-bottom;
+
+        HorizontalLayout {
+            height: Metrics.bottom-bar-height;
+            alignment: space-around;
+
+            IconButton {
+                icon: TablerIcons.arrow-left;
+                enabled: BrowserLogic.can-go-back;
+                accessible-label: "Back";
+                clicked => { BrowserLogic.back(); }
+            }
+
+            IconButton {
+                icon: TablerIcons.arrow-right;
+                enabled: BrowserLogic.can-go-forward;
+                accessible-label: "Forward";
+                clicked => { BrowserLogic.forward(); }
+            }
+
+            IconButton {
+                icon: TablerIcons.plus;
+                accessible-label: "New tab";
+                clicked => { BrowserLogic.new-tab(); }
+            }
+
+            // The open tabs: their count in a box, sized like the other bar icons.
+            Rectangle {
+                width: Metrics.touch;
+                accessible-role: button;
+                accessible-label: "\{BrowserLogic.tabs.length} tabs";
+                accessible-action-default => { root.open-tabs(); }
+
+                tabs-touch := TouchArea {
+                    clicked => { root.open-tabs(); }
+                }
+
+                Rectangle {
+                    width: Metrics.touch;
+                    height: Metrics.touch;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.width / 2;
+                    background: tabs-touch.pressed ? Colors.foreground.with-alpha(0.14) : transparent;
+
+                    Rectangle {
+                        width: Metrics.icon-lg;
+                        height: Metrics.icon-lg;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: Metrics.radius-sm / 2;
+                        border-width: 2px;
+                        border-color: Colors.foreground;
+
+                        Text {
+                            text: "\{BrowserLogic.tabs.length}";
+                            font-size: Metrics.font-sm;
+                            font-weight: 700;
+                            color: Colors.foreground;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            IconButton {
+                icon: TablerIcons.dots-vertical;
+                accessible-label: "Menu";
+                clicked => { root.open-menu(); }
+            }
+        }
+    }
+}
+
+export component MobileMenuSheet inherits ActionSheet {
+    title: "Menu";
+
+    ActionRow {
+        text: "New tab";
+        clicked => {
+            root.cancel();
+            BrowserLogic.new-tab();
+        }
+    }
+
+    ActionRow {
+        text: BrowserLogic.active-tab-pinned ? "Unpin tab" : "Pin tab";
+        clicked => {
+            root.cancel();
+            BrowserLogic.toggle-pin-active-tab();
+        }
+    }
+
+    ActionRow {
+        text: BrowserLogic.bookmarked ? "Remove bookmark" : "Add bookmark";
+        clicked => {
+            root.cancel();
+            BrowserLogic.toggle-bookmark();
+        }
+    }
+
+    ActionRow {
+        text: "Bookmarks";
+        clicked => {
+            root.cancel();
+            BrowserLogic.open-bookmarks();
+        }
+    }
+
+    ActionRow {
+        text: "History";
+        clicked => {
+            root.cancel();
+            BrowserLogic.open-history();
+        }
+    }
+
+    ActionRow {
+        text: "Find in page";
+        clicked => {
+            root.cancel();
+            BrowserLogic.find-open = true;
+        }
+    }
+
+    ActionRow {
+        text: "Settings";
+        clicked => {
+            root.cancel();
+            BrowserLogic.open-settings();
+        }
+    }
+}
+
+// -- Tab overview ---------------------------------------------------------------
+

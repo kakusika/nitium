@@ -1,7 +1,7 @@
 //! Browsing history (`history.db`, SQLite WAL) and address bar suggestions.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{Connection, params};
 
@@ -100,7 +100,7 @@ impl History {
                 last_recorded: None,
             },
             Err(err) => {
-                let aside = move_aside_db(&path);
+                let aside = storage::move_aside_db(&path);
                 eprintln!(
                     "nitium-core: {} is corrupt ({err}); moving it to {}",
                     path.display(),
@@ -346,33 +346,7 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn configure_and_init(conn: &mut Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
-         PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
-    )?;
-
-    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
-        let tx = conn.transaction()?;
-        tx.execute_batch(SCHEMA_SQL)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-    }
-
-    Ok(())
-}
-
-fn move_aside_db(path: &Path) -> PathBuf {
-    let aside = storage::move_aside_corrupt(path);
-    for suffix in ["-wal", "-shm"] {
-        let sibling = storage::sibling_with_suffix(path, suffix);
-        if sibling.exists() {
-            storage::move_aside_corrupt(&sibling);
-        }
-    }
-    aside
+    storage::configure_sqlite(conn, SCHEMA_VERSION, |tx, _| tx.execute_batch(SCHEMA_SQL))
 }
 
 #[cfg(test)]

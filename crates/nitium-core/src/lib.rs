@@ -8,6 +8,7 @@ pub mod controls;
 pub mod favicons;
 pub mod find;
 pub mod history;
+pub mod id;
 pub mod ime;
 pub mod input;
 pub mod notes;
@@ -16,7 +17,9 @@ pub mod session;
 pub mod settings;
 pub mod shortcuts;
 pub mod storage;
+pub mod suggestions;
 pub mod tabs;
+pub mod time;
 pub mod workspaces;
 pub mod zoom;
 

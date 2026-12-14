@@ -1,0 +1,442 @@
+import { IconButton, TabLabel, TextField, Wash } from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, TabInfo, SidebarPinnedRow, BrowserLogic } from "@nitium_shell";
+
+// -- Tab strip ------------------------------------------------------------------
+
+export global TabVisuals {
+    public pure function icon(info: TabInfo) -> image {
+        if info.loading { return TablerIcons.refresh; }
+        if info.url == "nitium://settings" { return TablerIcons.settings; }
+        if info.url == "nitium://bookmarks" { return TablerIcons.bookmark; }
+        if info.url == "nitium://history" { return TablerIcons.history; }
+        if info.url == "nitium://notes" || info.is-note { return TablerIcons.pencil; }
+        return TablerIcons.world;
+    }
+
+    public pure function label(info: TabInfo) -> string {
+        return info.title != "" ? info.title : (info.url != "" ? info.url : "New Tab");
+    }
+}
+
+/// One open page in the tab strip, on the window's ground: its loading state and
+/// title, a close button, and the accent underline when it is the active tab.
+/// Middle-click closes (or resets a pinned tab); right-click opens the tab menu.
+export component BrowserTab inherits Wash {
+    in property <TabInfo> info;
+    callback select();
+    callback close();
+    callback open-menu(length, length);
+
+    property <string> label: TabVisuals.label(root.info);
+
+    ground: Ground.background;
+    highlighted: !root.info.active && touch.has-hover;
+    clip: true;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.info.active;
+    accessible-action-default => { root.select(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && self.has-hover {
+                if event.button == PointerEventButton.left {
+                    root.select();
+                } else if event.button == PointerEventButton.middle {
+                    root.close();
+                } else if event.button == PointerEventButton.right {
+                    root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    if !root.info.pinned: HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: Tokens.spacing-small;
+
+            if root.info.has-favicon && !root.info.loading: VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 16px;
+                    height: 16px;
+                    source: root.info.favicon;
+                    image-fit: contain;
+                }
+            }
+
+            if !(root.info.has-favicon && !root.info.loading): VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    source: TabVisuals.icon(root.info);
+                    colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.label;
+                color: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+                font-size: Tokens.font-size-small;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.info.has-note: VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 11px;
+                    height: 11px;
+                    source: TablerIcons.pencil;
+                    colorize: Tokens.on(Ground.background).text-secondary;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: Tokens.target-min;
+                icon-size: 12px;
+                icon: TablerIcons.x;
+                accessible-label: "Close tab";
+                clicked => { root.close(); }
+            }
+        }
+    }
+
+    if root.info.pinned && root.info.has-favicon && !root.info.loading: Image {
+        width: 16px;
+        height: 16px;
+        x: round(((parent.width - self.width) / 2) / 1px) * 1px;
+        y: round(((parent.height - self.height) / 2) / 1px) * 1px;
+        source: root.info.favicon;
+        image-fit: contain;
+    }
+
+    if root.info.pinned && !(root.info.has-favicon && !root.info.loading): Icon {
+        width: 16px;
+        height: 16px;
+        x: round(((parent.width - self.width) / 2) / 1px) * 1px;
+        y: round(((parent.height - self.height) / 2) / 1px) * 1px;
+        source: TabVisuals.icon(root.info);
+        colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.background).text-secondary);
+    }
+
+    if root.info.active: Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        border-radius: 1px;
+        background: Tokens.accent;
+    }
+}
+
+/// One open page in the vertical sidebar, on the surface ground: icon, title,
+/// pin/close indicator, and a left accent bar when active.
+/// Left-click selects; left-drag reorders or moves into a folder;
+/// middle-click closes (or resets pinned); right-click opens the tab menu.
+export component SidebarTab inherits Wash {
+    in property <TabInfo> info;
+    in property <int> indent: 0;
+    in property <bool> drop-highlighted: false;
+    callback select();
+    callback close();
+    callback open-menu(length, length);
+    callback drag-move(length, length);
+    callback drag-end(length, length);
+
+    property <string> label: TabVisuals.label(root.info);
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <bool> press-dragging: false;
+
+    height: 32px;
+    ground: Ground.surface;
+    selected: root.info.active;
+    highlighted: !root.info.active && touch.has-hover;
+    clip: true;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.info.active;
+    accessible-action-default => { root.select(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+                root.press-dragging = false;
+            } else if event.kind == PointerEventKind.up {
+                if event.button == PointerEventButton.left {
+                    if root.press-dragging {
+                        root.press-dragging = false;
+                        root.drag-end(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    } else if self.has-hover {
+                        root.select();
+                    }
+                } else if self.has-hover {
+                    if event.button == PointerEventButton.middle {
+                        root.close();
+                    } else if event.button == PointerEventButton.right {
+                        root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+        }
+        moved => {
+            if self.pressed {
+                if !root.press-dragging && (abs(self.mouse-x - root.press-x) > 5px || abs(self.mouse-y - root.press-y) > 5px) {
+                    root.press-dragging = true;
+                }
+                if root.press-dragging {
+                    root.drag-move(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    if root.drop-highlighted: Rectangle {
+        y: 0px;
+        height: 2px;
+        background: Tokens.accent;
+    }
+
+    if root.info.active: Rectangle {
+        x: 0px;
+        y: 4px;
+        width: 2px;
+        height: parent.height - 8px;
+        border-radius: 1px;
+        background: Tokens.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium + root.indent * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        if root.info.has-favicon && !root.info.loading: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: root.info.favicon;
+                image-fit: contain;
+            }
+        }
+
+        if !(root.info.has-favicon && !root.info.loading): VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                source: TabVisuals.icon(root.info);
+                colorize: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.label;
+            color: root.info.active ? Tokens.accent : (touch.has-hover ? Tokens.text-primary : Tokens.on(Ground.surface).text-secondary);
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.info.has-note: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 11px;
+                height: 11px;
+                source: TablerIcons.pencil;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        if root.info.pinned: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 12px;
+                height: 12px;
+                source: TablerIcons.pin;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        if !root.info.pinned: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: Tokens.target-min;
+                icon-size: 12px;
+                icon: TablerIcons.x;
+                accessible-label: "Close tab";
+                clicked => { root.close(); }
+            }
+        }
+    }
+}
+
+/// A collapsible Tomet section (`= Folder`) row in the vertical sidebar's pinned section.
+/// Clicking toggles collapse; dropping a dragged tab moves (and pins) it into this folder.
+export component SidebarFolderRow inherits Wash {
+    in property <string> folder-path;
+    in property <string> folder-name;
+    in property <int> depth: 0;
+    in property <bool> collapsed: false;
+    in property <bool> drop-highlighted: false;
+
+    property <bool> editing: false;
+    property <string> draft-name: "";
+
+    height: 30px;
+    ground: Ground.surface;
+    highlighted: root.drop-highlighted || (!root.editing && folder-touch.has-hover);
+    border-radius: Tokens.corner-radius;
+    border-width: root.drop-highlighted ? 1px : 0px;
+    border-color: Tokens.accent;
+    clip: true;
+
+    folder-touch := TouchArea {
+        enabled: !root.editing;
+        mouse-cursor: pointer;
+        clicked => { BrowserLogic.toggle-folder(root.folder-path); }
+    }
+
+    if root.editing: HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.depth * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: 2px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            TextField {
+                height: 24px;
+                text <=> root.draft-name;
+                placeholder-text: "Folder name";
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    BrowserLogic.rename-folder(root.folder-path, root.draft-name);
+                    root.editing = false;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.check;
+                accessible-label: "Confirm rename";
+                clicked => {
+                    BrowserLogic.rename-folder(root.folder-path, root.draft-name);
+                    root.editing = false;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.x;
+                accessible-label: "Cancel rename";
+                clicked => { root.editing = false; }
+            }
+        }
+    }
+
+    if !root.editing: HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.depth * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 12px;
+                height: 12px;
+                source: root.collapsed ? TablerIcons.chevron-right : TablerIcons.chevron-down;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.folder;
+                colorize: root.drop-highlighted ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.folder-name;
+            color: root.drop-highlighted ? Tokens.accent : Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if folder-touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.pencil;
+                accessible-label: "Rename folder";
+                clicked => {
+                    root.draft-name = root.folder-name;
+                    root.editing = true;
+                }
+            }
+        }
+
+        if folder-touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.x;
+                accessible-label: "Delete folder";
+                clicked => { BrowserLogic.delete-folder(root.folder-path); }
+            }
+        }
+    }
+}
+
+// -- Browser bar & Find bar -----------------------------------------------------
+
+/// Chrome bar container (navigation bar, find bar) on `Tokens.layer`. Uses default
+/// stretch alignment so flexible fields fill available width and trailing actions
+/// remain flush to the right edge.

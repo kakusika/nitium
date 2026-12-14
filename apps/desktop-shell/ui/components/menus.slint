@@ -1,0 +1,691 @@
+import { TextEdit } from "std-widgets.slint";
+import {
+    ActionButton,
+    ButtonEmphasis,
+    IconButton,
+    Raised,
+    SearchField,
+    Separator,
+    TextField,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, TabInfo, WorkspaceInfo, BrowserLogic } from "@nitium_shell";
+
+export component WorkspaceMenu inherits Rectangle {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-width: 0px;
+    callback close();
+
+    property <string> search-query: "";
+    property <string> editing-id: "";
+    property <string> editing-name: "";
+
+    property <length> row-height: Tokens.control-height + Tokens.spacing-small;
+    property <length> search-height: Tokens.control-height + Tokens.spacing-small;
+    property <int> visible-rows: max(1, BrowserLogic.workspaces.length);
+    property <length> content-height: Tokens.spacing-small * 2
+        + root.search-height
+        + Tokens.spacing-small
+        + root.visible-rows * root.row-height;
+
+    function close-menu() {
+        root.editing-id = "";
+        root.editing-name = "";
+        root.search-query = "";
+        BrowserLogic.workspace-search-changed("");
+        root.close();
+    }
+
+    init => {
+        root.editing-id = "";
+        root.editing-name = "";
+        root.search-query = "";
+        BrowserLogic.workspace-search-changed("");
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close-menu();
+            }
+        }
+    }
+
+    Raised {
+        width: min(max(288px, root.anchor-width), root.width - 8px);
+        height: min(root.content-height, root.height - root.anchor-y - 8px);
+        x: max(4px, min(root.anchor-x, root.width - self.width - 4px));
+        y: root.anchor-y;
+        clip: true;
+
+        // Swallows presses on the menu surface so they do not dismiss via the backdrop.
+        TouchArea { }
+
+        VerticalLayout {
+            padding: Tokens.spacing-small;
+            spacing: Tokens.spacing-small;
+
+            // Search box (auto-focused on open) + New workspace (+) button.
+            HorizontalLayout {
+                height: Tokens.control-height;
+                spacing: Tokens.spacing-small;
+
+                TextField {
+                    horizontal-stretch: 1;
+                    height: Tokens.control-height;
+                    text <=> root.search-query;
+                    placeholder-text: "Search workspaces...";
+                    init => { self.focus(); }
+                    edited => { BrowserLogic.workspace-search-changed(self.text); }
+                    accepted => {
+                        BrowserLogic.workspace-search-accept(self.text);
+                        root.close-menu();
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        ground: Ground.raised;
+                        icon: TablerIcons.plus;
+                        accessible-label: "New workspace";
+                        clicked => {
+                            BrowserLogic.create-workspace(root.search-query);
+                            root.close-menu();
+                        }
+                    }
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                content-height: ws-list.preferred-height;
+
+                ws-list := VerticalLayout {
+                    width: parent.width;
+
+                    if BrowserLogic.workspaces.length == 0: Rectangle {
+                        height: root.row-height;
+                        Text {
+                            x: Tokens.spacing-medium;
+                            width: parent.width - Tokens.spacing-medium * 2;
+                            height: parent.height;
+                            text: "No matching workspaces";
+                            color: Tokens.on(Ground.raised).text-secondary;
+                            font-size: Tokens.font-size-small;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    for ws in BrowserLogic.workspaces: Wash {
+                        height: root.row-height;
+                        ground: Ground.raised;
+                        border-radius: Tokens.corner-radius;
+                        selected: ws.active;
+                        highlighted: root.editing-id != ws.id && !ws.active && ws-touch.has-hover;
+
+                        ws-touch := TouchArea {
+                            enabled: root.editing-id != ws.id;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                BrowserLogic.select-workspace(ws.id);
+                                root.close-menu();
+                            }
+                        }
+
+                        if root.editing-id == ws.id: HorizontalLayout {
+                            padding-left: Tokens.spacing-small;
+                            padding-right: Tokens.spacing-small;
+                            spacing: Tokens.spacing-small;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                TextField {
+                                    text <=> root.editing-name;
+                                    placeholder-text: "Workspace name";
+                                    init => {
+                                        self.focus();
+                                        self.select-all();
+                                    }
+                                    accepted => {
+                                        BrowserLogic.rename-workspace(ws.id, root.editing-name);
+                                        root.editing-id = "";
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.check;
+                                    accessible-label: "Confirm rename";
+                                    clicked => {
+                                        BrowserLogic.rename-workspace(ws.id, root.editing-name);
+                                        root.editing-id = "";
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.x;
+                                    accessible-label: "Cancel rename";
+                                    clicked => { root.editing-id = ""; }
+                                }
+                            }
+                        }
+
+                        if root.editing-id != ws.id: HorizontalLayout {
+                            padding-left: Tokens.spacing-medium;
+                            padding-right: Tokens.spacing-small;
+                            spacing: 2px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ws.name;
+                                color: ws.active ? Tokens.accent : Tokens.text-primary;
+                                font-size: Tokens.font-size-small;
+                                font-weight: ws.active ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: "\{ws.tab-count}";
+                                color: Tokens.on(Ground.raised).text-secondary;
+                                font-size: Tokens.font-size-small;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.pencil;
+                                    accessible-label: "Rename workspace";
+                                    clicked => {
+                                        root.editing-id = ws.id;
+                                        root.editing-name = ws.name;
+                                    }
+                                }
+                            }
+
+                            if BrowserLogic.workspaces.length > 1 || root.search-query != "": VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.x;
+                                    accessible-label: "Remove workspace";
+                                    clicked => { BrowserLogic.remove-workspace(ws.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Right-click context menu for a browser tab (horizontal strip or vertical sidebar).
+export component TabContextMenu inherits Rectangle {
+    in property <TabInfo> tab;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback edit-tab();
+    callback close();
+
+    property <length> row-height: Tokens.target-min + Tokens.spacing-small;
+    property <length> sep-height: Tokens.spacing-medium + Tokens.border-width;
+    property <bool> can-pin: root.tab.pinned
+        || (root.tab.url != "" && root.tab.url != "about:blank");
+    property <bool> can-close-others: BrowserLogic.tabs.length > 1;
+    property <length> content-height: Tokens.spacing-small * 2
+        + root.row-height * 6
+        + root.sep-height;
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+
+    Raised {
+        width: 210px;
+        height: min(root.content-height, root.height - 8px);
+        x: max(4px, min(root.anchor-x, root.width - self.width - 4px));
+        y: max(4px, min(root.anchor-y, root.height - self.height - 4px));
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: Tokens.spacing-small;
+
+            // Edit tab title & workspace-scoped note
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: edit-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Edit tab...";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                edit-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.edit-tab();
+                        root.close();
+                    }
+                }
+            }
+
+            // Pin / Unpin tab
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: root.can-pin && pin-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: root.tab.pinned ? "Unpin tab" : "Pin tab";
+                    color: root.can-pin ? Tokens.text-primary : Tokens.on(Ground.raised).text-disabled;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                pin-touch := TouchArea {
+                    enabled: root.can-pin;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.toggle-pin-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            // Reload
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: reload-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Reload";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                reload-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.reload-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            // Duplicate tab
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: dup-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Duplicate tab";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                dup-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.duplicate-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: root.sep-height;
+                Separator {
+                    ground: Ground.raised;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
+            // Close tab / Reset to pinned URL
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: close-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: root.tab.pinned ? "Reset to pinned URL" : "Close tab";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                close-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.close-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            // Close other tabs
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: root.can-close-others && others-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Close other tabs";
+                    color: root.can-close-others ? Tokens.text-primary : Tokens.on(Ground.raised).text-disabled;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                others-touch := TouchArea {
+                    enabled: root.can-close-others;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.close-other-tabs(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Popover for editing a tab's workspace-scoped custom title and note.
+export component TabEditPopover inherits Rectangle {
+    in property <TabInfo> tab;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback close();
+
+    property <string> draft-title: root.tab.custom-title;
+    property <string> draft-note: root.tab.note;
+
+    init => {
+        root.draft-title = root.tab.custom-title;
+        root.draft-note = root.tab.note;
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+
+    Raised {
+        width: min(340px, root.width - 16px);
+        height: content.preferred-height;
+        x: max(8px, min(root.anchor-x, root.width - self.width - 8px));
+        y: max(8px, min(root.anchor-y, root.height - self.height - 8px));
+        clip: true;
+
+        TouchArea { }
+
+        content := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            Text {
+                text: "Edit Tab";
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                font-weight: 600;
+            }
+
+            Text {
+                text: "Title (leave blank to use page or bookmark title)";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextField {
+                height: Tokens.control-height;
+                text <=> root.draft-title;
+                placeholder-text: root.tab.title != "" ? root.tab.title : root.tab.url;
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    BrowserLogic.update-tab-meta(root.tab.id, root.draft-title, root.draft-note);
+                    root.close();
+                }
+            }
+
+            Text {
+                text: "Workspace note";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextEdit {
+                height: 84px;
+                text <=> root.draft-note;
+                wrap: word-wrap;
+            }
+
+            if root.tab.bookmark-note != "": VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Bookmark note (global)";
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                }
+                Text {
+                    text: root.tab.bookmark-note;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: Tokens.spacing-small;
+
+                ActionButton {
+                    text: "Cancel";
+                    clicked => { root.close(); }
+                }
+
+                ActionButton {
+                    text: "Save";
+                    emphasis: ButtonEmphasis.primary;
+                    clicked => {
+                        BrowserLogic.update-tab-meta(root.tab.id, root.draft-title, root.draft-note);
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Popover for editing URL-global bookmark title, note, and tags (`bookmark.ctmt`).
+export component BookmarkPopover inherits Rectangle {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback close();
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+
+    Raised {
+        width: min(360px, root.width - 16px);
+        height: bm-content.preferred-height;
+        x: max(8px, min(root.anchor-x - self.width + 32px, root.width - self.width - 8px));
+        y: max(8px, min(root.anchor-y, root.height - self.height - 8px));
+        clip: true;
+
+        TouchArea { }
+
+        bm-content := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            Text {
+                text: "Bookmark";
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                font-weight: 600;
+            }
+
+            Text {
+                text: BrowserLogic.bookmark-popover-url;
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+                overflow: elide;
+            }
+
+            Text {
+                text: "Title";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextField {
+                height: Tokens.control-height;
+                text <=> BrowserLogic.bookmark-popover-title;
+                placeholder-text: "Page title";
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    BrowserLogic.save-bookmark-popover(
+                        BrowserLogic.bookmark-popover-title,
+                        BrowserLogic.bookmark-popover-note,
+                        BrowserLogic.bookmark-popover-tags,
+                    );
+                }
+            }
+
+            Text {
+                text: "Note (shared across workspaces)";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextEdit {
+                height: 84px;
+                text <=> BrowserLogic.bookmark-popover-note;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "Tags (comma-separated)";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextField {
+                height: Tokens.control-height;
+                text <=> BrowserLogic.bookmark-popover-tags;
+                placeholder-text: "paper, reference, baseline";
+                accepted => {
+                    BrowserLogic.save-bookmark-popover(
+                        BrowserLogic.bookmark-popover-title,
+                        BrowserLogic.bookmark-popover-note,
+                        BrowserLogic.bookmark-popover-tags,
+                    );
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                ActionButton {
+                    text: "Remove";
+                    clicked => { BrowserLogic.remove-bookmark-popover(); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                ActionButton {
+                    text: "Cancel";
+                    clicked => { root.close(); }
+                }
+
+                ActionButton {
+                    text: "Done";
+                    emphasis: ButtonEmphasis.primary;
+                    clicked => {
+                        BrowserLogic.save-bookmark-popover(
+                            BrowserLogic.bookmark-popover-title,
+                            BrowserLogic.bookmark-popover-note,
+                            BrowserLogic.bookmark-popover-tags,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -- Window ---------------------------------------------------------------------
+

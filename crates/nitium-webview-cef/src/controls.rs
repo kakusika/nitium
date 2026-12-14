@@ -1,53 +1,45 @@
-//! Responders and builders for Nitium page controls (context menus, permission prompts,
-//! HTTP authentication dialogs) backed by `welding` CEF producers.
+//! Unified page-control responders (context menu, permission prompts, HTTP auth) shared
+//! by both out-of-process (Linux) and in-process (Windows/macOS) CEF backends.
 
-use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use nitium_core::controls::{
     ControlId, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog, PageMenu, TabId,
 };
-use nitium_shell::BrowserEvent;
-use welding::{AuthId, CefSurfaceProducer, ContextMenuTarget, PermissionId, PermissionKind};
 
-use crate::browser::CefState;
+use crate::clipboard::SharedClipboard;
+use crate::ipc::{HostCommand, IpcContextAction};
 
-// -- Context menu -------------------------------------------------------------
+pub(crate) type CommandSender = Rc<dyn Fn(HostCommand)>;
 
-pub(crate) enum ContextAction {
-    OpenLinkInNewTab(String),
-    CopySelection,
-    SelectAll,
-    Back,
-    Forward,
-    Reload,
-}
-
-pub(crate) struct ContextMenuInfo {
-    pub targets: Vec<ContextMenuTarget>,
-    pub link_url: String,
-    pub selection_text: String,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_context_menu(
     tab: TabId,
     control: ControlId,
-    info: ContextMenuInfo,
-    state: Weak<RefCell<CefState>>,
-    on_event: Weak<dyn Fn(BrowserEvent)>,
+    editable: bool,
+    link_url: String,
+    selection_text: String,
+    can_go_back: bool,
+    can_go_forward: bool,
+    send_cmd: CommandSender,
+    clipboard: SharedClipboard,
 ) -> PageMenu {
     let mut entries = Vec::new();
-    let mut actions: Vec<Option<ContextAction>> = Vec::new();
+    let mut actions: Vec<Option<IpcContextAction>> = Vec::new();
 
-    if !info.link_url.is_empty() {
+    if !link_url.is_empty() {
         entries.push(MenuEntry {
             label: "Open link in new tab".to_string(),
             enabled: true,
             separator: false,
         });
-        actions.push(Some(ContextAction::OpenLinkInNewTab(info.link_url)));
+        actions.push(Some(IpcContextAction::OpenLinkInNewTab(link_url.clone())));
+        entries.push(MenuEntry {
+            label: "Copy link address".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::CopyLink(link_url)));
         entries.push(MenuEntry {
             label: String::new(),
             enabled: false,
@@ -56,20 +48,35 @@ pub(crate) fn build_context_menu(
         actions.push(None);
     }
 
-    let editable = info.targets.contains(&ContextMenuTarget::Editable);
-    if !info.selection_text.is_empty() || editable {
+    if !selection_text.is_empty() || editable {
+        if editable {
+            entries.push(MenuEntry {
+                label: "Cut".to_string(),
+                enabled: !selection_text.is_empty(),
+                separator: false,
+            });
+            actions.push(Some(IpcContextAction::CutSelection));
+        }
         entries.push(MenuEntry {
             label: "Copy".to_string(),
-            enabled: !info.selection_text.is_empty(),
+            enabled: !selection_text.is_empty(),
             separator: false,
         });
-        actions.push(Some(ContextAction::CopySelection));
+        actions.push(Some(IpcContextAction::CopySelection));
+        if editable {
+            entries.push(MenuEntry {
+                label: "Paste".to_string(),
+                enabled: true,
+                separator: false,
+            });
+            actions.push(Some(IpcContextAction::PasteClipboard));
+        }
         entries.push(MenuEntry {
             label: "Select All".to_string(),
             enabled: true,
             separator: false,
         });
-        actions.push(Some(ContextAction::SelectAll));
+        actions.push(Some(IpcContextAction::SelectAll));
         entries.push(MenuEntry {
             label: String::new(),
             enabled: false,
@@ -80,24 +87,24 @@ pub(crate) fn build_context_menu(
 
     entries.push(MenuEntry {
         label: "Back".to_string(),
-        enabled: info.can_go_back,
+        enabled: can_go_back,
         separator: false,
     });
-    actions.push(Some(ContextAction::Back));
+    actions.push(Some(IpcContextAction::Back));
 
     entries.push(MenuEntry {
         label: "Forward".to_string(),
-        enabled: info.can_go_forward,
+        enabled: can_go_forward,
         separator: false,
     });
-    actions.push(Some(ContextAction::Forward));
+    actions.push(Some(IpcContextAction::Forward));
 
     entries.push(MenuEntry {
         label: "Reload".to_string(),
         enabled: true,
         separator: false,
     });
-    actions.push(Some(ContextAction::Reload));
+    actions.push(Some(IpcContextAction::Reload));
 
     PageMenu::new(
         entries,
@@ -105,117 +112,19 @@ pub(crate) fn build_context_menu(
         Box::new(CefMenuResponder {
             tab,
             actions,
-            state,
-            on_event,
+            send_cmd,
+            clipboard,
         }),
     )
 }
 
-struct CefMenuResponder {
-    tab: TabId,
-    actions: Vec<Option<ContextAction>>,
-    state: Weak<RefCell<CefState>>,
-    on_event: Weak<dyn Fn(BrowserEvent)>,
-}
-
-impl MenuResponder for CefMenuResponder {
-    fn select(self: Box<Self>, index: usize) {
-        let Some(Some(action)) = self.actions.into_iter().nth(index) else {
-            return;
-        };
-        let Some(state_rc) = self.state.upgrade() else {
-            return;
-        };
-
-        let events_to_emit = {
-            let Ok(mut state) = state_rc.try_borrow_mut() else {
-                return;
-            };
-            match action {
-                ContextAction::OpenLinkInNewTab(url) => state.open_background_tab_for_page(&url),
-                ContextAction::CopySelection => {
-                    if let Some(tab) = state.tab_mut(self.tab) {
-                        let _ = tab.producer.execute_script(
-                            "document.execCommand('copy')",
-                            "nitium://context-menu",
-                        );
-                    }
-                    Vec::new()
-                }
-                ContextAction::SelectAll => {
-                    if let Some(tab) = state.tab_mut(self.tab) {
-                        let _ = tab.producer.execute_script(
-                            "document.execCommand('selectAll')",
-                            "nitium://context-menu",
-                        );
-                    }
-                    Vec::new()
-                }
-                ContextAction::Back => {
-                    if let Some(tab) = state.tab_mut(self.tab) {
-                        let _ = tab.producer.go_back();
-                    }
-                    Vec::new()
-                }
-                ContextAction::Forward => {
-                    if let Some(tab) = state.tab_mut(self.tab) {
-                        let _ = tab.producer.go_forward();
-                    }
-                    Vec::new()
-                }
-                ContextAction::Reload => {
-                    if let Some(tab) = state.tab_mut(self.tab) {
-                        let _ = tab.producer.reload();
-                    }
-                    Vec::new()
-                }
-            }
-        };
-
-        if let Some(on_event) = self.on_event.upgrade() {
-            for event in events_to_emit {
-                (on_event)(event);
-            }
-        }
-    }
-
-    fn dismiss(self: Box<Self>) {}
-}
-
-// -- Permission dialog --------------------------------------------------------
-
 pub(crate) fn build_permission_dialog(
     tab: TabId,
-    id: PermissionId,
+    id: u32,
     origin: String,
-    permissions: &[PermissionKind],
-    state: Weak<RefCell<CefState>>,
+    message: String,
+    send_cmd: CommandSender,
 ) -> PageDialog {
-    let names: Vec<&str> = permissions
-        .iter()
-        .map(|kind| match kind {
-            PermissionKind::CameraStream => "camera",
-            PermissionKind::MicStream => "microphone",
-            PermissionKind::Geolocation => "location",
-            PermissionKind::Notifications => "notifications",
-            PermissionKind::Clipboard => "clipboard",
-            PermissionKind::MidiSysex => "MIDI devices",
-            PermissionKind::PointerLock => "pointer lock",
-            PermissionKind::KeyboardLock => "keyboard lock",
-            PermissionKind::LocalFonts => "local fonts",
-            PermissionKind::StorageAccess => "storage access",
-            PermissionKind::DesktopAudioCapture => "system audio capture",
-            PermissionKind::DesktopVideoCapture => "screen capture",
-            _ => "a browser feature",
-        })
-        .collect();
-    let what = if names.is_empty() {
-        "a browser feature".to_string()
-    } else {
-        names.join(", ")
-    };
-    let message = format!("Allow this site to access {what}?");
-
     PageDialog::new(
         DialogKind::Permission,
         origin,
@@ -225,16 +134,70 @@ pub(crate) fn build_permission_dialog(
         Box::new(CefPermissionResponder {
             tab,
             id,
-            state,
+            send_cmd,
             answered: false,
         }),
     )
 }
 
+pub(crate) fn build_auth_dialog(
+    tab: TabId,
+    id: u32,
+    origin: String,
+    message: String,
+    send_cmd: CommandSender,
+) -> PageDialog {
+    PageDialog::new(
+        DialogKind::Authentication,
+        origin,
+        message,
+        String::new(),
+        None,
+        Box::new(CefAuthResponder {
+            tab,
+            id,
+            send_cmd,
+            answered: false,
+        }),
+    )
+}
+
+struct CefMenuResponder {
+    tab: TabId,
+    actions: Vec<Option<IpcContextAction>>,
+    send_cmd: CommandSender,
+    clipboard: SharedClipboard,
+}
+
+impl MenuResponder for CefMenuResponder {
+    fn select(self: Box<Self>, index: usize) {
+        if let Some(Some(action)) = self.actions.into_iter().nth(index) {
+            match action {
+                IpcContextAction::CopyLink(url) => {
+                    self.clipboard.write(&url);
+                }
+                IpcContextAction::PasteClipboard => {
+                    if let Some(text) = self.clipboard.read() {
+                        (self.send_cmd)(HostCommand::ClipboardPaste { text });
+                    }
+                }
+                other => {
+                    (self.send_cmd)(HostCommand::MenuAction {
+                        tab: self.tab,
+                        action: other,
+                    });
+                }
+            }
+        }
+    }
+
+    fn dismiss(self: Box<Self>) {}
+}
+
 struct CefPermissionResponder {
     tab: TabId,
-    id: PermissionId,
-    state: Weak<RefCell<CefState>>,
+    id: u32,
+    send_cmd: CommandSender,
     answered: bool,
 }
 
@@ -244,18 +207,11 @@ impl CefPermissionResponder {
             return;
         }
         self.answered = true;
-        let Some(state_rc) = self.state.upgrade() else {
-            return;
-        };
-        if let Ok(mut state) = state_rc.try_borrow_mut()
-            && let Some(tab) = state.tab_mut(self.tab)
-        {
-            if allow {
-                let _ = tab.producer.grant_permission(self.id);
-            } else {
-                let _ = tab.producer.deny_permission(self.id);
-            }
-        }
+        (self.send_cmd)(HostCommand::PermissionResponse {
+            tab: self.tab,
+            id: self.id,
+            allow,
+        });
     }
 }
 
@@ -275,95 +231,39 @@ impl Drop for CefPermissionResponder {
     }
 }
 
-// -- HTTP authentication dialog -----------------------------------------------
-
-pub(crate) fn build_auth_dialog(
-    tab: TabId,
-    id: AuthId,
-    host: String,
-    port: u16,
-    realm: String,
-    is_proxy: bool,
-    state: Weak<RefCell<CefState>>,
-) -> PageDialog {
-    let origin = if port == 0 {
-        host
-    } else {
-        format!("{host}:{port}")
-    };
-    let message = match (is_proxy, realm.is_empty()) {
-        (true, true) => "Proxy requires authentication.".to_string(),
-        (true, false) => format!("Proxy requires authentication ({realm})."),
-        (false, true) => "Sign in to access this site.".to_string(),
-        (false, false) => format!("Sign in ({realm})."),
-    };
-
-    PageDialog::new(
-        DialogKind::Authentication,
-        origin,
-        message,
-        String::new(),
-        None,
-        Box::new(CefAuthResponder {
-            tab,
-            id,
-            state,
-            answered: false,
-        }),
-    )
-}
-
 struct CefAuthResponder {
     tab: TabId,
-    id: AuthId,
-    state: Weak<RefCell<CefState>>,
+    id: u32,
+    send_cmd: CommandSender,
     answered: bool,
 }
 
 impl CefAuthResponder {
-    fn cancel_inner(&mut self) {
+    fn send_response(&mut self, credentials: Option<(String, String)>) {
         if self.answered {
             return;
         }
         self.answered = true;
-        let Some(state_rc) = self.state.upgrade() else {
-            return;
-        };
-        if let Ok(mut state) = state_rc.try_borrow_mut()
-            && let Some(tab) = state.tab_mut(self.tab)
-        {
-            let _ = tab.producer.cancel_auth(self.id);
-        }
+        (self.send_cmd)(HostCommand::AuthResponse {
+            tab: self.tab,
+            id: self.id,
+            credentials,
+        });
     }
 }
 
 impl DialogResponder for CefAuthResponder {
     fn accept(mut self: Box<Self>, text: &str, password: &str) {
-        if self.answered {
-            return;
-        }
-        self.answered = true;
-        let Some(state_rc) = self.state.upgrade() else {
-            return;
-        };
-        if let Ok(mut state) = state_rc.try_borrow_mut()
-            && let Some(tab) = state.tab_mut(self.tab)
-        {
-            let _ = tab.producer.answer_auth(self.id, text, password);
-        }
+        self.send_response(Some((text.to_string(), password.to_string())));
     }
 
     fn cancel(mut self: Box<Self>) {
-        self.cancel_inner();
+        self.send_response(None);
     }
 }
 
 impl Drop for CefAuthResponder {
     fn drop(&mut self) {
-        self.cancel_inner();
+        self.send_response(None);
     }
 }
-
-// Keep `Rc` import used if needed by future helpers.
-#[allow(dead_code)]
-fn _assert_rc(_: &Rc<RefCell<CefState>>) {}

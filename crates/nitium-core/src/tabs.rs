@@ -240,8 +240,7 @@ impl TabList {
             .map(|t| t.id)
     }
 
-    /// Converts tab `id` in place into an unloaded note tab (`nitium://note/<id>`).
-    pub fn convert_to_note(
+    fn convert_to_unloaded(
         &mut self,
         id: TabId,
         new_id: Option<TabId>,
@@ -262,6 +261,17 @@ impl TabList {
         Some((index, &self.tabs[index]))
     }
 
+    /// Converts tab `id` in place into an unloaded note tab (`nitium://note/<id>`).
+    pub fn convert_to_note(
+        &mut self,
+        id: TabId,
+        new_id: Option<TabId>,
+        url: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Option<(usize, &TabEntry)> {
+        self.convert_to_unloaded(id, new_id, url, title)
+    }
+
     /// Converts tab `id` in place into an unloaded internal page tab.
     /// Pass `new_id = Some(...)` when detaching a live engine `TabId` to a lazy/internal id.
     pub fn convert_to_internal(
@@ -270,18 +280,7 @@ impl TabList {
         new_id: Option<TabId>,
         page: input::InternalPage,
     ) -> Option<(usize, &TabEntry)> {
-        let index = self.index_of(id)?;
-        let tab = &mut self.tabs[index];
-        if let Some(nid) = new_id {
-            tab.id = nid;
-        }
-        tab.url = page.url().to_string();
-        tab.title = page.title().to_string();
-        tab.loading = false;
-        tab.can_go_back = false;
-        tab.can_go_forward = false;
-        tab.loaded = false;
-        Some((index, &self.tabs[index]))
+        self.convert_to_unloaded(id, new_id, page.url(), page.title())
     }
 
     /// Converts an unloaded tab `old_id` (e.g. an internal page or lazy tab) into a
@@ -455,27 +454,21 @@ impl TabList {
     /// pinned home URLs, custom titles/notes, active selection, and recently-closed URLs.
     pub fn to_session_for(&self, workspace_id: &str) -> Session {
         let active_raw = self.active_index().unwrap_or(0);
-        let mut kept = Vec::new();
-        let mut new_active = None;
-        for (index, tab) in self.tabs.iter().enumerate() {
-            if !input::is_web_url(&tab.url) {
-                continue;
-            }
-            if index <= active_raw {
-                new_active = Some(kept.len());
-            }
-            kept.push(SessionTab {
+        let (tabs, active) = crate::session::filter_web_tabs(
+            &self.tabs,
+            active_raw,
+            |tab| tab.url.as_str(),
+            |tab| SessionTab {
                 url: tab.url.clone(),
                 title: tab.title.clone(),
                 pinned_home_url: tab.pinned_home_url.clone(),
                 custom_title: tab.custom_title.clone(),
                 note: tab.note.clone(),
-            });
-        }
-        let active = new_active.unwrap_or(0).min(kept.len().saturating_sub(1));
+            },
+        );
         Session {
             workspace_id: workspace_id.to_string(),
-            tabs: kept,
+            tabs,
             active,
             closed_urls: Vec::new(),
         }

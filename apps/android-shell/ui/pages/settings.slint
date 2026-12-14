@@ -1,0 +1,310 @@
+import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
+import {
+    ActionRow,
+    BubbleChip,
+    Card,
+    Divider,
+    PillButton,
+    ScrollView,
+    Section,
+    SegmentedControl,
+    SelectableRow,
+} from "@origiri-mobile/widgets.slint";
+import { BrowserLogic } from "@nitium_shell";
+import { BrowserPage, PageHeader, MobileField, FieldLabel } from "../components/common.slint";
+
+export component SettingsPage inherits BrowserPage {
+    // The custom accents offered, as stored (hex) and as shown.
+    property <[string]> accent-hexes: ["#4772b3", "#ed8e26", "#d43838", "#10b981", "#8b5cf6"];
+    property <[color]> accent-colors: [#4772b3, #ed8e26, #d43838, #10b981, #8b5cf6];
+    property <[string]> search-presets: ["Google", "DuckDuckGo", "Bing", "Brave", "Yahoo", "Ecosia", "Custom"];
+    property <[string]> scheme-ids: BrowserLogic.settings-system-scheme-available
+        ? ["system", "origiri", "fluent", "blender", "tokyonight", "catppuccin", "flexoki"]
+        : ["origiri", "fluent", "blender", "tokyonight", "catppuccin", "flexoki"];
+    property <[string]> scheme-names: BrowserLogic.settings-system-scheme-available
+        ? ["System", "Origiri", "Fluent", "Blender", "TokyoNight", "Catppuccin", "Flexoki"]
+        : ["Origiri", "Fluent", "Blender", "TokyoNight", "Catppuccin", "Flexoki"];
+    property <[string]> variant-ids: BrowserLogic.settings-theme-scheme == "origiri"
+        ? ["dark", "origiri-rice-card", "light"]
+        : ["dark", "light"];
+    property <[string]> variant-names: BrowserLogic.settings-theme-scheme == "origiri"
+        ? ["Dark", "Rice Card", "Light"]
+        : ["Dark", "Light"];
+    property <[string]> radius-ids: ["disabled", "small", "medium", "large", "circle"];
+    property <[string]> border-ids: ["disabled", "thin", "default", "thick"];
+    property <[string]> scale-ids: ["0.8", "1.0", "1.2", "1.5"];
+    property <[string]> anim-ids: ["none", "fast", "normal", "slow"];
+
+    pure function variant-index(scheme: string, variant: string) -> int {
+        if scheme == "origiri" {
+            if variant == "origiri-rice-card" { return 1; }
+            if variant == "light" { return 2; }
+            return 0;
+        }
+        return variant == "light" ? 1 : 0;
+    }
+
+    pure function radius-index(id: string) -> int {
+        if id == "disabled" { return 0; }
+        if id == "medium" { return 2; }
+        if id == "large" { return 3; }
+        if id == "circle" { return 4; }
+        return 1;
+    }
+
+    pure function border-index(id: string) -> int {
+        if id == "disabled" { return 0; }
+        if id == "thin" { return 1; }
+        if id == "thick" { return 3; }
+        return 2;
+    }
+
+    pure function scale-index(id: string) -> int {
+        if id == "0.8" { return 0; }
+        if id == "1.2" { return 2; }
+        if id == "1.5" { return 3; }
+        return 1;
+    }
+
+    pure function anim-index(id: string) -> int {
+        if id == "none" { return 0; }
+        if id == "fast" { return 1; }
+        if id == "slow" { return 3; }
+        return 2;
+    }
+
+    PageHeader {
+        title: "Settings";
+
+        if BrowserLogic.settings-status != "": Text {
+            text: BrowserLogic.settings-status;
+            color: Colors.primary;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: "Reset appearance";
+                clicked => { BrowserLogic.reset-appearance(); }
+            }
+        }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            spacing: Metrics.spacing-xl;
+
+            Section {
+                title: "APPEARANCE";
+
+                FieldLabel {
+                    text: "Color scheme";
+                }
+
+                Card {
+                    content-spacing: 0px;
+                    content-padding: Metrics.spacing-xs;
+
+                    for id[i] in root.scheme-ids: SelectableRow {
+                        label-text: root.scheme-names[i];
+                        highlighted: id == BrowserLogic.settings-theme-scheme;
+                        show-dot: id == BrowserLogic.settings-theme-scheme;
+                        clicked => { BrowserLogic.set-theme-scheme(id); }
+                    }
+                }
+
+                if BrowserLogic.settings-theme-scheme != "system": FieldLabel {
+                    text: "Variant";
+                }
+
+                if BrowserLogic.settings-theme-scheme != "system": SegmentedControl {
+                    options: root.variant-names;
+                    selected: root.variant-index(BrowserLogic.settings-theme-scheme, BrowserLogic.settings-theme-variant);
+                    changed(index) => { BrowserLogic.set-theme-variant(root.variant-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "Accent color";
+                }
+
+                SegmentedControl {
+                    options: ["System", "Theme default"];
+                    selected: BrowserLogic.settings-accent-color == "system"
+                        ? 0
+                        : ((BrowserLogic.settings-accent-color == "default" || BrowserLogic.settings-accent-color == "") ? 1 : -1);
+                    changed(index) => {
+                        BrowserLogic.set-accent-color(index == 0 ? "system" : "default");
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Metrics.spacing-sm;
+
+                    for swatch[i] in root.accent-colors: Rectangle {
+                        width: Metrics.touch;
+                        height: Metrics.touch;
+                        accessible-role: radio-button;
+                        accessible-label: root.accent-hexes[i];
+                        accessible-checked: BrowserLogic.settings-accent-color == root.accent-hexes[i];
+                        accessible-action-default => { BrowserLogic.set-accent-color(root.accent-hexes[i]); }
+
+                        Rectangle {
+                            width: Metrics.bubble-button-size;
+                            height: Metrics.bubble-button-size;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: self.width / 2;
+                            background: swatch;
+                            border-width: BrowserLogic.settings-accent-color == root.accent-hexes[i] ? 3px : 0px;
+                            border-color: Colors.foreground;
+                        }
+
+                        TouchArea {
+                            clicked => { BrowserLogic.set-accent-color(root.accent-hexes[i]); }
+                        }
+                    }
+                }
+
+                FieldLabel {
+                    text: "Corner radius";
+                }
+
+                SegmentedControl {
+                    options: ["None", "4px", "8px", "12px", "Full"];
+                    selected: root.radius-index(BrowserLogic.settings-corner-radius);
+                    changed(index) => { BrowserLogic.set-corner-radius(root.radius-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "Border width";
+                }
+
+                SegmentedControl {
+                    options: ["None", "0.5px", "1px", "2px"];
+                    selected: root.border-index(BrowserLogic.settings-border-width);
+                    changed(index) => { BrowserLogic.set-border-width(root.border-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "UI scale";
+                }
+
+                SegmentedControl {
+                    options: ["0.8x", "1.0x", "1.2x", "1.5x"];
+                    selected: root.scale-index(BrowserLogic.settings-ui-scale);
+                    changed(index) => { BrowserLogic.set-ui-scale(root.scale-ids[index]); }
+                }
+
+                FieldLabel {
+                    text: "Animation speed";
+                }
+
+                SegmentedControl {
+                    options: ["None", "Fast", "Normal", "Slow"];
+                    selected: root.anim-index(BrowserLogic.settings-animation-speed);
+                    changed(index) => { BrowserLogic.set-animation-speed(root.anim-ids[index]); }
+                }
+            }
+
+            Section {
+                title: "SEARCH ENGINE";
+
+                Card {
+                    content-spacing: 0px;
+                    content-padding: Metrics.spacing-xs;
+
+                    for name[i] in root.search-presets: SelectableRow {
+                        label-text: name;
+                        highlighted: i == BrowserLogic.settings-search-preset;
+                        show-dot: i == BrowserLogic.settings-search-preset;
+                        clicked => { BrowserLogic.select-search-preset(i); }
+                    }
+                }
+
+                FieldLabel {
+                    text: "Query URL (%s is replaced with the search term)";
+                }
+
+                MobileField {
+                    text <=> BrowserLogic.settings-search-url;
+                    placeholder: "https://example.com/search?q=%s";
+                    edited(url) => { BrowserLogic.set-search-url(url); }
+                    accepted(url) => { BrowserLogic.set-search-url(url); }
+                }
+            }
+
+            Section {
+                title: "STARTUP";
+
+                FieldLabel {
+                    text: "Home page";
+                }
+
+                MobileField {
+                    text <=> BrowserLogic.settings-home-url;
+                    placeholder: "https://servo.org";
+                    edited(url) => { BrowserLogic.set-home-url(url); }
+                    accepted(url) => { BrowserLogic.set-home-url(url); }
+                }
+
+                SelectableRow {
+                    label-text: "Restore the tabs of the previous session";
+                    highlighted: BrowserLogic.settings-restore-session;
+                    show-dot: BrowserLogic.settings-restore-session;
+                    clicked => { BrowserLogic.set-restore-session(!BrowserLogic.settings-restore-session); }
+                }
+            }
+
+            Section {
+                title: "PRIVACY";
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Metrics.spacing-sm;
+
+                    PillButton {
+                        text: "Clear history";
+                        clicked => { BrowserLogic.clear-history(); }
+                    }
+
+                    PillButton {
+                        text: "Clear bookmarks";
+                        clicked => { BrowserLogic.clear-bookmarks(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    PillButton {
+                        text: "Clear cookies and cache";
+                        text-color: Colors.danger;
+                        clicked => { BrowserLogic.clear-browsing-data(); }
+                    }
+                }
+            }
+
+            Section {
+                title: "DEVELOPER";
+
+                SelectableRow {
+                    label-text: "Let Firefox DevTools connect";
+                    highlighted: BrowserLogic.settings-remote-debugging;
+                    show-dot: BrowserLogic.settings-remote-debugging;
+                    clicked => { BrowserLogic.set-remote-debugging(!BrowserLogic.settings-remote-debugging); }
+                }
+
+                FieldLabel {
+                    text: "Applied the next time Nitium starts. Every connection still asks first.";
+                }
+            }
+        }
+    }
+}
+
+// -- Window ---------------------------------------------------------------------
+

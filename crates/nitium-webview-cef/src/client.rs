@@ -13,13 +13,10 @@ use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use dpi::PhysicalSize;
-use nitium_core::controls::{
-    ControlId, DeviceRect, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog,
-    PageMenu, TabId,
-};
+use nitium_core::controls::{ControlId, DeviceRect, TabId};
 use nitium_shell::{BrowserEvent, DialogOwner, EngineConfig, ImeAction, WebEngine};
 use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -27,10 +24,15 @@ use welding::native_frame::{DmaBufImage, DmaBufPlane, HostWgpuContext, NativeFra
 use welding::wgpu;
 
 use crate::blit::RgbaBlitter;
+use crate::clipboard::SharedClipboard;
+use crate::controls::{
+    CommandSender, build_auth_dialog, build_context_menu, build_permission_dialog,
+};
+use crate::diagnostics::FpsMeter;
 use crate::input::{MouseButtonState, key_to_cef, pointer_to_cef, scroll_to_cef};
 use crate::ipc::{
-    HostCommand, HostEvent, IpcContextAction, IpcEditAction, IpcImeAction, clear_cloexec,
-    read_memfd_bytes, recv_msg, send_msg,
+    HostCommand, HostEvent, IpcEditAction, IpcImeAction, clear_cloexec, read_memfd_bytes,
+    recv_msg, send_msg,
 };
 
 enum ReceivedFrame {
@@ -64,118 +66,10 @@ impl SharedMailbox {
     }
 }
 
-struct FpsMeter {
-    enabled: bool,
-    window_start: Instant,
-    last_frame_at: Option<Instant>,
-    frames: u32,
-    sum_dt_ms: f64,
-    max_dt_ms: f64,
-    sum_import_ms: f64,
-    max_import_ms: f64,
-}
-
-impl FpsMeter {
-    fn from_env() -> Self {
-        Self {
-            enabled: std::env::var_os("NITIUM_CEF_FPS").is_some(),
-            window_start: Instant::now(),
-            last_frame_at: None,
-            frames: 0,
-            sum_dt_ms: 0.0,
-            max_dt_ms: 0.0,
-            sum_import_ms: 0.0,
-            max_import_ms: 0.0,
-        }
-    }
-
-    fn record(&mut self, width: u32, height: u32, import_ms: f64) {
-        if !self.enabled {
-            return;
-        }
-        let now = Instant::now();
-        if let Some(prev) = self.last_frame_at {
-            let dt = now.duration_since(prev).as_secs_f64() * 1000.0;
-            self.sum_dt_ms += dt;
-            if dt > self.max_dt_ms {
-                self.max_dt_ms = dt;
-            }
-        }
-        self.last_frame_at = Some(now);
-        self.frames += 1;
-        self.sum_import_ms += import_ms;
-        if import_ms > self.max_import_ms {
-            self.max_import_ms = import_ms;
-        }
-
-        let elapsed = now.duration_since(self.window_start);
-        if elapsed >= Duration::from_secs(1) {
-            let fps = f64::from(self.frames) / elapsed.as_secs_f64();
-            let avg_ms = if self.frames > 1 {
-                self.sum_dt_ms / f64::from(self.frames - 1)
-            } else {
-                0.0
-            };
-            let imp_avg = self.sum_import_ms / f64::from(self.frames);
-            eprintln!(
-                "[cef-fps] {fps:.1} fps (frames={}, avg={avg_ms:.1}ms, max={:.1}ms, import_avg={imp_avg:.2}ms, import_max={:.2}ms, size={width}x{height})",
-                self.frames, self.max_dt_ms, self.max_import_ms
-            );
-            self.window_start = now;
-            self.frames = 0;
-            self.sum_dt_ms = 0.0;
-            self.max_dt_ms = 0.0;
-            self.sum_import_ms = 0.0;
-            self.max_import_ms = 0.0;
-        }
-    }
-}
-
-type SharedClipboard = Rc<RefCell<Option<arboard::Clipboard>>>;
-
-fn read_clipboard(shared: &SharedClipboard) -> Option<String> {
-    let mut guard = shared.borrow_mut();
-    if guard.is_none() {
-        match arboard::Clipboard::new() {
-            Ok(cb) => *guard = Some(cb),
-            Err(err) => {
-                eprintln!("nitium-webview-cef: failed to open clipboard: {err}");
-                return None;
-            }
-        }
-    }
-    match guard.as_mut()?.get_text() {
-        Ok(text) => Some(text),
-        Err(arboard::Error::ContentNotAvailable) => None,
-        Err(err) => {
-            eprintln!("nitium-webview-cef: clipboard read failed: {err}");
-            None
-        }
-    }
-}
-
-fn write_clipboard(shared: &SharedClipboard, text: &str) {
-    let mut guard = shared.borrow_mut();
-    if guard.is_none() {
-        match arboard::Clipboard::new() {
-            Ok(cb) => *guard = Some(cb),
-            Err(err) => {
-                eprintln!("nitium-webview-cef: failed to open clipboard: {err}");
-                return;
-            }
-        }
-    }
-    if let Some(cb) = guard.as_mut() {
-        if let Err(err) = cb.set_text(text.to_owned()) {
-            eprintln!("nitium-webview-cef: clipboard write failed: {err}");
-        }
-    }
-}
-
 struct ClientUiState {
     host_ctx: HostWgpuContext,
     blitter: RgbaBlitter,
-    cmd_tx: mpsc::Sender<HostCommand>,
+    cmd_sender: CommandSender,
     clipboard: SharedClipboard,
     next_control_id: u64,
     next_dmabuf_gen: u64,
@@ -254,7 +148,7 @@ impl ClientUiState {
                 } => {
                     let control = ControlId(self.next_control_id);
                     self.next_control_id += 1;
-                    let menu = build_ipc_context_menu(
+                    let menu = build_context_menu(
                         tab,
                         control,
                         editable,
@@ -262,8 +156,8 @@ impl ClientUiState {
                         selection_text,
                         can_go_back,
                         can_go_forward,
-                        self.cmd_tx.clone(),
-                        Rc::clone(&self.clipboard),
+                        Rc::clone(&self.cmd_sender),
+                        self.clipboard.clone(),
                     );
                     (self.on_event)(BrowserEvent::ContextMenu { tab, menu });
                 }
@@ -273,18 +167,12 @@ impl ClientUiState {
                     origin,
                     message,
                 } => {
-                    let dialog = PageDialog::new(
-                        DialogKind::Permission,
+                    let dialog = build_permission_dialog(
+                        tab,
+                        id,
                         origin,
                         message,
-                        String::new(),
-                        None,
-                        Box::new(IpcPermissionResponder {
-                            tab,
-                            id,
-                            cmd_tx: self.cmd_tx.clone(),
-                            answered: false,
-                        }),
+                        Rc::clone(&self.cmd_sender),
                     );
                     (self.on_event)(BrowserEvent::Dialog {
                         owner: DialogOwner::Tab(tab),
@@ -297,18 +185,12 @@ impl ClientUiState {
                     origin,
                     message,
                 } => {
-                    let dialog = PageDialog::new(
-                        DialogKind::Authentication,
+                    let dialog = build_auth_dialog(
+                        tab,
+                        id,
                         origin,
                         message,
-                        String::new(),
-                        None,
-                        Box::new(IpcAuthResponder {
-                            tab,
-                            id,
-                            cmd_tx: self.cmd_tx.clone(),
-                            answered: false,
-                        }),
+                        Rc::clone(&self.cmd_sender),
                     );
                     (self.on_event)(BrowserEvent::Dialog {
                         owner: DialogOwner::Tab(tab),
@@ -321,7 +203,7 @@ impl ClientUiState {
                     }
                 }
                 HostEvent::ClipboardWrite { text } => {
-                    write_clipboard(&self.clipboard, &text);
+                    self.clipboard.write(&text);
                 }
                 HostEvent::Favicon {
                     tab,
@@ -350,7 +232,7 @@ impl ClientUiState {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(frame) = latest {
-            let import_t0 = if self.fps_meter.enabled {
+            let import_t0 = if self.fps_meter.is_enabled() {
                 Some(Instant::now())
             } else {
                 None
@@ -523,12 +405,16 @@ impl CefBrowser {
 
         let blitter = RgbaBlitter::new(&config.device);
         let host_ctx = HostWgpuContext::new(config.device, config.queue);
-        let clipboard: SharedClipboard = Rc::new(RefCell::new(None));
+        let clipboard = SharedClipboard::new();
+        let tx_for_sender = cmd_tx.clone();
+        let cmd_sender: CommandSender = Rc::new(move |cmd| {
+            let _ = tx_for_sender.send(cmd);
+        });
         let ui_state = Rc::new(RefCell::new(ClientUiState {
             host_ctx,
             blitter,
-            cmd_tx: cmd_tx.clone(),
-            clipboard: Rc::clone(&clipboard),
+            cmd_sender,
+            clipboard: clipboard.clone(),
             next_control_id: 1,
             next_dmabuf_gen: 0,
             logged_dmabuf_ok: false,
@@ -729,7 +615,7 @@ impl WebEngine for CefBrowser {
                         return;
                     }
                     ('v' | '\x16', false) => {
-                        if let Some(text) = read_clipboard(&self.clipboard) {
+                        if let Some(text) = self.clipboard.read() {
                             self.send(HostCommand::ClipboardPaste { text });
                         }
                         return;
@@ -844,220 +730,6 @@ fn schedule_ui_wakeup(mailbox: &SharedMailbox, client_id: u64) {
             state.drain_mailbox(&mailbox);
         }
     });
-}
-
-// -- IPC-backed control responders --------------------------------------------
-
-#[allow(clippy::too_many_arguments)]
-fn build_ipc_context_menu(
-    tab: TabId,
-    control: ControlId,
-    editable: bool,
-    link_url: String,
-    selection_text: String,
-    can_go_back: bool,
-    can_go_forward: bool,
-    cmd_tx: mpsc::Sender<HostCommand>,
-    clipboard: SharedClipboard,
-) -> PageMenu {
-    let mut entries = Vec::new();
-    let mut actions: Vec<Option<IpcContextAction>> = Vec::new();
-
-    if !link_url.is_empty() {
-        entries.push(MenuEntry {
-            label: "Open link in new tab".to_string(),
-            enabled: true,
-            separator: false,
-        });
-        actions.push(Some(IpcContextAction::OpenLinkInNewTab(link_url.clone())));
-        entries.push(MenuEntry {
-            label: "Copy link address".to_string(),
-            enabled: true,
-            separator: false,
-        });
-        actions.push(Some(IpcContextAction::CopyLink(link_url)));
-        entries.push(MenuEntry {
-            label: String::new(),
-            enabled: false,
-            separator: true,
-        });
-        actions.push(None);
-    }
-
-    if !selection_text.is_empty() || editable {
-        if editable {
-            entries.push(MenuEntry {
-                label: "Cut".to_string(),
-                enabled: !selection_text.is_empty(),
-                separator: false,
-            });
-            actions.push(Some(IpcContextAction::CutSelection));
-        }
-        entries.push(MenuEntry {
-            label: "Copy".to_string(),
-            enabled: !selection_text.is_empty(),
-            separator: false,
-        });
-        actions.push(Some(IpcContextAction::CopySelection));
-        if editable {
-            entries.push(MenuEntry {
-                label: "Paste".to_string(),
-                enabled: true,
-                separator: false,
-            });
-            actions.push(Some(IpcContextAction::PasteClipboard));
-        }
-        entries.push(MenuEntry {
-            label: "Select All".to_string(),
-            enabled: true,
-            separator: false,
-        });
-        actions.push(Some(IpcContextAction::SelectAll));
-        entries.push(MenuEntry {
-            label: String::new(),
-            enabled: false,
-            separator: true,
-        });
-        actions.push(None);
-    }
-
-    entries.push(MenuEntry {
-        label: "Back".to_string(),
-        enabled: can_go_back,
-        separator: false,
-    });
-    actions.push(Some(IpcContextAction::Back));
-
-    entries.push(MenuEntry {
-        label: "Forward".to_string(),
-        enabled: can_go_forward,
-        separator: false,
-    });
-    actions.push(Some(IpcContextAction::Forward));
-
-    entries.push(MenuEntry {
-        label: "Reload".to_string(),
-        enabled: true,
-        separator: false,
-    });
-    actions.push(Some(IpcContextAction::Reload));
-
-    PageMenu::new(
-        entries,
-        control,
-        Box::new(IpcMenuResponder {
-            tab,
-            actions,
-            cmd_tx,
-            clipboard,
-        }),
-    )
-}
-
-struct IpcMenuResponder {
-    tab: TabId,
-    actions: Vec<Option<IpcContextAction>>,
-    cmd_tx: mpsc::Sender<HostCommand>,
-    clipboard: SharedClipboard,
-}
-
-impl MenuResponder for IpcMenuResponder {
-    fn select(self: Box<Self>, index: usize) {
-        if let Some(Some(action)) = self.actions.into_iter().nth(index) {
-            match action {
-                IpcContextAction::CopyLink(url) => {
-                    write_clipboard(&self.clipboard, &url);
-                }
-                IpcContextAction::PasteClipboard => {
-                    if let Some(text) = read_clipboard(&self.clipboard) {
-                        let _ = self.cmd_tx.send(HostCommand::ClipboardPaste { text });
-                    }
-                }
-                other => {
-                    let _ = self.cmd_tx.send(HostCommand::MenuAction {
-                        tab: self.tab,
-                        action: other,
-                    });
-                }
-            }
-        }
-    }
-
-    fn dismiss(self: Box<Self>) {}
-}
-
-struct IpcPermissionResponder {
-    tab: TabId,
-    id: u32,
-    cmd_tx: mpsc::Sender<HostCommand>,
-    answered: bool,
-}
-
-impl IpcPermissionResponder {
-    fn respond(&mut self, allow: bool) {
-        if self.answered {
-            return;
-        }
-        self.answered = true;
-        let _ = self.cmd_tx.send(HostCommand::PermissionResponse {
-            tab: self.tab,
-            id: self.id,
-            allow,
-        });
-    }
-}
-
-impl DialogResponder for IpcPermissionResponder {
-    fn accept(mut self: Box<Self>, _text: &str, _password: &str) {
-        self.respond(true);
-    }
-
-    fn cancel(mut self: Box<Self>) {
-        self.respond(false);
-    }
-}
-
-impl Drop for IpcPermissionResponder {
-    fn drop(&mut self) {
-        self.respond(false);
-    }
-}
-
-struct IpcAuthResponder {
-    tab: TabId,
-    id: u32,
-    cmd_tx: mpsc::Sender<HostCommand>,
-    answered: bool,
-}
-
-impl IpcAuthResponder {
-    fn send_response(&mut self, credentials: Option<(String, String)>) {
-        if self.answered {
-            return;
-        }
-        self.answered = true;
-        let _ = self.cmd_tx.send(HostCommand::AuthResponse {
-            tab: self.tab,
-            id: self.id,
-            credentials,
-        });
-    }
-}
-
-impl DialogResponder for IpcAuthResponder {
-    fn accept(mut self: Box<Self>, text: &str, password: &str) {
-        self.send_response(Some((text.to_string(), password.to_string())));
-    }
-
-    fn cancel(mut self: Box<Self>) {
-        self.send_response(None);
-    }
-}
-
-impl Drop for IpcAuthResponder {
-    fn drop(&mut self) {
-        self.send_response(None);
-    }
 }
 
 fn intern_cursor(name: &str) -> &'static str {

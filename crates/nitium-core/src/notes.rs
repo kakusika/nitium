@@ -4,8 +4,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tomet_ast::{Document, PlainValue, Value};
 
@@ -15,7 +13,6 @@ use crate::storage;
 const FILE_HEADER: &str = "::kind(nitium.note, version: \"0.1.0\")";
 pub const UNTITLED_NOTE_TITLE: &str = "Untitled Note";
 
-static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A single user note persisted as `<profile>/notes/<id>.tmt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,117 +53,8 @@ impl Note {
     }
 }
 
-/// Validates a note ID so it is safe to use in `nitium://note/<id>` and as a filename stem.
-pub fn is_valid_note_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Formats `unix_secs` as an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-pub fn format_iso8601_utc(unix_secs: u64) -> String {
-    let (year, month, day, hour, minute, second) = decompose_utc(unix_secs);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
-/// Formats `unix_secs` as a compact human-readable UTC date/time (`YYYY-MM-DD HH:MM`).
-pub fn format_display_date(unix_secs: u64) -> String {
-    if unix_secs == 0 {
-        return String::new();
-    }
-    let (year, month, day, hour, minute, _) = decompose_utc(unix_secs);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
-}
-
-/// Parses an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) back to Unix seconds.
-pub fn parse_iso8601_utc(text: &str) -> Option<u64> {
-    let bytes = text.trim().as_bytes();
-    if bytes.len() != 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[10] != b'T'
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-        || bytes[19] != b'Z'
-    {
-        return None;
-    }
-    let year: i64 = text[0..4].parse().ok()?;
-    let month: u32 = text[5..7].parse().ok()?;
-    let day: u32 = text[8..10].parse().ok()?;
-    let hour: u64 = text[11..13].parse().ok()?;
-    let minute: u64 = text[14..16].parse().ok()?;
-    let second: u64 = text[17..19].parse().ok()?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour >= 24
-        || minute >= 60
-        || second >= 60
-    {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    if days < 0 {
-        return None;
-    }
-    Some((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-fn decompose_utc(unix_secs: u64) -> (i64, u32, u32, u64, u64, u64) {
-    let days = (unix_secs / 86_400) as i64;
-    let secs_of_day = unix_secs % 86_400;
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-    let (year, month, day) = civil_from_days(days);
-    (year, month, day, hour, minute, second)
-}
-
-/// Howard Hinnant's civil-from-days algorithm (epoch 1970-01-01).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    (year, m as u32, d as u32)
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = year - if month <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + (doe as i64) - 719_468
-}
-
-/// Generates an immutable, filesystem-safe note ID (`YYYYMMDD-HHMMSS-<4hex>`).
-pub fn generate_note_id(now_unix: u64, exists: impl Fn(&str) -> bool) -> String {
-    let (year, month, day, hour, minute, second) = decompose_utc(now_unix);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos()) as u64;
-    for _ in 0..256 {
-        let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let salt = ((nanos ^ (seq.wrapping_mul(0x9E37_79B9))) & 0xFFFF) as u16;
-        let candidate =
-            format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{salt:04x}");
-        if !exists(&candidate) {
-            return candidate;
-        }
-    }
-    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{seq:x}")
-}
+pub use crate::id::{generate_id as generate_note_id, is_valid_id as is_valid_note_id};
+pub use crate::time::{format_display_date, format_iso8601_utc, parse_iso8601_utc};
 
 /// Encodes a [`Note`] as a Tomet (`.tmt`) file: `::kind` + `::meta` header,
 /// blank line, then raw UTF-8 body so arbitrary in-progress text never corrupts parsing.

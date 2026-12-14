@@ -1,0 +1,177 @@
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
+import { Card, Divider, PillButton, ScrollView } from "@origiri-mobile/widgets.slint";
+import { MenuRow, BrowserLogic } from "@nitium_shell";
+import { MobileField } from "common.slint";
+
+export component DialogLayer inherits Rectangle {
+    // 0 alert, 1 confirm, 2 prompt, 3 permission, 4 sign-in.
+    property <int> kind: BrowserLogic.dialog-kind;
+    property <bool> asks-text: root.kind == 2 || root.kind == 4;
+
+    /// Puts the cursor where the user will type, or on the dialog itself.
+    public function focus-first() {
+        if root.asks-text {
+            first-field.focus-and-select();
+        } else {
+            keys.focus();
+        }
+    }
+
+    // The scrim origiri-mobile's own modals use.
+    background: #000000.with-alpha(0.45);
+
+    // Swallows every tap so nothing behind the dialog can be reached.
+    TouchArea { }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                BrowserLogic.dialog-cancel();
+                return accept;
+            }
+            if event.text == Key.Return {
+                BrowserLogic.dialog-accept();
+                return accept;
+            }
+            reject
+        }
+
+        Card {
+            width: min(420px, parent.width - 2 * Metrics.gutter);
+            x: (parent.width - self.width) / 2;
+            y: max(Metrics.gutter, (parent.height - self.height) / 3);
+            content-spacing: Metrics.spacing-lg;
+
+            Text {
+                text: BrowserLogic.dialog-title;
+                font-size: Metrics.font-title;
+                font-weight: 600;
+                color: Colors.foreground;
+                overflow: elide;
+            }
+
+            Text {
+                text: BrowserLogic.dialog-message;
+                font-size: Metrics.font-md;
+                color: Colors.muted;
+                wrap: word-wrap;
+                max-height: 240px;
+                overflow: elide;
+            }
+
+            first-field := MobileField {
+                visible: root.asks-text;
+                height: root.asks-text ? Metrics.search-bar-height : 0px;
+                text <=> BrowserLogic.dialog-input;
+                placeholder: root.kind == 4 ? "User name" : "";
+                accepted => { BrowserLogic.dialog-accept(); }
+            }
+
+            if root.kind == 4: MobileField {
+                text <=> BrowserLogic.dialog-password;
+                placeholder: "Password";
+                input-type: InputType.password;
+                accepted => { BrowserLogic.dialog-accept(); }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: Metrics.spacing-sm;
+
+                if root.kind != 0: PillButton {
+                    text: root.kind == 3 ? "Deny" : "Cancel";
+                    clicked => { BrowserLogic.dialog-cancel(); }
+                }
+
+                PillButton {
+                    text: root.kind == 3 ? "Allow" : (root.kind == 4 ? "Sign in" : "OK");
+                    bold: true;
+                    fill: Colors.primary;
+                    pressed-fill: Colors.primary.darker(0.2);
+                    text-color: Colors.on-primary;
+                    clicked => { BrowserLogic.dialog-accept(); }
+                }
+            }
+        }
+    }
+}
+
+/// A page's context menu or `<select>` list, floating over the page. A tap anywhere
+/// outside dismisses it.
+export component MenuLayer inherits Rectangle {
+    /// Where the page area starts in the window; menu positions are relative to it.
+    in property <length> origin-x;
+    in property <length> origin-y;
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                BrowserLogic.menu-dismiss();
+            }
+        }
+    }
+
+    Rectangle {
+        width: min(max(BrowserLogic.menu-width, 220px), root.width - 2 * Metrics.spacing-sm);
+        height: min(BrowserLogic.menu-height, root.height - 2 * Metrics.spacing-sm);
+        x: max(Metrics.spacing-sm, min(root.origin-x + BrowserLogic.menu-x, root.width - self.width - Metrics.spacing-sm));
+        y: max(Metrics.spacing-sm, min(root.origin-y + BrowserLogic.menu-y, root.height - self.height - Metrics.spacing-sm));
+        background: Colors.surface-elevated;
+        border-radius: Metrics.radius-md;
+        border-width: 1px;
+        border-color: Colors.card-border;
+        clip: true;
+
+        ScrollView {
+            VerticalLayout {
+                padding-top: Metrics.spacing-xs;
+                padding-bottom: Metrics.spacing-xs;
+
+                for row[i] in BrowserLogic.menu-rows: Rectangle {
+                    height: row.separator ? Metrics.spacing-sm + 1px : Metrics.touch;
+
+                    if row.separator: Divider {
+                        y: (parent.height - self.height) / 2;
+                        width: 100%;
+                    }
+
+                    if !row.separator: Rectangle {
+                        background: row-touch.pressed ? Colors.foreground.with-alpha(0.08) : transparent;
+
+                        if row.checked: Icon {
+                            x: Metrics.spacing-md;
+                            y: (parent.height - self.height) / 2;
+                            width: Metrics.icon-sm;
+                            height: Metrics.icon-sm;
+                            source: TablerIcons.check;
+                            colorize: Colors.primary;
+                        }
+
+                        Text {
+                            x: Metrics.spacing-md + Metrics.icon-sm + Metrics.spacing-sm + (row.indented ? Metrics.spacing-sm : 0px);
+                            width: parent.width - self.x - Metrics.spacing-md;
+                            height: parent.height;
+                            text: row.label;
+                            color: row.heading || !row.enabled ? Colors.muted : Colors.foreground;
+                            font-size: Metrics.font-md;
+                            font-weight: row.heading ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        row-touch := TouchArea {
+                            enabled: row.enabled && !row.heading;
+                            clicked => { BrowserLogic.menu-activate(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -- Browser pages --------------------------------------------------------------
+
+/// A built-in browser page (settings, bookmarks, history) rendered in-tab on
+/// the window's page background.

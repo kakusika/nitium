@@ -10,13 +10,15 @@ mod blit;
 mod browser;
 #[cfg(target_os = "linux")]
 mod client;
-#[cfg(not(target_os = "linux"))]
+mod clipboard;
 mod controls;
+mod diagnostics;
+mod engine_core;
 #[cfg(target_os = "linux")]
 mod host;
 mod input;
-#[cfg(target_os = "linux")]
 mod ipc;
+mod scripts;
 
 use std::path::{Path, PathBuf};
 

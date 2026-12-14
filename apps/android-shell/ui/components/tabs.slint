@@ -1,0 +1,199 @@
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
+import { BubbleChip, Card, Divider, IconButton, PillButton, ScrollView, TopBar } from "@origiri-mobile/widgets.slint";
+import { TabInfo, WorkspaceInfo, BrowserLogic } from "@nitium_shell";
+
+export component TabCard inherits Rectangle {
+    in property <TabInfo> info;
+    callback select();
+    callback close();
+    callback toggle-pin();
+
+    property <string> label: root.info.title != "" ? root.info.title : (root.info.url != "" ? root.info.url : "New Tab");
+
+    height: card.preferred-height;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.select(); }
+
+    // Under the card: taps on it (but not on its action buttons) select the tab.
+    TouchArea {
+        clicked => { root.select(); }
+    }
+
+    card := Card {
+        width: 100%;
+        border-width: root.info.active ? 2px : (root.info.pinned ? 1px : 0px);
+        border-color: root.info.active ? Colors.primary : Colors.primary.with-alpha(0.5);
+
+        HorizontalLayout {
+            spacing: Metrics.spacing-sm;
+
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: Metrics.icon-md;
+                    height: Metrics.icon-md;
+                    source: root.info.loading ? TablerIcons.refresh : TablerIcons.world;
+                    colorize: root.info.active || root.info.pinned ? Colors.primary : Colors.muted;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: Metrics.spacing-xs;
+
+                HorizontalLayout {
+                    spacing: Metrics.spacing-xs;
+
+                    if root.info.pinned: VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            width: Metrics.icon-sm;
+                            height: Metrics.icon-sm;
+                            source: TablerIcons.pin;
+                            colorize: Colors.primary;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.label;
+                        font-size: Metrics.font-md;
+                        font-weight: root.info.active ? 600 : 400;
+                        color: Colors.foreground;
+                        overflow: elide;
+                    }
+                }
+
+                Text {
+                    text: root.info.url != "" ? root.info.url : "about:blank";
+                    font-size: Metrics.font-sm;
+                    color: Colors.muted;
+                    overflow: elide;
+                }
+            }
+
+            IconButton {
+                icon: root.info.pinned ? TablerIcons.pinned-off : TablerIcons.pin;
+                tint: root.info.pinned ? Colors.primary : Colors.muted;
+                accessible-label: root.info.pinned ? "Unpin tab" : "Pin tab";
+                clicked => { root.toggle-pin(); }
+            }
+
+            IconButton {
+                icon: TablerIcons.x;
+                accessible-label: "Close tab";
+                clicked => { root.close(); }
+            }
+        }
+    }
+}
+
+export component TabOverview inherits Rectangle {
+    in property <length> inset-top: 0px;
+    in property <length> inset-bottom: 0px;
+    callback close();
+    callback new-tab();
+
+    background: Colors.page-background;
+
+    VerticalLayout {
+        TopBar {
+            inset-top: root.inset-top;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "\{BrowserLogic.tabs.length} tabs";
+                font-size: Metrics.font-subtitle;
+                font-weight: 600;
+                color: Colors.foreground;
+                vertical-alignment: center;
+            }
+
+            IconButton {
+                icon: TablerIcons.plus;
+                accessible-label: "New tab";
+                clicked => { root.new-tab(); }
+            }
+
+            IconButton {
+                icon: TablerIcons.check;
+                tint: Colors.primary;
+                accessible-label: "Done";
+                clicked => { root.close(); }
+            }
+        }
+
+        Rectangle {
+            height: Metrics.touch + Metrics.spacing-sm;
+            background: Colors.surface;
+
+            Flickable {
+                width: 100%;
+                height: parent.height;
+                content-width: ws-row.preferred-width;
+                content-height: parent.height;
+                mouse-drag-pan-enabled: true;
+
+                ws-row := HorizontalLayout {
+                    height: parent.height;
+                    padding-left: Metrics.gutter;
+                    padding-right: Metrics.gutter;
+                    spacing: Metrics.spacing-sm;
+
+                    for ws in BrowserLogic.workspaces: VerticalLayout {
+                        alignment: center;
+                        BubbleChip {
+                            text: ws.name;
+                            icon: TablerIcons.stack-2;
+                            tint: ws.active ? Colors.primary : Colors.foreground;
+                            clicked => { BrowserLogic.select-workspace(ws.id); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: TablerIcons.plus;
+                            accessible-label: "New workspace";
+                            clicked => { BrowserLogic.create-workspace(""); }
+                        }
+                    }
+                }
+            }
+
+            Divider {
+                y: parent.height - self.height;
+                width: 100%;
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: Metrics.gutter;
+                padding-bottom: root.inset-bottom + Metrics.gutter;
+                spacing: Metrics.spacing-md;
+
+                for tab in BrowserLogic.tabs: TabCard {
+                    info: tab;
+                    select => {
+                        BrowserLogic.select-tab(tab.id);
+                        root.close();
+                    }
+                    close => { BrowserLogic.close-tab(tab.id); }
+                    toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                }
+            }
+        }
+    }
+}
+
+// -- Questions from pages -------------------------------------------------------
+
+/// A question waiting for the user: a page's alert, confirm or prompt, a permission
+/// request, an HTTP sign-in, or the browser's own (a DevTools connection).
+/// origiri-mobile's dialogs cannot hold this content yet, so it is built on its tokens.

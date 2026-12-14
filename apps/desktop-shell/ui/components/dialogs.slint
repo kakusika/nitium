@@ -1,0 +1,270 @@
+import {
+    ActionButton,
+    ButtonEmphasis,
+    ColorSwatchRow,
+    ColorWheel,
+    ModalDialog,
+    Raised,
+    Separator,
+    TextField,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Tokens, Ground, MenuRow, BrowserLogic } from "@nitium_shell";
+
+export component PageDialog inherits ModalDialog {
+    // 0 alert, 1 confirm, 2 prompt, 3 permission, 4 sign-in.
+    property <int> kind: BrowserLogic.dialog-kind;
+    property <bool> asks-text: root.kind == 2 || root.kind == 4;
+    // Bumped to focus the first field: it lives in an `if`, where focusing from its
+    // own `init` does not take, so the default button's `init` asks instead.
+    property <int> field-focus-requests;
+
+    title: BrowserLogic.dialog-title;
+    dialog-width: 440px;
+    cancelled => { BrowserLogic.dialog-cancel(); }
+
+    function accept() {
+        root.close();
+        BrowserLogic.dialog-accept();
+    }
+
+    Text {
+        text: BrowserLogic.dialog-message;
+        color: Tokens.on(Ground.raised).text-secondary;
+        font-size: Tokens.font-size-normal;
+        wrap: word-wrap;
+        max-height: 240px;
+        overflow: elide;
+    }
+
+    if root.asks-text: TextField {
+        property <int> focus-requests: root.field-focus-requests;
+        changed focus-requests => {
+            self.focus();
+            self.select-all();
+        }
+        text <=> BrowserLogic.dialog-input;
+        placeholder-text: root.kind == 4 ? "User name" : "";
+        accepted => { root.accept(); }
+    }
+
+    if root.kind == 4: TextField {
+        text <=> BrowserLogic.dialog-password;
+        placeholder-text: "Password";
+        input-type: InputType.password;
+        accepted => { root.accept(); }
+    }
+
+    Separator {
+        ground: Ground.raised;
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: Tokens.spacing-small;
+
+        if root.kind != 0: VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: root.kind == 3 ? "Deny" : "Cancel";
+                clicked => { root.cancel(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: root.kind == 3 ? "Allow" : (root.kind == 4 ? "Sign in" : "OK");
+                emphasis: ButtonEmphasis.primary;
+                // Elements inside a popup are created on each `show()`.
+                init => {
+                    if root.asks-text {
+                        root.field-focus-requests += 1;
+                    } else {
+                        self.focus();
+                    }
+                }
+                clicked => { root.accept(); }
+            }
+        }
+    }
+}
+
+/// A page's `<input type=color>`: a wheel, presets and a hex field. Composed from
+/// origiri's parts on a `ModalDialog` because `ColorPickerPopup` cannot report that it
+/// was dismissed, and the page must hear about that.
+export component ColorDialog inherits ModalDialog {
+    property <[color]> presets: [
+        #ef4444, #f97316, #f59e0b, #10b981, #06b6d4,
+        #3b82f6, #6366f1, #8b5cf6, #ec4899, #f43f5e,
+        #1e293b, #475569, #94a3b8, #e2e8f0, #ffffff,
+    ];
+    // Reported so the hex field can follow the wheel and the presets.
+    property <color> color: BrowserLogic.color-picker-color;
+    changed color => { BrowserLogic.color-picker-color-changed(self.color); }
+
+    title: "Choose a color";
+    dialog-width: 260px;
+    cancelled => { BrowserLogic.color-picker-cancel(); }
+
+    ColorWheel {
+        height: self.width;
+        color <=> BrowserLogic.color-picker-color;
+    }
+
+    Rectangle {
+        height: 32px;
+        border-radius: Tokens.corner-radius;
+        background: BrowserLogic.color-picker-color;
+        border-width: Tokens.border-width;
+        border-color: Tokens.on(Ground.raised).border;
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        ColorSwatchRow {
+            ground: Ground.raised;
+            swatches: root.presets;
+            columns: 5;
+            selected-color: BrowserLogic.color-picker-color;
+            picked(index) => { BrowserLogic.color-picker-color = root.presets[index]; }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Tokens.spacing-medium;
+
+        Text {
+            text: "Hex";
+            color: Tokens.on(Ground.raised).text-secondary;
+            font-size: Tokens.font-size-small;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            TextField {
+                text <=> BrowserLogic.color-picker-hex;
+                placeholder-text: "#rrggbb";
+                edited(text) => { BrowserLogic.color-picker-hex-edited(text); }
+                accepted => {
+                    root.close();
+                    BrowserLogic.color-picker-accept(BrowserLogic.color-picker-color);
+                }
+            }
+        }
+    }
+
+    Separator {
+        ground: Ground.raised;
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: Tokens.spacing-small;
+
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: "OK";
+                emphasis: ButtonEmphasis.primary;
+                // Elements inside a popup are created on each `show()`.
+                init => { self.focus(); }
+                clicked => {
+                    root.close();
+                    BrowserLogic.color-picker-accept(BrowserLogic.color-picker-color);
+                }
+            }
+        }
+    }
+}
+
+// -- Popup menu -----------------------------------------------------------------
+
+/// A page's context menu or `<select>` list, floating over the window. A press
+/// anywhere outside dismisses it. Rows do not take the keyboard focus.
+export component MenuLayer inherits Rectangle {
+    /// Where the page area starts in the window; menu positions are relative to it.
+    in property <length> origin-x;
+    in property <length> origin-y;
+
+    property <length> row-height: Tokens.target-min + Tokens.spacing-small;
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                BrowserLogic.menu-dismiss();
+            }
+        }
+    }
+
+    Raised {
+        width: min(max(BrowserLogic.menu-width, 180px), root.width - 8px);
+        height: min(BrowserLogic.menu-height, root.height - 8px);
+        x: max(4px, min(root.origin-x + BrowserLogic.menu-x, root.width - self.width - 4px));
+        y: max(4px, min(root.origin-y + BrowserLogic.menu-y, root.height - self.height - 4px));
+        clip: true;
+
+        Flickable {
+            VerticalLayout {
+                padding: Tokens.spacing-small;
+
+                for row[i] in BrowserLogic.menu-rows: Rectangle {
+                    height: row.separator ? Tokens.spacing-medium + Tokens.border-width : root.row-height;
+
+                    if row.separator: Separator {
+                        ground: Ground.raised;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    if !row.separator: Wash {
+                        ground: Ground.raised;
+                        border-radius: Tokens.corner-radius;
+                        highlighted: row.enabled && !row.heading && row-touch.has-hover;
+
+                        if row.checked: Icon {
+                            x: Tokens.spacing-small;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            source: TablerIcons.check;
+                            colorize: Tokens.accent;
+                        }
+
+                        Text {
+                            x: row.indented ? 26px : 24px;
+                            width: parent.width - self.x - Tokens.spacing-small;
+                            height: parent.height;
+                            text: row.label;
+                            color: row.heading ? Tokens.on(Ground.raised).text-secondary : (row.enabled ? Tokens.text-primary : Tokens.on(Ground.raised).text-disabled);
+                            font-size: Tokens.font-size-small;
+                            font-weight: row.heading ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        row-touch := TouchArea {
+                            enabled: row.enabled && !row.heading;
+                            mouse-cursor: pointer;
+                            clicked => { BrowserLogic.menu-activate(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dropdown menu for searching, switching, creating, renaming, and removing workspaces
+/// (ordered by most-recently used).

@@ -1,0 +1,158 @@
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
+import { ActionRow, ActionSheet, IconButton } from "@origiri-mobile/widgets.slint";
+
+/// A one-line text field: a pill with an optional leading icon and a placeholder.
+export component MobileField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <InputType> input-type: InputType.text;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted(string);
+    callback edited(string);
+    // Keys the text does not take first (Up / Down, Return).
+    callback key-pressed <=> input.key-pressed;
+
+    public function focus-and-select() {
+        input.focus();
+        input.select-all();
+    }
+
+    property <length> text-x: Metrics.spacing-lg + (root.has-icon ? Metrics.icon-sm + Metrics.spacing-sm : 0px);
+
+    height: Metrics.search-bar-height;
+    border-radius: self.height / 2;
+    background: Colors.foreground.with-alpha(0.06);
+    border-width: 1.5px;
+    border-color: input.has-focus ? Colors.primary : transparent;
+    forward-focus: input;
+
+    TouchArea {
+        clicked => { input.focus(); }
+    }
+
+    if root.has-icon: Icon {
+        x: Metrics.spacing-lg;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.icon-sm;
+        height: Metrics.icon-sm;
+        source: root.icon;
+        colorize: input.has-focus ? Colors.primary : Colors.muted;
+    }
+
+    input := TextInput {
+        x: root.text-x;
+        width: parent.width - self.x - Metrics.spacing-lg;
+        color: Colors.foreground;
+        font-size: Metrics.font-md;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.input-type;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+    }
+
+    if root.text == "" && !input.has-focus: Text {
+        x: root.text-x;
+        width: parent.width - self.x - Metrics.spacing-lg;
+        text: root.placeholder;
+        color: Colors.muted;
+        font-size: Metrics.font-md;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+/// A thin indeterminate bar while a page loads.
+export component LoadingBar inherits Rectangle {
+    height: 2px;
+    clip: true;
+    background: Colors.primary-container;
+
+    Rectangle {
+        width: parent.width * 0.3;
+        height: parent.height;
+        x: mod(animation-tick() / 1.1s, 1.0) * (parent.width * 1.3) - self.width;
+        background: Colors.primary;
+    }
+}
+
+// -- Bars -----------------------------------------------------------------------
+
+
+export component BrowserPage inherits Rectangle {
+    background: Colors.page-background;
+
+    // Keeps taps away from anything behind the page.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: Metrics.gutter;
+        spacing: Metrics.spacing-lg;
+        @children
+    }
+}
+
+/// The header of a browser page: its title and the page's own actions (the children).
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+
+    spacing: Metrics.spacing-sm;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-size: Metrics.font-subtitle;
+        font-weight: 600;
+        color: Colors.foreground;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
+}
+
+/// What a list page shows when it has nothing to list.
+export component EmptyNote inherits Text {
+    height: 160px;
+    color: Colors.muted;
+    font-size: Metrics.font-md;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+/// Opening a saved page somewhere else, or forgetting it (a long press on its row).
+export component LinkActions inherits ActionSheet {
+    in property <string> url;
+    callback open-in-new-tab(string);
+    callback remove(string);
+
+    title: root.url;
+
+    ActionRow {
+        text: "Open in new tab";
+        clicked => {
+            root.open-in-new-tab(root.url);
+            root.cancel();
+        }
+    }
+
+    ActionRow {
+        text: "Remove";
+        tint: Colors.danger;
+        clicked => {
+            root.remove(root.url);
+            root.cancel();
+        }
+    }
+}
+
+
+export component FieldLabel inherits Text {
+    color: Colors.muted;
+    font-size: Metrics.font-sm;
+    wrap: word-wrap;
+}
+

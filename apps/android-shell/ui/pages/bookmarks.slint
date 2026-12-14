@@ -1,0 +1,50 @@
+import { TablerIcons } from "@origiri-icons/icons.slint";
+import { Metrics, Colors } from "@origiri-mobile/tokens.slint";
+import { Card, Divider, ScrollView, SelectableRow } from "@origiri-mobile/widgets.slint";
+import { BookmarkItem, BrowserLogic } from "@nitium_shell";
+import { BrowserPage, PageHeader, MobileField, EmptyNote, LinkActions } from "../components/common.slint";
+
+export component BookmarksPage inherits Rectangle {
+    property <string> action-url;
+
+    BrowserPage {
+        PageHeader {
+            title: "Bookmarks";
+        }
+
+        MobileField {
+            placeholder: "Search bookmarks";
+            icon: TablerIcons.search;
+            has-icon: true;
+            text <=> BrowserLogic.bookmarks-filter;
+            edited(query) => { BrowserLogic.filter-bookmarks(query); }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                for item in BrowserLogic.bookmarks-list: SelectableRow {
+                    leading-icon: TablerIcons.star;
+                    label-text: item.title != "" ? item.title : item.url;
+                    long-press-enabled: true;
+                    clicked => { BrowserLogic.open-bookmark(item.url); }
+                    long-pressed => { root.action-url = item.url; }
+                }
+
+                if BrowserLogic.bookmarks-list.length == 0: EmptyNote {
+                    text: "No bookmarks yet.";
+                }
+            }
+        }
+    }
+
+    LinkActions {
+        open: root.action-url != "";
+        url: root.action-url;
+        cancel => { root.action-url = ""; }
+        open-in-new-tab(url) => { BrowserLogic.open-bookmark-new-tab(url); }
+        remove(url) => { BrowserLogic.remove-bookmark(url); }
+    }
+}
+

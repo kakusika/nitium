@@ -150,3 +150,103 @@ pub type EngineFactory = Box<
 >;
 
 pub use browser::{BrowserApp, BrowserHost};
+
+/// Window-level focus and dialog hooks implemented by every Slint shell (`AppWindow`).
+pub trait ShellWindow: slint::ComponentHandle + 'static {
+    fn invoke_focus_address(&self);
+    fn invoke_focus_content(&self);
+    fn invoke_show_dialog(&self);
+    fn invoke_show_color_picker(&self);
+    fn invoke_focus_find(&self);
+}
+
+/// Builds a [`BrowserHost`] bound to `app`, lets the caller attach platform-specific hooks via
+/// `configure_host`, installs [`BrowserApp`], wires window focus/dialog forwarding callbacks,
+/// and registers the WGPU rendering notifier.
+pub fn attach_window<W: ShellWindow>(
+    app: &W,
+    cli_args: Vec<String>,
+    engine_factory: EngineFactory,
+    configure_host: impl FnOnce(BrowserHost, slint::Weak<W>) -> BrowserHost,
+) -> std::rc::Rc<BrowserApp>
+where
+    for<'a> BrowserLogic<'a>: slint::Global<'a, W>,
+    for<'a> WebviewLogic<'a>: slint::Global<'a, W>,
+    for<'a> Tokens<'a>: slint::Global<'a, W>,
+{
+    let weak = app.as_weak();
+    let base_host = BrowserHost::new(
+        {
+            let weak = weak.clone();
+            move || weak.upgrade().map_or(1.0, |a| a.window().scale_factor())
+        },
+        {
+            let weak = weak.clone();
+            move || {
+                if let Some(a) = weak.upgrade() {
+                    a.window().request_redraw();
+                }
+            }
+        },
+    );
+    let host = configure_host(base_host, weak.clone());
+    let browser = BrowserApp::install(
+        host,
+        app.global::<BrowserLogic>(),
+        app.global::<WebviewLogic>(),
+        app.global::<Tokens>(),
+        cli_args,
+        engine_factory,
+    );
+
+    let logic = app.global::<BrowserLogic>();
+    {
+        let w = weak.clone();
+        logic.on_focus_address(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_focus_address();
+            }
+        });
+    }
+    {
+        let w = weak.clone();
+        logic.on_focus_content(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_focus_content();
+            }
+        });
+    }
+    {
+        let w = weak.clone();
+        logic.on_show_dialog(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_show_dialog();
+            }
+        });
+    }
+    {
+        let w = weak.clone();
+        logic.on_show_color_picker(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_show_color_picker();
+            }
+        });
+    }
+    {
+        let w = weak.clone();
+        logic.on_focus_find(move || {
+            if let Some(app) = w.upgrade() {
+                app.invoke_focus_find();
+            }
+        });
+    }
+
+    {
+        let browser = browser.clone();
+        let _ = app.window().set_rendering_notifier(move |rendering, api| {
+            browser.on_rendering_notifier(&rendering, api);
+        });
+    }
+
+    browser
+}

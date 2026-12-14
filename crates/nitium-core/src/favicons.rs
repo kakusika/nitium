@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -67,13 +66,7 @@ impl FaviconCache {
         match open_and_init(&path) {
             Ok(conn) => Self { conn: Some(conn) },
             Err(err) => {
-                let aside = storage::move_aside_corrupt(&path);
-                for suffix in ["-wal", "-shm"] {
-                    let sibling = storage::sibling_with_suffix(&path, suffix);
-                    if sibling.exists() {
-                        storage::move_aside_corrupt(&sibling);
-                    }
-                }
+                let aside = storage::move_aside_db(&path);
                 eprintln!(
                     "nitium-core: {} is corrupt ({err}); moving it to {}",
                     path.display(),
@@ -166,21 +159,11 @@ impl FaviconCache {
 }
 
 fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    crate::unix_now() as i64
 }
 
 fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
-    let mut conn = Connection::open(path)?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 5000;",
-    )?;
-    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version < SCHEMA_VERSION {
-        let tx = conn.transaction()?;
+    storage::open_sqlite(path, SCHEMA_VERSION, |tx, _| {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS favicons (
                  origin     TEXT PRIMARY KEY,
@@ -190,11 +173,8 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
                  updated_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_favicons_updated ON favicons(updated_at);",
-        )?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-    }
-    Ok(conn)
+        )
+    })
 }
 
 #[cfg(test)]
