@@ -1,8 +1,10 @@
 //! Volatile session state (`session.db`, SQLite WAL), scoped by workspace.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -11,7 +13,7 @@ use crate::profile::Profile;
 use crate::storage;
 
 pub const DEFAULT_WORKSPACE_ID: &str = "default";
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// A single saved tab with its URL, document title, and optional pinned home URL.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -154,6 +156,84 @@ impl Session {
     }
 }
 
+/// Records `workspace_id` as the most recently used workspace in `session.db`
+/// and returns its new monotonic millisecond timestamp.
+pub fn touch_workspace_used(profile: &Profile, workspace_id: &str) -> io::Result<i64> {
+    let path = profile.session_path();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let conn = open_and_init(&path).map_err(io::Error::other)?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let max_prev: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(last_used_at), 0) FROM workspace_state",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    let ts = now_ms.max(max_prev.saturating_add(1));
+    conn.execute(
+        "INSERT INTO workspace_state (workspace_id, active_index, last_used_at)
+         VALUES (?1, 0, ?2)
+         ON CONFLICT(workspace_id) DO UPDATE SET last_used_at = excluded.last_used_at",
+        params![workspace_id, ts],
+    )
+    .map_err(io::Error::other)?;
+    Ok(ts)
+}
+
+/// Loads `(workspace_id -> last_used_at)` timestamps from `session.db`.
+pub fn load_workspace_last_used(profile: &Profile) -> HashMap<String, i64> {
+    let path = profile.session_path();
+    if !path.exists() {
+        return HashMap::new();
+    }
+    let Ok(conn) = open_and_init(&path) else {
+        return HashMap::new();
+    };
+    let Ok(mut stmt) = conn.prepare("SELECT workspace_id, last_used_at FROM workspace_state")
+    else {
+        return HashMap::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    }) else {
+        return HashMap::new();
+    };
+    rows.flatten().collect()
+}
+
+/// Removes persisted session rows belonging to a deleted workspace.
+pub fn delete_workspace_state(profile: &Profile, workspace_id: &str) -> io::Result<()> {
+    let path = profile.session_path();
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut conn = open_and_init(&path).map_err(io::Error::other)?;
+    let tx = conn.transaction().map_err(io::Error::other)?;
+    tx.execute(
+        "DELETE FROM workspace_state WHERE workspace_id = ?1",
+        params![workspace_id],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "DELETE FROM tabs WHERE workspace_id = ?1",
+        params![workspace_id],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "DELETE FROM closed_tabs WHERE workspace_id = ?1",
+        params![workspace_id],
+    )
+    .map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)
+}
+
 fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
     conn.execute_batch(
@@ -166,30 +246,37 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
     let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version < SCHEMA_VERSION {
         let tx = conn.transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS workspace_state (
-                 workspace_id  TEXT PRIMARY KEY,
-                 active_index  INTEGER NOT NULL DEFAULT 0
-             );
+        if version == 0 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS workspace_state (
+                     workspace_id  TEXT PRIMARY KEY,
+                     active_index  INTEGER NOT NULL DEFAULT 0,
+                     last_used_at  INTEGER NOT NULL DEFAULT 0
+                 );
 
-             CREATE TABLE IF NOT EXISTS tabs (
-                 id               INTEGER PRIMARY KEY AUTOINCREMENT,
-                 workspace_id     TEXT NOT NULL,
-                 position         INTEGER NOT NULL,
-                 url              TEXT NOT NULL,
-                 title            TEXT NOT NULL DEFAULT '',
-                 pinned_home_url  TEXT,
-                 UNIQUE(workspace_id, position)
-             );
+                 CREATE TABLE IF NOT EXISTS tabs (
+                     id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                     workspace_id     TEXT NOT NULL,
+                     position         INTEGER NOT NULL,
+                     url              TEXT NOT NULL,
+                     title            TEXT NOT NULL DEFAULT '',
+                     pinned_home_url  TEXT,
+                     UNIQUE(workspace_id, position)
+                 );
 
-             CREATE TABLE IF NOT EXISTS closed_tabs (
-                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                 workspace_id  TEXT NOT NULL,
-                 position      INTEGER NOT NULL,
-                 url           TEXT NOT NULL,
-                 UNIQUE(workspace_id, position)
-             );",
-        )?;
+                 CREATE TABLE IF NOT EXISTS closed_tabs (
+                     id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                     workspace_id  TEXT NOT NULL,
+                     position      INTEGER NOT NULL,
+                     url           TEXT NOT NULL,
+                     UNIQUE(workspace_id, position)
+                 );",
+            )?;
+        } else if version == 1 {
+            tx.execute_batch(
+                "ALTER TABLE workspace_state ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
@@ -294,8 +381,9 @@ fn save_to_db(path: &Path, session: &Session) -> rusqlite::Result<()> {
     }
 
     tx.execute(
-        "INSERT OR REPLACE INTO workspace_state (workspace_id, active_index)
-         VALUES (?1, ?2)",
+        "INSERT INTO workspace_state (workspace_id, active_index)
+         VALUES (?1, ?2)
+         ON CONFLICT(workspace_id) DO UPDATE SET active_index = excluded.active_index",
         params![session.workspace_id, active_index as i64],
     )?;
 
@@ -428,7 +516,7 @@ mod tests {
             .expect("user_version");
 
         assert_eq!(mode.to_lowercase(), "wal");
-        assert_eq!(version, 1);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

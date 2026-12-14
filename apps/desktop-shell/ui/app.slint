@@ -52,12 +52,12 @@ global TabVisuals {
 
 /// One open page in the tab strip, on the window's ground: its loading state and
 /// title, a close button, and the accent underline when it is the active tab.
-/// Middle-click closes (or resets a pinned tab); right-click toggles pin.
+/// Middle-click closes (or resets a pinned tab); right-click opens the tab menu.
 component BrowserTab inherits Wash {
     in property <TabInfo> info;
     callback select();
     callback close();
-    callback toggle-pin();
+    callback open-menu(length, length);
 
     property <string> label: TabVisuals.label(root.info);
 
@@ -79,7 +79,7 @@ component BrowserTab inherits Wash {
                 } else if event.button == PointerEventButton.middle {
                     root.close();
                 } else if event.button == PointerEventButton.right {
-                    root.toggle-pin();
+                    root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
         }
@@ -146,12 +146,12 @@ component BrowserTab inherits Wash {
 
 /// One open page in the vertical sidebar, on the surface ground: icon, title,
 /// pin/close indicator, and a left accent bar when active.
-/// Left-click selects; middle-click closes (or resets pinned); right-click toggles pin.
+/// Left-click selects; middle-click closes (or resets pinned); right-click opens the tab menu.
 component SidebarTab inherits Wash {
     in property <TabInfo> info;
     callback select();
     callback close();
-    callback toggle-pin();
+    callback open-menu(length, length);
 
     property <string> label: TabVisuals.label(root.info);
 
@@ -175,7 +175,7 @@ component SidebarTab inherits Wash {
                 } else if event.button == PointerEventButton.middle {
                     root.close();
                 } else if event.button == PointerEventButton.right {
-                    root.toggle-pin();
+                    root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
         }
@@ -594,32 +594,42 @@ component MenuLayer inherits Rectangle {
     }
 }
 
-/// Dropdown menu for switching, creating, renaming, reordering, and removing workspaces.
+/// Dropdown menu for searching, switching, creating, renaming, and removing workspaces
+/// (ordered by most-recently used).
 component WorkspaceMenu inherits Rectangle {
     in property <length> anchor-x;
     in property <length> anchor-y;
     in property <length> anchor-width: 0px;
     callback close();
 
+    property <string> search-query: "";
     property <string> editing-id: "";
     property <string> editing-name: "";
 
     property <length> row-height: Tokens.control-height + Tokens.spacing-small;
+    property <length> search-height: Tokens.control-height + Tokens.spacing-small;
     property <length> sep-height: Tokens.spacing-small * 2 + Tokens.border-width;
+    property <int> visible-rows: max(1, BrowserLogic.workspaces.length);
     property <length> content-height: Tokens.spacing-small * 2
-        + BrowserLogic.workspaces.length * root.row-height
+        + root.search-height
+        + Tokens.spacing-small
+        + root.visible-rows * root.row-height
         + root.sep-height
         + root.row-height;
 
     function close-menu() {
         root.editing-id = "";
         root.editing-name = "";
+        root.search-query = "";
+        BrowserLogic.workspace-search-changed("");
         root.close();
     }
 
     init => {
         root.editing-id = "";
         root.editing-name = "";
+        root.search-query = "";
+        BrowserLogic.workspace-search-changed("");
     }
 
     TouchArea {
@@ -640,197 +650,387 @@ component WorkspaceMenu inherits Rectangle {
         // Swallows presses on the menu surface so they do not dismiss via the backdrop.
         TouchArea { }
 
-        Flickable {
-            VerticalLayout {
-                padding: Tokens.spacing-small;
+        VerticalLayout {
+            padding: Tokens.spacing-small;
+            spacing: Tokens.spacing-small;
 
-                for ws[idx] in BrowserLogic.workspaces: Wash {
-                    height: root.row-height;
-                    ground: Ground.raised;
-                    border-radius: Tokens.corner-radius;
-                    selected: ws.active;
-                    highlighted: root.editing-id != ws.id && !ws.active && ws-touch.has-hover;
+            // Search box (auto-focused on open).
+            TextField {
+                height: Tokens.control-height;
+                text <=> root.search-query;
+                placeholder-text: "Search workspaces...";
+                init => { self.focus(); }
+                edited => { BrowserLogic.workspace-search-changed(self.text); }
+                accepted => {
+                    BrowserLogic.workspace-search-accept(self.text);
+                    root.close-menu();
+                }
+            }
 
-                    ws-touch := TouchArea {
-                        enabled: root.editing-id != ws.id;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            BrowserLogic.select-workspace(ws.id);
-                            root.close-menu();
-                        }
-                    }
+            Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                content-height: ws-list.preferred-height;
 
-                    if root.editing-id == ws.id: HorizontalLayout {
-                        padding-left: Tokens.spacing-small;
-                        padding-right: Tokens.spacing-small;
-                        spacing: Tokens.spacing-small;
+                ws-list := VerticalLayout {
+                    width: parent.width;
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            TextField {
-                                text <=> root.editing-name;
-                                placeholder-text: "Workspace name";
-                                init => {
-                                    self.focus();
-                                    self.select-all();
-                                }
-                                accepted => {
-                                    BrowserLogic.rename-workspace(ws.id, root.editing-name);
-                                    root.editing-id = "";
-                                }
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                ground: Ground.raised;
-                                size: Tokens.target-min;
-                                icon-size: 12px;
-                                icon: TablerIcons.check;
-                                accessible-label: "Confirm rename";
-                                clicked => {
-                                    BrowserLogic.rename-workspace(ws.id, root.editing-name);
-                                    root.editing-id = "";
-                                }
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                ground: Ground.raised;
-                                size: Tokens.target-min;
-                                icon-size: 12px;
-                                icon: TablerIcons.x;
-                                accessible-label: "Cancel rename";
-                                clicked => { root.editing-id = ""; }
-                            }
-                        }
-                    }
-
-                    if root.editing-id != ws.id: HorizontalLayout {
-                        padding-left: Tokens.spacing-medium;
-                        padding-right: Tokens.spacing-small;
-                        spacing: 2px;
-
+                    if BrowserLogic.workspaces.length == 0: Rectangle {
+                        height: root.row-height;
                         Text {
-                            horizontal-stretch: 1;
-                            text: ws.name;
-                            color: ws.active ? Tokens.accent : Tokens.text-primary;
-                            font-size: Tokens.font-size-small;
-                            font-weight: ws.active ? 600 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        Text {
-                            text: "\{ws.tab-count}";
+                            x: Tokens.spacing-medium;
+                            width: parent.width - Tokens.spacing-medium * 2;
+                            height: parent.height;
+                            text: "No matching workspaces";
                             color: Tokens.on(Ground.raised).text-secondary;
                             font-size: Tokens.font-size-small;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
+                    }
 
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                ground: Ground.raised;
-                                size: Tokens.target-min;
-                                icon-size: 12px;
-                                icon: TablerIcons.chevron-up;
-                                enabled: idx > 0;
-                                accessible-label: "Move workspace up";
-                                clicked => { BrowserLogic.move-workspace(ws.id, -1); }
+                    for ws in BrowserLogic.workspaces: Wash {
+                        height: root.row-height;
+                        ground: Ground.raised;
+                        border-radius: Tokens.corner-radius;
+                        selected: ws.active;
+                        highlighted: root.editing-id != ws.id && !ws.active && ws-touch.has-hover;
+
+                        ws-touch := TouchArea {
+                            enabled: root.editing-id != ws.id;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                BrowserLogic.select-workspace(ws.id);
+                                root.close-menu();
                             }
                         }
 
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                ground: Ground.raised;
-                                size: Tokens.target-min;
-                                icon-size: 12px;
-                                icon: TablerIcons.chevron-down;
-                                enabled: idx + 1 < BrowserLogic.workspaces.length;
-                                accessible-label: "Move workspace down";
-                                clicked => { BrowserLogic.move-workspace(ws.id, 1); }
-                            }
-                        }
+                        if root.editing-id == ws.id: HorizontalLayout {
+                            padding-left: Tokens.spacing-small;
+                            padding-right: Tokens.spacing-small;
+                            spacing: Tokens.spacing-small;
 
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                ground: Ground.raised;
-                                size: Tokens.target-min;
-                                icon-size: 12px;
-                                icon: TablerIcons.pencil;
-                                accessible-label: "Rename workspace";
-                                clicked => {
-                                    root.editing-id = ws.id;
-                                    root.editing-name = ws.name;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                TextField {
+                                    text <=> root.editing-name;
+                                    placeholder-text: "Workspace name";
+                                    init => {
+                                        self.focus();
+                                        self.select-all();
+                                    }
+                                    accepted => {
+                                        BrowserLogic.rename-workspace(ws.id, root.editing-name);
+                                        root.editing-id = "";
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.check;
+                                    accessible-label: "Confirm rename";
+                                    clicked => {
+                                        BrowserLogic.rename-workspace(ws.id, root.editing-name);
+                                        root.editing-id = "";
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.x;
+                                    accessible-label: "Cancel rename";
+                                    clicked => { root.editing-id = ""; }
                                 }
                             }
                         }
 
-                        if BrowserLogic.workspaces.length > 1: VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                ground: Ground.raised;
-                                size: Tokens.target-min;
-                                icon-size: 12px;
-                                icon: TablerIcons.x;
-                                accessible-label: "Remove workspace";
-                                clicked => { BrowserLogic.remove-workspace(ws.id); }
+                        if root.editing-id != ws.id: HorizontalLayout {
+                            padding-left: Tokens.spacing-medium;
+                            padding-right: Tokens.spacing-small;
+                            spacing: 2px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ws.name;
+                                color: ws.active ? Tokens.accent : Tokens.text-primary;
+                                font-size: Tokens.font-size-small;
+                                font-weight: ws.active ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: "\{ws.tab-count}";
+                                color: Tokens.on(Ground.raised).text-secondary;
+                                font-size: Tokens.font-size-small;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.pencil;
+                                    accessible-label: "Rename workspace";
+                                    clicked => {
+                                        root.editing-id = ws.id;
+                                        root.editing-name = ws.name;
+                                    }
+                                }
+                            }
+
+                            if BrowserLogic.workspaces.length > 1 || root.search-query != "": VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.raised;
+                                    size: Tokens.target-min;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.x;
+                                    accessible-label: "Remove workspace";
+                                    clicked => { BrowserLogic.remove-workspace(ws.id); }
+                                }
                             }
                         }
                     }
-                }
 
-                Rectangle {
-                    height: root.sep-height;
-                    Separator {
+                    Rectangle {
+                        height: root.sep-height;
+                        Separator {
+                            ground: Ground.raised;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+
+                    Wash {
+                        height: root.row-height;
                         ground: Ground.raised;
-                        y: (parent.height - self.height) / 2;
-                    }
-                }
+                        border-radius: Tokens.corner-radius;
+                        highlighted: new-touch.has-hover;
 
-                Wash {
-                    height: root.row-height;
-                    ground: Ground.raised;
-                    border-radius: Tokens.corner-radius;
-                    highlighted: new-touch.has-hover;
-
-                    new-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            BrowserLogic.create-workspace("");
-                            root.close-menu();
-                        }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: Tokens.spacing-medium;
-                        padding-right: Tokens.spacing-medium;
-                        spacing: Tokens.spacing-small;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                width: 14px;
-                                height: 14px;
-                                source: TablerIcons.plus;
-                                colorize: Tokens.on(Ground.raised).text-secondary;
+                        new-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                BrowserLogic.create-workspace(root.search-query);
+                                root.close-menu();
                             }
                         }
 
-                        Text {
-                            horizontal-stretch: 1;
-                            text: "New workspace";
-                            color: Tokens.text-primary;
-                            font-size: Tokens.font-size-small;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            padding-left: Tokens.spacing-medium;
+                            padding-right: Tokens.spacing-medium;
+                            spacing: Tokens.spacing-small;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    width: 14px;
+                                    height: 14px;
+                                    source: TablerIcons.plus;
+                                    colorize: Tokens.on(Ground.raised).text-secondary;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.search-query != "" ? "New workspace \"\{root.search-query}\"" : "New workspace";
+                                color: Tokens.text-primary;
+                                font-size: Tokens.font-size-small;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Right-click context menu for a browser tab (horizontal strip or vertical sidebar).
+component TabContextMenu inherits Rectangle {
+    in property <TabInfo> tab;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback close();
+
+    property <length> row-height: Tokens.target-min + Tokens.spacing-small;
+    property <length> sep-height: Tokens.spacing-medium + Tokens.border-width;
+    property <bool> can-pin: root.tab.pinned
+        || (root.tab.url != "" && root.tab.url != "about:blank");
+    property <bool> can-close-others: BrowserLogic.tabs.length > 1;
+    property <length> content-height: Tokens.spacing-small * 2
+        + root.row-height * 5
+        + root.sep-height;
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+
+    Raised {
+        width: 210px;
+        height: min(root.content-height, root.height - 8px);
+        x: max(4px, min(root.anchor-x, root.width - self.width - 4px));
+        y: max(4px, min(root.anchor-y, root.height - self.height - 4px));
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: Tokens.spacing-small;
+
+            // Pin / Unpin tab
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: root.can-pin && pin-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: root.tab.pinned ? "Unpin tab" : "Pin tab";
+                    color: root.can-pin ? Tokens.text-primary : Tokens.on(Ground.raised).text-disabled;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                pin-touch := TouchArea {
+                    enabled: root.can-pin;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.toggle-pin-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            // Reload
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: reload-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Reload";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                reload-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.reload-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            // Duplicate tab
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: dup-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Duplicate tab";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                dup-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.duplicate-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: root.sep-height;
+                Separator {
+                    ground: Ground.raised;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
+            // Close tab / Reset to pinned URL
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: close-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: root.tab.pinned ? "Reset to pinned URL" : "Close tab";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                close-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.close-tab(root.tab.id);
+                        root.close();
+                    }
+                }
+            }
+
+            // Close other tabs
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: root.can-close-others && others-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Close other tabs";
+                    color: root.can-close-others ? Tokens.text-primary : Tokens.on(Ground.raised).text-disabled;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                others-touch := TouchArea {
+                    enabled: root.can-close-others;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        BrowserLogic.close-other-tabs(root.tab.id);
+                        root.close();
                     }
                 }
             }
@@ -851,6 +1051,10 @@ export component AppWindow inherits Window {
     property <bool> vertical-mode: BrowserLogic.settings-tab-bar-layout == "vertical";
     property <length> sidebar-width: 248px;
     property <bool> workspace-menu-open: false;
+    property <bool> tab-menu-open: false;
+    property <length> tab-menu-x: 0px;
+    property <length> tab-menu-y: 0px;
+    property <TabInfo> tab-menu-tab;
 
     /// Focuses the address bar and selects its text (Ctrl+L).
     public function focus-address() {
@@ -897,8 +1101,13 @@ export component AppWindow inherits Window {
         // Shortcuts are decided before the focused element (address bar or
         // page) sees the key, so they work regardless of where focus is.
         capture-key-pressed(event) => {
+            if root.tab-menu-open && event.text == Key.Escape {
+                root.tab-menu-open = false;
+                return accept;
+            }
             if root.workspace-menu-open && event.text == Key.Escape {
                 root.workspace-menu-open = false;
+                BrowserLogic.workspace-search-changed("");
                 return accept;
             }
             if BrowserLogic.shortcut(event) {
@@ -1086,7 +1295,12 @@ export component AppWindow inherits Window {
                                     info: tab;
                                     select => { BrowserLogic.select-tab(tab.id); }
                                     close => { BrowserLogic.close-tab(tab.id); }
-                                    toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                                    open-menu(mx, my) => {
+                                        root.tab-menu-tab = tab;
+                                        root.tab-menu-x = mx;
+                                        root.tab-menu-y = my;
+                                        root.tab-menu-open = true;
+                                    }
                                 }
                             }
                         }
@@ -1118,7 +1332,12 @@ export component AppWindow inherits Window {
                                             info: tab;
                                             select => { BrowserLogic.select-tab(tab.id); }
                                             close => { BrowserLogic.close-tab(tab.id); }
-                                            toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                                            open-menu(mx, my) => {
+                                                root.tab-menu-tab = tab;
+                                                root.tab-menu-x = mx;
+                                                root.tab-menu-y = my;
+                                                root.tab-menu-open = true;
+                                            }
                                         }
                                     }
                                 }
@@ -1326,7 +1545,12 @@ export component AppWindow inherits Window {
                             info: tab;
                             select => { BrowserLogic.select-tab(tab.id); }
                             close => { BrowserLogic.close-tab(tab.id); }
-                            toggle-pin => { BrowserLogic.toggle-pin-tab(tab.id); }
+                            open-menu(mx, my) => {
+                                root.tab-menu-tab = tab;
+                                root.tab-menu-x = mx;
+                                root.tab-menu-y = my;
+                                root.tab-menu-open = true;
+                            }
                         }
 
                         VerticalLayout {
@@ -1602,6 +1826,17 @@ export component AppWindow inherits Window {
             : (workspace-button.absolute-position.y + workspace-button.height)) + 2px;
         anchor-width: root.vertical-mode ? sidebar-workspace-button.width : workspace-button.width;
         close => { root.workspace-menu-open = false; }
+    }
+
+    if root.tab-menu-open: TabContextMenu {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        tab: root.tab-menu-tab;
+        anchor-x: root.tab-menu-x;
+        anchor-y: root.tab-menu-y;
+        close => { root.tab-menu-open = false; }
     }
 
     if BrowserLogic.menu-visible: MenuLayer {

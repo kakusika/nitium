@@ -84,11 +84,15 @@ export global BrowserLogic {
     callback select-tab(int);
     callback toggle-pin-tab(int);
     callback toggle-pin-active-tab();
+    callback reload-tab(int);
+    callback duplicate-tab(int);
+    callback close-other-tabs(int);
     callback select-workspace(string);
     callback create-workspace(string);
     callback rename-workspace(string, string);
-    callback move-workspace(string, int);
     callback remove-workspace(string);
+    callback workspace-search-changed(string);
+    callback workspace-search-accept(string);
     callback toggle-sidebar();
     callback navigate(string);
     callback back();

@@ -1,19 +1,20 @@
 //! Workspaces: named collections of pinned bookmarks/folders and active selection,
-//! persisted as `<profile>/workspaces/<id>.tmt` with ordering in `<profile>/workspaces.ctmt`.
+//! persisted as `<profile>/workspaces/<id>.tmt` and ordered by most-recent use in `session.db`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tomet_ast::{Block, Document, Element, Inline, PlainValue, Tuple, Value};
 
 use crate::input::{is_pinnable_url, without_fragment};
+use crate::notes::generate_note_id;
 use crate::profile::Profile;
-use crate::session::DEFAULT_WORKSPACE_ID;
+use crate::session::{self, DEFAULT_WORKSPACE_ID};
 use crate::storage;
 
 const FILE_HEADER: &str = "::kind(nitium.workspace, version: \"0.1.0\")";
-const INDEX_HEADER: &str = "::kind(nitium.workspaces, version: \"0.1.0\")";
 
 /// An entry in a workspace's pinned tree: either a bookmark or a folder of child nodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,9 +142,9 @@ impl Workspaces {
         Self::default()
     }
 
-    /// Loads workspaces from `<profile>/workspaces/*.tmt`, ordered according to
-    /// `<profile>/workspaces.ctmt` (with unlisted workspaces appended alphabetically by `id`).
-    /// Corrupt `.tmt` or `workspaces.ctmt` files are moved aside to `.corrupt`.
+    /// Loads workspaces from `<profile>/workspaces/*.tmt`, ordered by most-recently-used
+    /// timestamp from `session.db` (ties broken by case-insensitive display name, then ID).
+    /// Corrupt `.tmt` files are moved aside to `.corrupt`.
     /// Falls back to `Self::default()` if the directory is missing or contains no valid workspaces.
     pub fn load(profile: &Profile) -> Self {
         let dir = profile.workspaces_dir();
@@ -196,19 +197,21 @@ impl Workspaces {
             return Self::default();
         }
 
-        let order = load_workspace_order(profile);
-        let rank: HashMap<&str, usize> = order
+        let last_used = session::load_workspace_last_used(profile);
+        let any_used = loaded
             .iter()
-            .enumerate()
-            .map(|(idx, id)| (id.as_str(), idx))
-            .collect();
+            .any(|w| last_used.get(&w.id).copied().unwrap_or(0) > 0);
         loaded.sort_by(|a, b| {
-            let ra = rank.get(a.id.as_str()).copied().unwrap_or(usize::MAX);
-            let rb = rank.get(b.id.as_str()).copied().unwrap_or(usize::MAX);
-            ra.cmp(&rb).then_with(|| a.id.cmp(&b.id))
+            let ta = last_used.get(&a.id).copied().unwrap_or(0);
+            let tb = last_used.get(&b.id).copied().unwrap_or(0);
+            tb.cmp(&ta)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
         });
 
-        let active_id = if loaded.iter().any(|w| w.id == DEFAULT_WORKSPACE_ID) {
+        let active_id = if any_used {
+            loaded[0].id.clone()
+        } else if loaded.iter().any(|w| w.id == DEFAULT_WORKSPACE_ID) {
             DEFAULT_WORKSPACE_ID.to_string()
         } else {
             loaded[0].id.clone()
@@ -218,35 +221,6 @@ impl Workspaces {
             items: loaded,
             active_id,
         }
-    }
-
-    /// Saves the workspace ordering to `<profile>/workspaces.ctmt`, preserving
-    /// user comments and formatting when an existing valid `.ctmt` file is present.
-    pub fn save_order(&self, profile: &Profile) -> io::Result<()> {
-        let ids = self
-            .items
-            .iter()
-            .map(|ws| cotomet::Value::Scalar(cotomet::Scalar::Text(ws.id.clone())));
-        let scope = cotomet::Scope::from_entries([(
-            "order".to_string(),
-            cotomet::Member::Value(cotomet::Value::Tuple(cotomet::Tuple::from_unnamed(ids))),
-        )]);
-
-        let path = profile.workspaces_path();
-        let rendered = if let Ok(existing) = fs::read_to_string(&path)
-            && let Ok(mut doc) = cotomet::edit::Document::parse(&existing)
-            && doc.apply_scope(&scope).is_ok()
-        {
-            let mut text = doc.as_str().to_string();
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text
-        } else {
-            format!("{INDEX_HEADER}\n\n{}\n", cotomet::print_scope(&scope))
-        };
-
-        storage::save_text(&path, &rendered)
     }
 
     /// Saves a single workspace `id` as `<profile>/workspaces/<id>.tmt`.
@@ -298,7 +272,8 @@ impl Workspaces {
     }
 
     /// Creates a new workspace with `name` (or `"Workspace N"` when blank),
-    /// assigns a unique slug ID, appends it to the list, and returns it.
+    /// assigns an immutable timestamp ID (`YYYYMMDD-HHMMSS-<4hex>`), inserts it
+    /// at the front (most recently used), and returns it.
     pub fn create(&mut self, name: &str) -> &Workspace {
         let trimmed = name.trim();
         let display_name = if trimmed.is_empty() {
@@ -306,17 +281,21 @@ impl Workspaces {
         } else {
             trimmed.to_string()
         };
-        let id = self.unique_slug(&display_name);
-        self.items.push(Workspace {
-            id,
-            name: display_name,
-            icon: None,
-            color: None,
-            items: Vec::new(),
-        });
-        self.items
-            .last()
-            .expect("items is non-empty immediately after push")
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let id = generate_note_id(now_unix, |candidate| self.has_id(candidate));
+        self.items.insert(
+            0,
+            Workspace {
+                id,
+                name: display_name,
+                icon: None,
+                color: None,
+                items: Vec::new(),
+            },
+        );
+        &self.items[0]
     }
 
     /// Renames workspace `id` to the trimmed `name` if non-empty.
@@ -348,28 +327,16 @@ impl Workspaces {
         Some(self.active_id.clone())
     }
 
-    /// Selects workspace `id` as active if it exists.
+    /// Selects workspace `id` as active if it exists and promotes it to the front (MRU).
     pub fn select(&mut self, id: &str) -> bool {
-        if self.items.iter().any(|w| w.id == id) {
-            self.active_id = id.to_string();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Moves workspace `id` by `delta` positions (clamped to list bounds).
-    /// Returns `true` if the workspace order changed.
-    pub fn move_by(&mut self, id: &str, delta: isize) -> bool {
         let Some(index) = self.items.iter().position(|w| w.id == id) else {
             return false;
         };
-        let target = (index as isize + delta).clamp(0, (self.items.len() - 1) as isize) as usize;
-        if target == index {
-            return false;
+        if index != 0 {
+            let item = self.items.remove(index);
+            self.items.insert(0, item);
         }
-        let item = self.items.remove(index);
-        self.items.insert(target, item);
+        self.active_id = id.to_string();
         true
     }
 
@@ -395,64 +362,9 @@ impl Workspaces {
         }
     }
 
-    fn unique_slug(&self, name: &str) -> String {
-        let base = slugify(name);
-        if !base.is_empty() && !self.has_id(&base) {
-            return base;
-        }
-        let prefix = if base.is_empty() { "workspace" } else { &base };
-        let mut suffix = if base.is_empty() { 1usize } else { 2usize };
-        loop {
-            let candidate = format!("{prefix}-{suffix}");
-            if !self.has_id(&candidate) {
-                return candidate;
-            }
-            suffix += 1;
-        }
-    }
-
     fn has_id(&self, id: &str) -> bool {
         self.items.iter().any(|w| w.id == id)
     }
-}
-
-fn load_workspace_order(profile: &Profile) -> Vec<String> {
-    let path = profile.workspaces_path();
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(err) => {
-            eprintln!("nitium-core: cannot read {}: {err}", path.display());
-            return Vec::new();
-        }
-    };
-
-    let doc = match cotomet::parse_document(&text) {
-        Ok(doc) => doc,
-        Err(err) => {
-            let aside = storage::move_aside_corrupt(&path);
-            eprintln!(
-                "nitium-core: {} is corrupt ({err}); moving it to {}",
-                path.display(),
-                aside.display()
-            );
-            return Vec::new();
-        }
-    };
-
-    let Some(tuple) = doc.body.get_value("order").and_then(cotomet::Value::as_tuple) else {
-        return Vec::new();
-    };
-
-    let mut order = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in tuple.unnamed().filter_map(cotomet::Value::as_str) {
-        let id = raw.trim();
-        if !id.is_empty() && seen.insert(id.to_string()) {
-            order.push(id.to_string());
-        }
-    }
-    order
 }
 
 /// Encodes a [`Workspace`] as a Tomet (`.tmt`) document without `{}` blocks.
@@ -659,21 +571,6 @@ fn value_as_trimmed_string(val: &Value) -> Option<String> {
     }
 }
 
-fn slugify(name: &str) -> String {
-    let mut slug = String::new();
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    slug
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,35 +589,30 @@ mod tests {
     }
 
     #[test]
-    fn create_generates_slug_and_handles_blank_and_collisions() {
+    fn create_generates_timestamp_id_and_handles_blank_and_collisions() {
         let mut ws = Workspaces::new();
 
-        let work = ws.create("  My Work!  ");
-        assert_eq!(work.name, "My Work!");
-        assert_eq!(work.id, "my-work");
+        let work_id = ws.create("  My Work!  ").id.clone();
+        assert_eq!(ws.get(&work_id).unwrap().name, "My Work!");
+        assert!(crate::notes::is_valid_note_id(&work_id));
 
-        // Duplicate name gets numeric suffix.
-        let work_dup = ws.create("My Work!");
-        assert_eq!(work_dup.id, "my-work-2");
-
-        // Collision with Default gets suffix.
-        let default_dup = ws.create("Default");
-        assert_eq!(default_dup.id, "default-2");
+        // Duplicate name gets a distinct immutable ID.
+        let work_dup_id = ws.create("My Work!").id.clone();
+        assert_ne!(work_dup_id, work_id);
+        assert!(crate::notes::is_valid_note_id(&work_dup_id));
 
         // Empty/whitespace name generates "Workspace N".
-        let auto1 = ws.create("   ");
-        assert_eq!(auto1.name, "Workspace 1");
-        assert_eq!(auto1.id, "workspace-1");
+        let auto1_id = ws.create("   ").id.clone();
+        assert_eq!(ws.get(&auto1_id).unwrap().name, "Workspace 1");
 
-        // Non-ASCII / punctuation-only name falls back to workspace-N id.
-        let non_ascii = ws.create("仕事");
-        assert_eq!(non_ascii.name, "仕事");
-        assert_eq!(non_ascii.id, "workspace-2");
+        // Non-ASCII name works with an immutable ASCII ID.
+        let non_ascii_id = ws.create("仕事").id.clone();
+        assert_eq!(ws.get(&non_ascii_id).unwrap().name, "仕事");
+        assert!(crate::notes::is_valid_note_id(&non_ascii_id));
 
         // Next blank name picks next unused Workspace N.
-        let auto2 = ws.create("");
-        assert_eq!(auto2.name, "Workspace 2");
-        assert_eq!(auto2.id, "workspace-2-2");
+        let auto2_id = ws.create("").id.clone();
+        assert_eq!(ws.get(&auto2_id).unwrap().name, "Workspace 2");
 
         assert_eq!(ws.active_id(), DEFAULT_WORKSPACE_ID);
     }
@@ -737,20 +629,22 @@ mod tests {
     }
 
     #[test]
-    fn select_and_relative_navigation_wrap_around() {
+    fn select_promotes_to_front_and_relative_navigation_wraps_around() {
         let mut ws = Workspaces::new();
         let b = ws.create("Beta").id.clone();
         let c = ws.create("Gamma").id.clone();
+        // Items are [c, b, default] because create inserts at front.
 
         assert!(!ws.select("unknown"));
         assert_eq!(ws.active_id(), DEFAULT_WORKSPACE_ID);
-        assert_eq!(ws.relative_id(-1), Some(c.as_str()));
-        assert_eq!(ws.relative_id(1), Some(b.as_str()));
-
-        assert!(ws.select(&c));
-        assert_eq!(ws.active_index(), 2);
-        assert_eq!(ws.relative_id(1), Some(DEFAULT_WORKSPACE_ID));
+        assert_eq!(ws.relative_id(1), Some(c.as_str()));
         assert_eq!(ws.relative_id(-1), Some(b.as_str()));
+
+        // Selecting promotes `c` to index 0.
+        assert!(ws.select(&c));
+        assert_eq!(ws.active_index(), 0);
+        assert_eq!(ws.relative_id(1), Some(b.as_str()));
+        assert_eq!(ws.relative_id(-1), Some(DEFAULT_WORKSPACE_ID));
     }
 
     #[test]
@@ -767,7 +661,7 @@ mod tests {
         assert_eq!(ws.remove(&c), Some(b.clone()));
         assert_eq!(ws.active_id(), b);
 
-        // Removing active at end falls back to left neighbour.
+        // Removing active falls back to remaining workspace.
         assert_eq!(ws.remove(&b), Some(DEFAULT_WORKSPACE_ID.to_string()));
         assert_eq!(ws.active_id(), DEFAULT_WORKSPACE_ID);
         assert_eq!(ws.list().len(), 1);
@@ -775,7 +669,7 @@ mod tests {
         // Cannot remove the last remaining workspace.
         assert_eq!(ws.remove(DEFAULT_WORKSPACE_ID), None);
 
-        // Removing active at index 0 picks right neighbour.
+        // Removing active picks the remaining workspace.
         let next = ws.create("Next").id.clone();
         assert_eq!(ws.remove(DEFAULT_WORKSPACE_ID), Some(next.clone()));
         assert_eq!(ws.active_id(), next);
@@ -898,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn load_sorts_by_workspaces_ctmt_and_alphabetically_moves_corrupt_aside_and_saves_deletes() {
+    fn load_sorts_by_mru_then_name_moves_corrupt_aside_and_saves_deletes() {
         let profile = Profile::from_dir(scratch_dir("workspaces-io"));
 
         let mut ws = Workspaces::new();
@@ -912,7 +806,10 @@ mod tests {
             .expect("save default");
         ws.save_workspace(&profile, &dev_id).expect("save dev");
         ws.save_workspace(&profile, &alpha_id).expect("save alpha");
-        ws.save_order(&profile).expect("save order");
+
+        // Record MRU order: alpha -> dev (most recent).
+        session::touch_workspace_used(&profile, &alpha_id).expect("touch alpha");
+        session::touch_workspace_used(&profile, &dev_id).expect("touch dev");
 
         // Write a corrupt `.tmt` file (unclosed `[` content).
         let corrupt_path = profile.workspace_path("broken");
@@ -922,24 +819,24 @@ mod tests {
 
         let loaded = Workspaces::load(&profile);
         let ids: Vec<&str> = loaded.list().iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids, vec![DEFAULT_WORKSPACE_ID, "dev", "alpha"]);
-        assert_eq!(loaded.active_id(), DEFAULT_WORKSPACE_ID);
+        assert_eq!(ids, vec![dev_id.as_str(), alpha_id.as_str(), DEFAULT_WORKSPACE_ID]);
+        assert_eq!(loaded.active_id(), dev_id);
         assert_eq!(
-            loaded.get("dev").unwrap().pinned_urls(),
+            loaded.get(&dev_id).unwrap().pinned_urls(),
             vec!["https://rust-lang.org/"]
         );
 
         assert!(!corrupt_path.exists());
         assert!(profile.workspaces_dir().join("broken.tmt.corrupt").exists());
 
-        Workspaces::delete_workspace_file(&profile, "alpha").expect("delete alpha");
-        assert!(!profile.workspace_path("alpha").exists());
+        Workspaces::delete_workspace_file(&profile, &alpha_id).expect("delete alpha");
+        assert!(!profile.workspace_path(&alpha_id).exists());
         // Deleting again succeeds (NotFound -> Ok).
-        Workspaces::delete_workspace_file(&profile, "alpha").expect("delete missing");
+        Workspaces::delete_workspace_file(&profile, &alpha_id).expect("delete missing");
     }
 
     #[test]
-    fn load_missing_dir_returns_default_and_non_default_active_picks_first() {
+    fn load_missing_dir_returns_default_and_untouched_sorts_by_name() {
         let missing_profile = Profile::from_dir(scratch_dir("workspaces-missing").join("nope"));
         assert_eq!(Workspaces::load(&missing_profile), Workspaces::default());
 
@@ -950,74 +847,16 @@ mod tests {
         ws.remove(DEFAULT_WORKSPACE_ID);
         ws.save_workspace(&profile, &beta).expect("save beta");
         ws.save_workspace(&profile, &alpha).expect("save alpha");
-        ws.save_order(&profile).expect("save order");
 
         let loaded = Workspaces::load(&profile);
         let ids: Vec<&str> = loaded.list().iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids, vec!["beta", "alpha"]);
-        assert_eq!(loaded.active_id(), "beta");
+        assert_eq!(ids, vec![alpha.as_str(), beta.as_str()]);
+        assert_eq!(loaded.active_id(), alpha);
 
         let fallback_name = parse_workspace_tmt("custom", "::meta(name: \"  \")\n").unwrap();
         assert_eq!(fallback_name.name, "custom");
         let no_meta = parse_workspace_tmt("bare", "").unwrap();
         assert_eq!(no_meta.name, "bare");
-    }
-
-    #[test]
-    fn workspaces_ctmt_order_round_trip_unlisted_unknown_comments_and_corrupt() {
-        let profile = Profile::from_dir(scratch_dir("workspaces-ctmt-order"));
-
-        let mut ws = Workspaces::new();
-        let dev = ws.create("Dev").id.clone();
-        let research = ws.create("Research").id.clone();
-        ws.save_workspace(&profile, DEFAULT_WORKSPACE_ID)
-            .expect("save default");
-        ws.save_workspace(&profile, &dev).expect("save dev");
-        ws.save_workspace(&profile, &research)
-            .expect("save research");
-        ws.save_order(&profile).expect("save order");
-
-        let saved_ctmt = fs::read_to_string(profile.workspaces_path()).expect("read workspaces.ctmt");
-        assert!(saved_ctmt.starts_with(INDEX_HEADER));
-        assert!(saved_ctmt.contains("order: (default, dev, research)"));
-
-        // Round-trip preserves order.
-        let loaded = Workspaces::load(&profile);
-        let ids: Vec<&str> = loaded.list().iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids, vec!["default", "dev", "research"]);
-
-        // Add unlisted `.tmt` files and hand-edit `workspaces.ctmt` with unknown IDs,
-        // duplicates, blanks, and a user comment.
-        let mut extra = Workspaces::new();
-        let zebra = extra.create("Zebra").id.clone();
-        let alpha = extra.create("Alpha").id.clone();
-        extra.save_workspace(&profile, &zebra).expect("save zebra");
-        extra.save_workspace(&profile, &alpha).expect("save alpha");
-
-        let hand_edited = format!(
-            "{INDEX_HEADER}\n\n// Keep my custom workspace ordering\norder: (research, ghost, \"  \", research, default)\n"
-        );
-        fs::write(profile.workspaces_path(), hand_edited).expect("write hand-edited");
-
-        let loaded_hand = Workspaces::load(&profile);
-        let ids_hand: Vec<&str> = loaded_hand.list().iter().map(|w| w.id.as_str()).collect();
-        // Listed IDs first in sequence (`ghost` ignored), unlisted `.tmt` follow alphabetically.
-        assert_eq!(ids_hand, vec!["research", "default", "alpha", "dev", "zebra"]);
-
-        // Saving order preserves the user comment in `workspaces.ctmt`.
-        loaded_hand.save_order(&profile).expect("resave order");
-        let after_save = fs::read_to_string(profile.workspaces_path()).expect("read after save");
-        assert!(after_save.contains("// Keep my custom workspace ordering"));
-        assert!(after_save.contains("order: (research, default, alpha, dev, zebra)"));
-        assert!(after_save.ends_with('\n'));
-
-        // Corrupt `workspaces.ctmt` is moved aside to `.corrupt` and falls back to alphabetical.
-        fs::write(profile.workspaces_path(), "order: (\n").expect("write corrupt ctmt");
-        let loaded_corrupt = Workspaces::load(&profile);
-        let ids_corrupt: Vec<&str> = loaded_corrupt.list().iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids_corrupt, vec!["alpha", "default", "dev", "research", "zebra"]);
-        assert!(!profile.workspaces_path().exists());
-        assert!(profile.dir().join("workspaces.ctmt.corrupt").exists());
     }
 
     #[test]
@@ -1058,39 +897,5 @@ mod tests {
         assert!(!ws.remove_pinned("https://example.com/missing"));
         assert!(ws.remove_pinned("https://example.com/a#different"));
         assert_eq!(ws.pinned_urls(), vec!["https://example.com/b"]);
-    }
-
-    #[test]
-    fn move_by_reorders_with_bounds_clamping_and_unknown_id() {
-        let mut ws = Workspaces::new();
-        assert!(!ws.move_by(DEFAULT_WORKSPACE_ID, 1));
-        assert!(!ws.move_by("missing", 1));
-
-        let b = ws.create("Beta").id.clone();
-        let c = ws.create("Gamma").id.clone();
-        fn ids(ws: &Workspaces) -> Vec<&str> {
-            ws.list().iter().map(|w| w.id.as_str()).collect()
-        }
-        assert_eq!(ids(&ws), vec![DEFAULT_WORKSPACE_ID, b.as_str(), c.as_str()]);
-
-        // Zero delta or already at edge returns false.
-        assert!(!ws.move_by(&b, 0));
-        assert!(!ws.move_by(DEFAULT_WORKSPACE_ID, -1));
-        assert!(!ws.move_by(&c, 1));
-        assert!(!ws.move_by("missing", -1));
-
-        // Move down and up.
-        assert!(ws.move_by(DEFAULT_WORKSPACE_ID, 1));
-        assert_eq!(ids(&ws), vec![b.as_str(), DEFAULT_WORKSPACE_ID, c.as_str()]);
-
-        assert!(ws.move_by(&c, -1));
-        assert_eq!(ids(&ws), vec![b.as_str(), c.as_str(), DEFAULT_WORKSPACE_ID]);
-
-        // Clamp large deltas to list bounds.
-        assert!(ws.move_by(DEFAULT_WORKSPACE_ID, -10));
-        assert_eq!(ids(&ws), vec![DEFAULT_WORKSPACE_ID, b.as_str(), c.as_str()]);
-
-        assert!(ws.move_by(DEFAULT_WORKSPACE_ID, 10));
-        assert_eq!(ids(&ws), vec![b.as_str(), c.as_str(), DEFAULT_WORKSPACE_ID]);
     }
 }

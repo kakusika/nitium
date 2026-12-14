@@ -178,8 +178,10 @@ pub struct BrowserApp {
     inactive_tabs: RefCell<HashMap<String, TabList>>,
     /// Workspaces whose persisted session / `.tmt` pinned tabs have been loaded in this run.
     loaded_workspaces: RefCell<HashSet<String>>,
-    /// Slint view model mirrored from `workspaces`.
+    /// Slint view model mirrored from `workspaces` (filtered by `workspace_query`).
     workspaces_model: Rc<VecModel<WorkspaceInfo>>,
+    /// Current filter text in the workspace switcher menu.
+    workspace_query: RefCell<String>,
     /// Pages to open once the engine is up, and the index of the one to show.
     start_tabs: Vec<SessionTab>,
     start_active: usize,
@@ -416,6 +418,7 @@ impl BrowserApp {
             inactive_tabs: RefCell::new(HashMap::new()),
             loaded_workspaces: RefCell::new(HashSet::from([active_workspace_id])),
             workspaces_model: Rc::new(VecModel::default()),
+            workspace_query: RefCell::new(String::new()),
             start_tabs: startup.tabs,
             start_active: startup.active,
             lazy_id_counter: Cell::new(1_000_000),
@@ -480,6 +483,18 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
+            browser.on_reload_tab(move |id| this.reload_tab(id as TabId));
+        }
+        {
+            let this = this.clone();
+            browser.on_duplicate_tab(move |id| this.duplicate_tab(id as TabId));
+        }
+        {
+            let this = this.clone();
+            browser.on_close_other_tabs(move |id| this.close_other_tabs(id as TabId));
+        }
+        {
+            let this = this.clone();
             browser.on_select_workspace(move |id| this.select_workspace(id.as_str()));
         }
         {
@@ -494,11 +509,19 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
-            browser.on_move_workspace(move |id, delta| this.move_workspace(id.as_str(), delta));
+            browser.on_remove_workspace(move |id| this.remove_workspace(id.as_str()));
         }
         {
             let this = this.clone();
-            browser.on_remove_workspace(move |id| this.remove_workspace(id.as_str()));
+            browser.on_workspace_search_changed(move |query| {
+                this.workspace_search_changed(query.as_str())
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_workspace_search_accept(move |query| {
+                this.workspace_search_accept(query.as_str())
+            });
         }
         {
             let this = this.clone();
@@ -1612,6 +1635,51 @@ impl BrowserApp {
         }
     }
 
+    fn reload_tab(&self, tab: TabId) {
+        if self.active_tab_id() != Some(tab) {
+            self.select_tab(tab);
+        }
+        self.with_web_engine(|engine| engine.reload());
+    }
+
+    fn duplicate_tab(&self, tab: TabId) {
+        let Some(url) = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .map(|entry| entry.url.clone())
+        else {
+            return;
+        };
+        if let Some(note_id) = nitium_core::input::parse_note_id(&url) {
+            self.open_note_by_id(note_id, true);
+        } else if let Some(page) = InternalPage::from_url(&url) {
+            self.open_internal_page(page);
+        } else {
+            self.open_tab(&url, true);
+        }
+    }
+
+    fn close_other_tabs(&self, keep: TabId) {
+        let to_close: Vec<TabId> = self
+            .tab_list
+            .borrow()
+            .entries()
+            .iter()
+            .filter(|e| e.id != keep && !e.is_pinned())
+            .map(|e| e.id)
+            .collect();
+        if to_close.is_empty() {
+            return;
+        }
+        if self.active_tab_id() != Some(keep) {
+            self.select_tab(keep);
+        }
+        for id in to_close {
+            self.close_tab(id);
+        }
+    }
+
     // -- Workspaces ---------------------------------------------------------
 
     fn sync_workspaces(&self) {
@@ -1620,10 +1688,16 @@ impl BrowserApp {
         let active_name = workspaces.active().name.as_str();
         let active_count = self.tab_list.borrow().len();
         let inactive = self.inactive_tabs.borrow();
+        let query = self.workspace_query.borrow().trim().to_lowercase();
 
         let rows: Vec<WorkspaceInfo> = workspaces
             .list()
             .iter()
+            .filter(|ws| {
+                query.is_empty()
+                    || ws.name.to_lowercase().contains(&query)
+                    || ws.id.to_lowercase().contains(&query)
+            })
             .map(|ws| {
                 let is_active = ws.id == active_id;
                 let tab_count = if is_active {
@@ -1679,11 +1753,11 @@ impl BrowserApp {
         }
     }
 
-    fn save_workspaces_order(&self) {
+    fn touch_workspace_mru(&self, id: &str) {
         if let Some(profile) = &self.profile
-            && let Err(err) = self.workspaces.borrow().save_order(profile)
+            && let Err(err) = nitium_core::session::touch_workspace_used(profile, id)
         {
-            eprintln!("nitium: cannot save workspace order: {err}");
+            eprintln!("nitium: cannot update workspace MRU for {id}: {err}");
         }
     }
 
@@ -1772,6 +1846,7 @@ impl BrowserApp {
             .borrow_mut()
             .insert(old_active_id, old_list);
         self.workspaces.borrow_mut().select(id);
+        self.touch_workspace_mru(id);
 
         self.activate_current_workspace_tab();
         self.sync_workspaces();
@@ -1780,7 +1855,6 @@ impl BrowserApp {
     fn create_workspace(&self, name: &str) {
         let id = self.workspaces.borrow_mut().create(name).id.clone();
         self.save_workspace_file(&id);
-        self.save_workspaces_order();
         self.select_workspace(&id);
     }
 
@@ -1808,14 +1882,17 @@ impl BrowserApp {
             }
         }
 
-        if let Some(profile) = &self.profile
-            && let Err(err) = Workspaces::delete_workspace_file(profile, id)
-        {
-            eprintln!("nitium: cannot delete workspace {id}: {err}");
+        if let Some(profile) = &self.profile {
+            if let Err(err) = Workspaces::delete_workspace_file(profile, id) {
+                eprintln!("nitium: cannot delete workspace {id}: {err}");
+            }
+            if let Err(err) = nitium_core::session::delete_workspace_state(profile, id) {
+                eprintln!("nitium: cannot delete workspace session {id}: {err}");
+            }
         }
-        self.save_workspaces_order();
 
         if was_active {
+            self.touch_workspace_mru(&next_active_id);
             self.activate_current_workspace_tab();
         }
         self.sync_workspaces();
@@ -1834,9 +1911,32 @@ impl BrowserApp {
         }
     }
 
-    fn move_workspace(&self, id: &str, delta: i32) {
-        if self.workspaces.borrow_mut().move_by(id, delta as isize) {
-            self.save_workspaces_order();
+    fn workspace_search_changed(&self, query: &str) {
+        *self.workspace_query.borrow_mut() = query.to_string();
+        self.sync_workspaces();
+    }
+
+    fn workspace_search_accept(&self, query: &str) {
+        let trimmed = query.trim();
+        let first_match = {
+            let workspaces = self.workspaces.borrow();
+            let q = trimmed.to_lowercase();
+            workspaces
+                .list()
+                .iter()
+                .find(|ws| {
+                    q.is_empty()
+                        || ws.name.to_lowercase().contains(&q)
+                        || ws.id.to_lowercase().contains(&q)
+                })
+                .map(|ws| ws.id.clone())
+        };
+        *self.workspace_query.borrow_mut() = String::new();
+        if let Some(id) = first_match {
+            self.select_workspace(&id);
+        } else if !trimmed.is_empty() {
+            self.create_workspace(trimmed);
+        } else {
             self.sync_workspaces();
         }
     }
