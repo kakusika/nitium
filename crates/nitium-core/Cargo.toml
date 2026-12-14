@@ -11,3 +11,6 @@ cotomet = { workspace = true }
 directories = { workspace = true }
 nitium-settings = { workspace = true }
 rusqlite = { workspace = true }
+tomet-ast = { workspace = true }
+tomet-ast-parser = { workspace = true }
+tomet-spelling = { workspace = true }

@@ -6272,6 +6272,9 @@ dependencies = [
  "directories",
  "nitium-settings",
  "rusqlite",
+ "tomet-ast",
+ "tomet-ast-parser",
+ "tomet-spelling",
 ]
 
 [[package]]

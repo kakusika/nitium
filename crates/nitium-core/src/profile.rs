@@ -47,6 +47,18 @@ impl Profile {
         self.dir.join("session.db")
     }
 
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.dir.join("workspaces")
+    }
+
+    pub fn workspaces_path(&self) -> PathBuf {
+        self.dir.join("workspaces.ctmt")
+    }
+
+    pub fn workspace_path(&self, id: &str) -> PathBuf {
+        self.workspaces_dir().join(format!("{id}.tmt"))
+    }
+
     /// Directory for the web engine's own data (cookies, local storage, cache).
     pub fn engine_dir(&self) -> PathBuf {
         self.dir.join("engine")
@@ -64,6 +76,15 @@ mod tests {
         assert_eq!(profile.bookmarks_path(), Path::new("/data/nitium/bookmark.ctmt"));
         assert_eq!(profile.history_path(), Path::new("/data/nitium/history.db"));
         assert_eq!(profile.session_path(), Path::new("/data/nitium/session.db"));
+        assert_eq!(profile.workspaces_dir(), Path::new("/data/nitium/workspaces"));
+        assert_eq!(
+            profile.workspaces_path(),
+            Path::new("/data/nitium/workspaces.ctmt")
+        );
+        assert_eq!(
+            profile.workspace_path("dev"),
+            Path::new("/data/nitium/workspaces/dev.tmt")
+        );
         assert_eq!(profile.engine_dir(), Path::new("/data/nitium/engine"));
     }
 }

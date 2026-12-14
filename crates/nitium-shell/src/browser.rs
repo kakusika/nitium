@@ -2,7 +2,7 @@
 //! the Slint UI, the [`WebEngine`] and the persistent stores of `nitium-core`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -23,7 +23,7 @@ use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt};
 use nitium_core::shortcuts::{self, Modifiers, Shortcut};
 use nitium_core::tabs::{CloseOutcome, PinOutcome, TabEntry, TabList};
 use nitium_core::unix_now;
-use nitium_core::workspaces::Workspaces;
+use nitium_core::workspaces::{Workspace, Workspaces};
 use nitium_core::zoom;
 use slint::platform::Key;
 use slint::{Global, Model, ModelRc, SharedString, VecModel};
@@ -161,6 +161,8 @@ pub struct BrowserApp {
     workspaces: RefCell<Workspaces>,
     /// Tab lists (including live WebViews) for inactive workspaces.
     inactive_tabs: RefCell<HashMap<String, TabList>>,
+    /// Workspaces whose persisted session / `.tmt` pinned tabs have been loaded in this run.
+    loaded_workspaces: RefCell<HashSet<String>>,
     /// Slint view model mirrored from `workspaces`.
     workspaces_model: Rc<VecModel<WorkspaceInfo>>,
     /// Pages to open once the engine is up, and the index of the one to show.
@@ -227,12 +229,63 @@ struct StartupPages {
     closed_urls: Vec<String>,
 }
 
-/// Decides what to open at startup: command-line pages, else the previous session,
+/// Reconciles a persisted [`Session`] against the workspace's declared `.tmt` pinned URLs.
+///
+/// `.tmt` is the source of truth for which pinned tabs exist and in what order:
+/// - Each `home_url` in `pinned_urls` reuses a matching `SessionTab` from `session.tabs`
+///   (preserving its runtime URL and title) or creates a fresh pinned entry.
+/// - Stale pinned tabs in `session.tabs` whose `pinned_home_url` is no longer in
+///   `pinned_urls` are dropped.
+/// - Unpinned tabs are preserved in order after all pinned tabs.
+/// - `active` tracks whichever tab was active, or defaults to `0` clamped to the new list.
+fn reconcile_workspace_session(session: Session, pinned_urls: &[String]) -> Session {
+    let old_active = session.active;
+    let mut remaining: Vec<(usize, SessionTab)> = session.tabs.into_iter().enumerate().collect();
+    let mut rebuilt = Vec::with_capacity(pinned_urls.len() + remaining.len());
+    let mut new_active = None;
+
+    for home_url in pinned_urls {
+        if let Some(pos) = remaining
+            .iter()
+            .position(|(_, tab)| tab.pinned_home_url.as_deref() == Some(home_url.as_str()))
+        {
+            let (orig_idx, tab) = remaining.remove(pos);
+            if orig_idx == old_active {
+                new_active = Some(rebuilt.len());
+            }
+            rebuilt.push(tab);
+        } else {
+            rebuilt.push(SessionTab::pinned(home_url.clone(), "", home_url.clone()));
+        }
+    }
+
+    for (orig_idx, tab) in remaining {
+        if tab.pinned_home_url.is_none() {
+            if orig_idx == old_active {
+                new_active = Some(rebuilt.len());
+            }
+            rebuilt.push(tab);
+        }
+    }
+
+    let active = new_active.unwrap_or(0).min(rebuilt.len().saturating_sub(1));
+    Session {
+        workspace_id: session.workspace_id,
+        tabs: rebuilt,
+        active,
+        closed_urls: session.closed_urls,
+    }
+}
+
+/// Decides what to open at startup: command-line pages, else the reconciled workspace session
+/// (with `.tmt` pinned tabs even on a fresh session or when `restore_session` is disabled),
 /// else the home page.
 fn startup_pages(
     cli_args: &[String],
     profile: Option<&Profile>,
     settings: &Settings,
+    active_workspace_id: &str,
+    pinned_urls: &[String],
 ) -> StartupPages {
     if !cli_args.is_empty() {
         let tabs = cli_args
@@ -245,25 +298,26 @@ fn startup_pages(
             closed_urls: Vec::new(),
         };
     }
-    let mut closed_urls = Vec::new();
-    if settings.restore_session
+    let session = if settings.restore_session
         && let Some(profile) = profile
     {
-        let session = Session::load(profile);
-        if !session.is_empty() {
-            return StartupPages {
-                tabs: session.tabs,
-                active: session.active,
-                closed_urls: session.closed_urls,
-            };
-        }
-        closed_urls = session.closed_urls;
+        Session::load_workspace(profile, active_workspace_id)
+    } else {
+        Session::default().with_workspace(active_workspace_id)
+    };
+    let reconciled = reconcile_workspace_session(session, pinned_urls);
+    if !reconciled.tabs.is_empty() {
+        return StartupPages {
+            tabs: reconciled.tabs,
+            active: reconciled.active,
+            closed_urls: reconciled.closed_urls,
+        };
     }
     let home = input::resolve(&settings.home_url, &settings.search_url);
     StartupPages {
         tabs: vec![SessionTab::new(home, "")],
         active: 0,
-        closed_urls,
+        closed_urls: reconciled.closed_urls,
     }
 }
 
@@ -294,7 +348,16 @@ impl BrowserApp {
         let settings = profile.as_ref().map(Settings::load).unwrap_or_default();
         let bookmarks = profile.as_ref().map(Bookmarks::load).unwrap_or_default();
         let history = profile.as_ref().map(History::open).unwrap_or_default();
-        let startup = startup_pages(&cli_args, profile.as_ref(), &settings);
+        let workspaces = profile.as_ref().map(Workspaces::load).unwrap_or_default();
+        let active_workspace_id = workspaces.active_id().to_string();
+        let pinned_urls = workspaces.active().pinned_urls();
+        let startup = startup_pages(
+            &cli_args,
+            profile.as_ref(),
+            &settings,
+            &active_workspace_id,
+            &pinned_urls,
+        );
         let mut tab_list = TabList::new();
         if !startup.closed_urls.is_empty() {
             tab_list.restore_closed_urls(startup.closed_urls);
@@ -312,8 +375,9 @@ impl BrowserApp {
             engine: RefCell::new(None),
             tab_list: RefCell::new(tab_list),
             tabs: Rc::new(VecModel::default()),
-            workspaces: RefCell::new(Workspaces::default()),
+            workspaces: RefCell::new(workspaces),
             inactive_tabs: RefCell::new(HashMap::new()),
+            loaded_workspaces: RefCell::new(HashSet::from([active_workspace_id])),
             workspaces_model: Rc::new(VecModel::default()),
             start_tabs: startup.tabs,
             start_active: startup.active,
@@ -1253,15 +1317,41 @@ impl BrowserApp {
     }
 
     fn toggle_pin_tab(&self, tab: TabId) {
-        let outcome = self.tab_list.borrow_mut().toggle_pin(tab);
-        if matches!(
-            outcome,
-            Some(PinOutcome::Pinned { .. } | PinOutcome::Unpinned { .. })
-        ) {
-            self.rebuild_tabs_model();
-            self.sync_active(false);
-            self.save_session();
+        let old_home_url = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .and_then(|entry| entry.pinned_home_url.clone());
+        let Some(outcome) = self.tab_list.borrow_mut().toggle_pin(tab) else {
+            return;
+        };
+        let home_url_change = match outcome {
+            PinOutcome::Pinned { .. } => self
+                .tab_list
+                .borrow()
+                .get(tab)
+                .and_then(|entry| entry.pinned_home_url.clone())
+                .map(|url| (true, url)),
+            PinOutcome::Unpinned { .. } => old_home_url.map(|url| (false, url)),
+        };
+        if let Some((pinned, home_url)) = home_url_change {
+            let active_id = {
+                let mut workspaces = self.workspaces.borrow_mut();
+                let active_id = workspaces.active_id().to_string();
+                if let Some(ws) = workspaces.get_mut(&active_id) {
+                    if pinned {
+                        ws.add_pinned(&home_url);
+                    } else {
+                        ws.remove_pinned(&home_url);
+                    }
+                }
+                active_id
+            };
+            self.save_workspace_file(&active_id);
         }
+        self.rebuild_tabs_model();
+        self.sync_active(false);
+        self.save_session();
     }
 
     fn toggle_pin_active_tab(&self) {
@@ -1329,6 +1419,71 @@ impl BrowserApp {
         }
     }
 
+    fn save_workspace_file(&self, id: &str) {
+        if let Some(profile) = &self.profile
+            && let Err(err) = self.workspaces.borrow().save_workspace(profile, id)
+        {
+            eprintln!("nitium: cannot save workspace {id}: {err}");
+        }
+    }
+
+    fn save_workspaces_order(&self) {
+        if let Some(profile) = &self.profile
+            && let Err(err) = self.workspaces.borrow().save_order(profile)
+        {
+            eprintln!("nitium: cannot save workspace order: {err}");
+        }
+    }
+
+    fn build_lazy_tab_list(&self, session: Session) -> TabList {
+        let mut list = TabList::new();
+        if !session.closed_urls.is_empty() {
+            list.restore_closed_urls(session.closed_urls);
+        }
+        let mut active_tab_id = None;
+        for (index, tab) in session.tabs.iter().enumerate() {
+            let lazy_id = self.next_lazy_id();
+            if let Some(home_url) = tab.pinned_home_url.as_deref() {
+                list.push_lazy_pinned(lazy_id, &tab.url, &tab.title, home_url);
+            } else {
+                list.push_lazy(lazy_id, &tab.url, &tab.title);
+            }
+            if index == session.active {
+                active_tab_id = Some(lazy_id);
+            }
+        }
+        if let Some(active_id) = active_tab_id {
+            list.select(active_id);
+        }
+        list
+    }
+
+    fn take_or_load_workspace_tabs(&self, id: &str) -> TabList {
+        if let Some(list) = self.inactive_tabs.borrow_mut().remove(id) {
+            return list;
+        }
+        if !self.loaded_workspaces.borrow_mut().insert(id.to_string()) {
+            return TabList::new();
+        }
+        let Some(profile) = &self.profile else {
+            return TabList::new();
+        };
+        let restore_session = self.settings.borrow().restore_session;
+        let session = if restore_session {
+            Session::load_workspace(profile, id)
+        } else {
+            Session::default().with_workspace(id)
+        };
+        let pinned_urls = self
+            .workspaces
+            .borrow()
+            .get(id)
+            .map(Workspace::pinned_urls)
+            .unwrap_or_default();
+        let reconciled = reconcile_workspace_session(session, &pinned_urls);
+        self.build_lazy_tab_list(reconciled)
+    }
+
     fn select_workspace(&self, id: &str) {
         let old_active_id = {
             let workspaces = self.workspaces.borrow();
@@ -1340,11 +1495,7 @@ impl BrowserApp {
 
         self.save_session();
 
-        let next_list = self
-            .inactive_tabs
-            .borrow_mut()
-            .remove(id)
-            .unwrap_or_default();
+        let next_list = self.take_or_load_workspace_tabs(id);
         let old_list = std::mem::replace(&mut *self.tab_list.borrow_mut(), next_list);
         self.inactive_tabs
             .borrow_mut()
@@ -1357,6 +1508,8 @@ impl BrowserApp {
 
     fn create_workspace(&self, name: &str) {
         let id = self.workspaces.borrow_mut().create(name).id.clone();
+        self.save_workspace_file(&id);
+        self.save_workspaces_order();
         self.select_workspace(&id);
     }
 
@@ -1367,11 +1520,7 @@ impl BrowserApp {
         };
 
         let removed_list = if was_active {
-            let next_list = self
-                .inactive_tabs
-                .borrow_mut()
-                .remove(&next_active_id)
-                .unwrap_or_default();
+            let next_list = self.take_or_load_workspace_tabs(&next_active_id);
             std::mem::replace(&mut *self.tab_list.borrow_mut(), next_list)
         } else {
             self.inactive_tabs
@@ -1379,6 +1528,7 @@ impl BrowserApp {
                 .remove(id)
                 .unwrap_or_default()
         };
+        self.loaded_workspaces.borrow_mut().remove(id);
 
         for entry in removed_list.entries() {
             self.discard_tab_controls(entry.id);
@@ -1386,6 +1536,13 @@ impl BrowserApp {
                 self.with_engine(|engine| engine.close_tab(entry.id));
             }
         }
+
+        if let Some(profile) = &self.profile
+            && let Err(err) = Workspaces::delete_workspace_file(profile, id)
+        {
+            eprintln!("nitium: cannot delete workspace {id}: {err}");
+        }
+        self.save_workspaces_order();
 
         if was_active {
             self.activate_current_workspace_tab();
@@ -2579,6 +2736,8 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use nitium_core::session::DEFAULT_WORKSPACE_ID;
+
     use super::*;
 
     fn scratch_profile(label: &str) -> Profile {
@@ -2614,7 +2773,7 @@ mod tests {
             restore_session: true,
             ..Settings::default()
         };
-        let startup = startup_pages(&[], Some(&profile), &settings);
+        let startup = startup_pages(&[], Some(&profile), &settings, DEFAULT_WORKSPACE_ID, &[]);
         assert_eq!(startup.tabs, saved.tabs);
         assert_eq!(startup.active, 1);
         assert_eq!(startup.closed_urls, saved.closed_urls);
@@ -2646,7 +2805,7 @@ mod tests {
             home_url: "https://home.test/".to_string(),
             ..Settings::default()
         };
-        let startup = startup_pages(&[], Some(&profile), &settings);
+        let startup = startup_pages(&[], Some(&profile), &settings, DEFAULT_WORKSPACE_ID, &[]);
         assert_eq!(startup.tabs, vec![SessionTab::new("https://home.test/", "")]);
         assert_eq!(startup.active, 0);
         assert_eq!(startup.closed_urls, vec!["https://closed.test/".to_string()]);
@@ -2666,7 +2825,8 @@ mod tests {
             home_url: "https://home.test/".to_string(),
             ..Settings::default()
         };
-        let startup_disabled = startup_pages(&[], Some(&profile), &disabled);
+        let startup_disabled =
+            startup_pages(&[], Some(&profile), &disabled, DEFAULT_WORKSPACE_ID, &[]);
         assert_eq!(
             startup_disabled.tabs,
             vec![SessionTab::new("https://home.test/", "")]
@@ -2678,12 +2838,128 @@ mod tests {
             ..Settings::default()
         };
         let cli = vec!["https://cli.test/".to_string()];
-        let startup_cli = startup_pages(&cli, Some(&profile), &enabled);
+        let startup_cli = startup_pages(&cli, Some(&profile), &enabled, DEFAULT_WORKSPACE_ID, &[]);
         assert_eq!(
             startup_cli.tabs,
             vec![SessionTab::new("https://cli.test/", "")]
         );
         assert!(startup_cli.closed_urls.is_empty());
+
+        let _ = fs::remove_dir_all(profile.dir());
+    }
+
+    #[test]
+    fn reconcile_workspace_session_preserves_runtime_urls_adds_new_and_drops_stale() {
+        let session = Session {
+            workspace_id: "work".to_string(),
+            tabs: vec![
+                SessionTab::pinned("https://mail.test/inbox/42", "Inbox (1)", "https://mail.test/"),
+                SessionTab::pinned("https://stale.test/page", "Stale", "https://stale.test/"),
+                SessionTab::new("https://docs.test/guide", "Guide"),
+                SessionTab::new("https://notes.test/", "Notes"),
+            ],
+            active: 2,
+            closed_urls: vec!["https://closed.test/".to_string()],
+        };
+        let pinned_urls = vec![
+            "https://cal.test/".to_string(),
+            "https://mail.test/".to_string(),
+        ];
+
+        let reconciled = reconcile_workspace_session(session, &pinned_urls);
+
+        assert_eq!(reconciled.workspace_id, "work");
+        assert_eq!(reconciled.closed_urls, vec!["https://closed.test/".to_string()]);
+        assert_eq!(
+            reconciled.tabs,
+            vec![
+                SessionTab::pinned("https://cal.test/", "", "https://cal.test/"),
+                SessionTab::pinned("https://mail.test/inbox/42", "Inbox (1)", "https://mail.test/"),
+                SessionTab::new("https://docs.test/guide", "Guide"),
+                SessionTab::new("https://notes.test/", "Notes"),
+            ]
+        );
+        assert_eq!(reconciled.active, 2);
+    }
+
+    #[test]
+    fn reconcile_workspace_session_tracks_reordered_pinned_active_and_clamps_dropped() {
+        let session = Session {
+            workspace_id: "work".to_string(),
+            tabs: vec![
+                SessionTab::pinned("https://a.test/sub", "A", "https://a.test/"),
+                SessionTab::pinned("https://b.test/sub", "B", "https://b.test/"),
+                SessionTab::new("https://c.test/", "C"),
+            ],
+            active: 0,
+            closed_urls: Vec::new(),
+        };
+        let reordered = reconcile_workspace_session(
+            session.clone(),
+            &["https://b.test/".to_string(), "https://a.test/".to_string()],
+        );
+        assert_eq!(reordered.active, 1);
+        assert_eq!(reordered.tabs[1].url, "https://a.test/sub");
+
+        // Active stale pinned tab is dropped -> active resets to 0.
+        let dropped_active =
+            reconcile_workspace_session(session, &["https://b.test/".to_string()]);
+        assert_eq!(dropped_active.active, 0);
+        assert_eq!(
+            dropped_active.tabs,
+            vec![
+                SessionTab::pinned("https://b.test/sub", "B", "https://b.test/"),
+                SessionTab::new("https://c.test/", "C"),
+            ]
+        );
+
+        // Both empty -> active stays 0 without underflow.
+        let empty = reconcile_workspace_session(Session::default(), &[]);
+        assert!(empty.tabs.is_empty());
+        assert_eq!(empty.active, 0);
+    }
+
+    #[test]
+    fn startup_pages_opens_tmt_pinned_tabs_even_when_restore_session_disabled() {
+        let profile = scratch_profile("tmt-pinned");
+        let saved = Session {
+            workspace_id: "work".to_string(),
+            tabs: vec![SessionTab::new("https://ephemeral.test/", "Ephemeral")],
+            active: 0,
+            closed_urls: Vec::new(),
+        };
+        saved.save(&profile).expect("save session");
+
+        let disabled = Settings {
+            restore_session: false,
+            home_url: "https://home.test/".to_string(),
+            ..Settings::default()
+        };
+        let pinned = vec!["https://mail.test/".to_string()];
+        let startup = startup_pages(&[], Some(&profile), &disabled, "work", &pinned);
+        assert_eq!(
+            startup.tabs,
+            vec![SessionTab::pinned(
+                "https://mail.test/",
+                "",
+                "https://mail.test/"
+            )]
+        );
+        assert_eq!(startup.active, 0);
+
+        let enabled = Settings {
+            restore_session: true,
+            ..Settings::default()
+        };
+        let startup_restored = startup_pages(&[], Some(&profile), &enabled, "work", &pinned);
+        assert_eq!(
+            startup_restored.tabs,
+            vec![
+                SessionTab::pinned("https://mail.test/", "", "https://mail.test/"),
+                SessionTab::new("https://ephemeral.test/", "Ephemeral"),
+            ]
+        );
+        assert_eq!(startup_restored.active, 1);
 
         let _ = fs::remove_dir_all(profile.dir());
     }
