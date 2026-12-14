@@ -1,3 +1,4 @@
+import { TextEdit } from "std-widgets.slint";
 import {
     ActionButton,
     ButtonEmphasis,
@@ -21,6 +22,7 @@ import {
     Ground,
     TabInfo,
     WorkspaceInfo,
+    SidebarPinnedRow,
     SuggestionInfo,
     MenuRow,
     BrowserLogic,
@@ -124,6 +126,16 @@ component BrowserTab inherits Wash {
                 vertical-alignment: center;
                 overflow: elide;
             }
+
+            if root.info.has-note: VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 11px;
+                    height: 11px;
+                    source: TablerIcons.pencil;
+                    colorize: Tokens.on(Ground.background).text-secondary;
+                }
+            }
         }
 
         VerticalLayout {
@@ -166,14 +178,22 @@ component BrowserTab inherits Wash {
 
 /// One open page in the vertical sidebar, on the surface ground: icon, title,
 /// pin/close indicator, and a left accent bar when active.
-/// Left-click selects; middle-click closes (or resets pinned); right-click opens the tab menu.
+/// Left-click selects; left-drag reorders or moves into a folder;
+/// middle-click closes (or resets pinned); right-click opens the tab menu.
 component SidebarTab inherits Wash {
     in property <TabInfo> info;
+    in property <int> indent: 0;
+    in property <bool> drop-highlighted: false;
     callback select();
     callback close();
     callback open-menu(length, length);
+    callback drag-move(length, length);
+    callback drag-end(length, length);
 
     property <string> label: TabVisuals.label(root.info);
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <bool> press-dragging: false;
 
     height: 32px;
     ground: Ground.surface;
@@ -189,16 +209,43 @@ component SidebarTab inherits Wash {
     touch := TouchArea {
         mouse-cursor: pointer;
         pointer-event(event) => {
-            if event.kind == PointerEventKind.up && self.has-hover {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.press-x = self.mouse-x;
+                root.press-y = self.mouse-y;
+                root.press-dragging = false;
+            } else if event.kind == PointerEventKind.up {
                 if event.button == PointerEventButton.left {
-                    root.select();
-                } else if event.button == PointerEventButton.middle {
-                    root.close();
-                } else if event.button == PointerEventButton.right {
-                    root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    if root.press-dragging {
+                        root.press-dragging = false;
+                        root.drag-end(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    } else if self.has-hover {
+                        root.select();
+                    }
+                } else if self.has-hover {
+                    if event.button == PointerEventButton.middle {
+                        root.close();
+                    } else if event.button == PointerEventButton.right {
+                        root.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
                 }
             }
         }
+        moved => {
+            if self.pressed {
+                if !root.press-dragging && (abs(self.mouse-x - root.press-x) > 5px || abs(self.mouse-y - root.press-y) > 5px) {
+                    root.press-dragging = true;
+                }
+                if root.press-dragging {
+                    root.drag-move(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    if root.drop-highlighted: Rectangle {
+        y: 0px;
+        height: 2px;
+        background: Tokens.accent;
     }
 
     if root.info.active: Rectangle {
@@ -211,7 +258,7 @@ component SidebarTab inherits Wash {
     }
 
     HorizontalLayout {
-        padding-left: Tokens.spacing-medium;
+        padding-left: Tokens.spacing-medium + root.indent * 14px;
         padding-right: Tokens.spacing-small;
         spacing: Tokens.spacing-small;
 
@@ -245,6 +292,16 @@ component SidebarTab inherits Wash {
             overflow: elide;
         }
 
+        if root.info.has-note: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 11px;
+                height: 11px;
+                source: TablerIcons.pencil;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
         if root.info.pinned: VerticalLayout {
             alignment: center;
             Icon {
@@ -264,6 +321,148 @@ component SidebarTab inherits Wash {
                 icon: TablerIcons.x;
                 accessible-label: "Close tab";
                 clicked => { root.close(); }
+            }
+        }
+    }
+}
+
+/// A collapsible Tomet section (`= Folder`) row in the vertical sidebar's pinned section.
+/// Clicking toggles collapse; dropping a dragged tab moves (and pins) it into this folder.
+component SidebarFolderRow inherits Wash {
+    in property <string> folder-path;
+    in property <string> folder-name;
+    in property <int> depth: 0;
+    in property <bool> collapsed: false;
+    in property <bool> drop-highlighted: false;
+
+    property <bool> editing: false;
+    property <string> draft-name: "";
+
+    height: 30px;
+    ground: Ground.surface;
+    highlighted: root.drop-highlighted || (!root.editing && folder-touch.has-hover);
+    border-radius: Tokens.corner-radius;
+    border-width: root.drop-highlighted ? 1px : 0px;
+    border-color: Tokens.accent;
+    clip: true;
+
+    folder-touch := TouchArea {
+        enabled: !root.editing;
+        mouse-cursor: pointer;
+        clicked => { BrowserLogic.toggle-folder(root.folder-path); }
+    }
+
+    if root.editing: HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.depth * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: 2px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            TextField {
+                height: 24px;
+                text <=> root.draft-name;
+                placeholder-text: "Folder name";
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    BrowserLogic.rename-folder(root.folder-path, root.draft-name);
+                    root.editing = false;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.check;
+                accessible-label: "Confirm rename";
+                clicked => {
+                    BrowserLogic.rename-folder(root.folder-path, root.draft-name);
+                    root.editing = false;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.x;
+                accessible-label: "Cancel rename";
+                clicked => { root.editing = false; }
+            }
+        }
+    }
+
+    if !root.editing: HorizontalLayout {
+        padding-left: Tokens.spacing-small + root.depth * 14px;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-small;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 12px;
+                height: 12px;
+                source: root.collapsed ? TablerIcons.chevron-right : TablerIcons.chevron-down;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.folder;
+                colorize: root.drop-highlighted ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.folder-name;
+            color: root.drop-highlighted ? Tokens.accent : Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if folder-touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.pencil;
+                accessible-label: "Rename folder";
+                clicked => {
+                    root.draft-name = root.folder-name;
+                    root.editing = true;
+                }
+            }
+        }
+
+        if folder-touch.has-hover: VerticalLayout {
+            alignment: center;
+            IconButton {
+                ground: Ground.surface;
+                size: 22px;
+                icon-size: 11px;
+                icon: TablerIcons.x;
+                accessible-label: "Delete folder";
+                clicked => { BrowserLogic.delete-folder(root.folder-path); }
             }
         }
     }
@@ -862,6 +1061,7 @@ component TabContextMenu inherits Rectangle {
     in property <TabInfo> tab;
     in property <length> anchor-x;
     in property <length> anchor-y;
+    callback edit-tab();
     callback close();
 
     property <length> row-height: Tokens.target-min + Tokens.spacing-small;
@@ -870,7 +1070,7 @@ component TabContextMenu inherits Rectangle {
         || (root.tab.url != "" && root.tab.url != "about:blank");
     property <bool> can-close-others: BrowserLogic.tabs.length > 1;
     property <length> content-height: Tokens.spacing-small * 2
-        + root.row-height * 5
+        + root.row-height * 6
         + root.sep-height;
 
     TouchArea {
@@ -892,6 +1092,32 @@ component TabContextMenu inherits Rectangle {
 
         VerticalLayout {
             padding: Tokens.spacing-small;
+
+            // Edit tab title & workspace-scoped note
+            Wash {
+                height: root.row-height;
+                ground: Ground.raised;
+                border-radius: Tokens.corner-radius;
+                highlighted: edit-touch.has-hover;
+
+                Text {
+                    x: Tokens.spacing-medium;
+                    width: parent.width - Tokens.spacing-medium * 2;
+                    height: parent.height;
+                    text: "Edit tab...";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    vertical-alignment: center;
+                }
+
+                edit-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.edit-tab();
+                        root.close();
+                    }
+                }
+            }
 
             // Pin / Unpin tab
             Wash {
@@ -1036,6 +1262,244 @@ component TabContextMenu inherits Rectangle {
     }
 }
 
+/// Popover for editing a tab's workspace-scoped custom title and note.
+component TabEditPopover inherits Rectangle {
+    in property <TabInfo> tab;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback close();
+
+    property <string> draft-title: root.tab.custom-title;
+    property <string> draft-note: root.tab.note;
+
+    init => {
+        root.draft-title = root.tab.custom-title;
+        root.draft-note = root.tab.note;
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+
+    Raised {
+        width: min(340px, root.width - 16px);
+        height: content.preferred-height;
+        x: max(8px, min(root.anchor-x, root.width - self.width - 8px));
+        y: max(8px, min(root.anchor-y, root.height - self.height - 8px));
+        clip: true;
+
+        TouchArea { }
+
+        content := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            Text {
+                text: "Edit Tab";
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                font-weight: 600;
+            }
+
+            Text {
+                text: "Title (leave blank to use page or bookmark title)";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextField {
+                height: Tokens.control-height;
+                text <=> root.draft-title;
+                placeholder-text: root.tab.title != "" ? root.tab.title : root.tab.url;
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    BrowserLogic.update-tab-meta(root.tab.id, root.draft-title, root.draft-note);
+                    root.close();
+                }
+            }
+
+            Text {
+                text: "Workspace note";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextEdit {
+                height: 84px;
+                text <=> root.draft-note;
+                wrap: word-wrap;
+            }
+
+            if root.tab.bookmark-note != "": VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Bookmark note (global)";
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                }
+                Text {
+                    text: root.tab.bookmark-note;
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-small;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: Tokens.spacing-small;
+
+                ActionButton {
+                    text: "Cancel";
+                    clicked => { root.close(); }
+                }
+
+                ActionButton {
+                    text: "Save";
+                    emphasis: ButtonEmphasis.primary;
+                    clicked => {
+                        BrowserLogic.update-tab-meta(root.tab.id, root.draft-title, root.draft-note);
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Popover for editing URL-global bookmark title, note, and tags (`bookmark.ctmt`).
+component BookmarkPopover inherits Rectangle {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback close();
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+
+    Raised {
+        width: min(360px, root.width - 16px);
+        height: bm-content.preferred-height;
+        x: max(8px, min(root.anchor-x - self.width + 32px, root.width - self.width - 8px));
+        y: max(8px, min(root.anchor-y, root.height - self.height - 8px));
+        clip: true;
+
+        TouchArea { }
+
+        bm-content := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            Text {
+                text: "Bookmark";
+                color: Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                font-weight: 600;
+            }
+
+            Text {
+                text: BrowserLogic.bookmark-popover-url;
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+                overflow: elide;
+            }
+
+            Text {
+                text: "Title";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextField {
+                height: Tokens.control-height;
+                text <=> BrowserLogic.bookmark-popover-title;
+                placeholder-text: "Page title";
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => {
+                    BrowserLogic.save-bookmark-popover(
+                        BrowserLogic.bookmark-popover-title,
+                        BrowserLogic.bookmark-popover-note,
+                        BrowserLogic.bookmark-popover-tags,
+                    );
+                }
+            }
+
+            Text {
+                text: "Note (shared across workspaces)";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextEdit {
+                height: 84px;
+                text <=> BrowserLogic.bookmark-popover-note;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "Tags (comma-separated)";
+                color: Tokens.on(Ground.raised).text-secondary;
+                font-size: Tokens.font-size-small;
+            }
+
+            TextField {
+                height: Tokens.control-height;
+                text <=> BrowserLogic.bookmark-popover-tags;
+                placeholder-text: "paper, reference, baseline";
+                accepted => {
+                    BrowserLogic.save-bookmark-popover(
+                        BrowserLogic.bookmark-popover-title,
+                        BrowserLogic.bookmark-popover-note,
+                        BrowserLogic.bookmark-popover-tags,
+                    );
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                ActionButton {
+                    text: "Remove";
+                    clicked => { BrowserLogic.remove-bookmark-popover(); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                ActionButton {
+                    text: "Cancel";
+                    clicked => { root.close(); }
+                }
+
+                ActionButton {
+                    text: "Done";
+                    emphasis: ButtonEmphasis.primary;
+                    clicked => {
+                        BrowserLogic.save-bookmark-popover(
+                            BrowserLogic.bookmark-popover-title,
+                            BrowserLogic.bookmark-popover-note,
+                            BrowserLogic.bookmark-popover-tags,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 // -- Window ---------------------------------------------------------------------
 
 export component AppWindow inherits Window {
@@ -1053,6 +1517,41 @@ export component AppWindow inherits Window {
     property <length> tab-menu-x: 0px;
     property <length> tab-menu-y: 0px;
     property <TabInfo> tab-menu-tab;
+    property <bool> tab-edit-open: false;
+    property <length> tab-edit-x: 0px;
+    property <length> tab-edit-y: 0px;
+    property <TabInfo> tab-edit-tab;
+
+    property <bool> creating-folder: false;
+    property <string> new-folder-name: "";
+
+    // Tab drag-and-drop state (vertical sidebar reordering & folder drop).
+    property <bool> dragging-tab: false;
+    property <int> drag-tab-id: -1;
+    property <string> drag-tab-label: "";
+    property <length> drag-pointer-x: 0px;
+    property <length> drag-pointer-y: 0px;
+    property <int> drag-hover-tab-id: -1;
+    property <string> drag-hover-folder: "";
+    property <bool> drag-hover-root-pinned: false;
+
+    function finish-tab-drag() {
+        if root.dragging-tab && root.drag-tab-id >= 0 {
+            if root.drag-hover-folder != "" {
+                BrowserLogic.move-tab-to-folder(root.drag-tab-id, root.drag-hover-folder);
+            } else if root.drag-hover-root-pinned {
+                BrowserLogic.move-tab-to-folder(root.drag-tab-id, "");
+            } else if root.drag-hover-tab-id >= 0 && root.drag-hover-tab-id != root.drag-tab-id {
+                BrowserLogic.reorder-tab(root.drag-tab-id, root.drag-hover-tab-id);
+            }
+        }
+        root.dragging-tab = false;
+        root.drag-tab-id = -1;
+        root.drag-tab-label = "";
+        root.drag-hover-tab-id = -1;
+        root.drag-hover-folder = "";
+        root.drag-hover-root-pinned = false;
+    }
 
     /// Focuses the address bar and selects its text (Ctrl+L).
     public function focus-address() {
@@ -1099,6 +1598,19 @@ export component AppWindow inherits Window {
         // Shortcuts are decided before the focused element (address bar or
         // page) sees the key, so they work regardless of where focus is.
         capture-key-pressed(event) => {
+            if root.creating-folder && event.text == Key.Escape {
+                root.creating-folder = false;
+                root.new-folder-name = "";
+                return accept;
+            }
+            if root.tab-edit-open && event.text == Key.Escape {
+                root.tab-edit-open = false;
+                return accept;
+            }
+            if BrowserLogic.bookmark-popover-open && event.text == Key.Escape {
+                BrowserLogic.bookmark-popover-open = false;
+                return accept;
+            }
             if root.tab-menu-open && event.text == Key.Escape {
                 root.tab-menu-open = false;
                 return accept;
@@ -1183,12 +1695,12 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        IconButton {
+                        sidebar-star-button := IconButton {
                             ground: Ground.surface;
                             icon: TablerIcons.star;
                             selected: BrowserLogic.bookmarked;
                             accessible-label: "Bookmark this page";
-                            clicked => { BrowserLogic.toggle-bookmark(); }
+                            clicked => { BrowserLogic.open-bookmark-popover(); }
                         }
                     }
 
@@ -1281,30 +1793,169 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // 4. Pinned tabs section (pinned tabs are always grouped at the front).
-                    if BrowserLogic.tabs.length > 0 && BrowserLogic.tabs[0].pinned: VerticalLayout {
+                    // 4. Pinned tabs & Tomet section folders.
+                    VerticalLayout {
                         vertical-stretch: 0;
-                        spacing: 0px;
+                        spacing: 2px;
 
-                        for tab in BrowserLogic.tabs: VerticalLayout {
-                            if tab.pinned: VerticalLayout {
-                                padding-bottom: 2px;
-                                SidebarTab {
-                                    info: tab;
-                                    select => { BrowserLogic.select-tab(tab.id); }
-                                    close => { BrowserLogic.close-tab(tab.id); }
-                                    open-menu(mx, my) => {
-                                        root.tab-menu-tab = tab;
-                                        root.tab-menu-x = mx;
-                                        root.tab-menu-y = my;
-                                        root.tab-menu-open = true;
+                        // Header bar: drop target to move a pinned tab back to root, plus New folder button.
+                        pinned-header := Wash {
+                            height: 24px;
+                            ground: Ground.surface;
+                            border-radius: Tokens.corner-radius;
+                            property <bool> is-drop: root.dragging-tab
+                                && root.drag-pointer-x >= self.absolute-position.x
+                                && root.drag-pointer-x <= self.absolute-position.x + self.width
+                                && root.drag-pointer-y >= self.absolute-position.y
+                                && root.drag-pointer-y <= self.absolute-position.y + self.height;
+                            changed is-drop => {
+                                if self.is-drop {
+                                    root.drag-hover-root-pinned = true;
+                                    root.drag-hover-folder = "";
+                                    root.drag-hover-tab-id = -1;
+                                } else if root.drag-hover-root-pinned {
+                                    root.drag-hover-root-pinned = false;
+                                }
+                            }
+                            highlighted: self.is-drop;
+                            border-width: self.is-drop ? 1px : 0px;
+                            border-color: Tokens.accent;
+
+                            HorizontalLayout {
+                                padding-left: Tokens.spacing-small;
+                                padding-right: 2px;
+                                spacing: Tokens.spacing-small;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Pinned";
+                                    color: pinned-header.is-drop ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
+                                    font-size: Tokens.font-size-small;
+                                    vertical-alignment: center;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        ground: Ground.surface;
+                                        size: 22px;
+                                        icon-size: 13px;
+                                        icon: TablerIcons.folder-plus;
+                                        accessible-label: "New folder";
+                                        clicked => {
+                                            root.creating-folder = !root.creating-folder;
+                                            root.new-folder-name = "";
+                                        }
                                     }
+                                }
+                            }
+                        }
+
+                        if root.creating-folder: HorizontalLayout {
+                            height: 28px;
+                            padding-left: Tokens.spacing-small;
+                            padding-right: Tokens.spacing-small;
+                            spacing: 2px;
+
+                            TextField {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                text <=> root.new-folder-name;
+                                placeholder-text: "Folder name";
+                                init => { self.focus(); }
+                                accepted => {
+                                    BrowserLogic.create-folder(root.new-folder-name);
+                                    root.creating-folder = false;
+                                    root.new-folder-name = "";
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    ground: Ground.surface;
+                                    size: 24px;
+                                    icon-size: 12px;
+                                    icon: TablerIcons.check;
+                                    accessible-label: "Create folder";
+                                    clicked => {
+                                        BrowserLogic.create-folder(root.new-folder-name);
+                                        root.creating-folder = false;
+                                        root.new-folder-name = "";
+                                    }
+                                }
+                            }
+                        }
+
+                        for row in BrowserLogic.sidebar-pinned-rows: VerticalLayout {
+                            padding-bottom: 2px;
+
+                            if row.is-folder: folder-row := SidebarFolderRow {
+                                folder-path: row.folder-path;
+                                folder-name: row.folder-name;
+                                depth: row.depth;
+                                collapsed: row.collapsed;
+                                property <bool> is-drop: root.dragging-tab
+                                    && root.drag-pointer-x >= self.absolute-position.x
+                                    && root.drag-pointer-x <= self.absolute-position.x + self.width
+                                    && root.drag-pointer-y >= self.absolute-position.y
+                                    && root.drag-pointer-y <= self.absolute-position.y + self.height;
+                                changed is-drop => {
+                                    if self.is-drop {
+                                        root.drag-hover-folder = row.folder-path;
+                                        root.drag-hover-tab-id = -1;
+                                        root.drag-hover-root-pinned = false;
+                                    } else if root.drag-hover-folder == row.folder-path {
+                                        root.drag-hover-folder = "";
+                                    }
+                                }
+                                drop-highlighted: self.is-drop;
+                            }
+
+                            if !row.is-folder: pinned-tab-row := SidebarTab {
+                                info: row.tab;
+                                indent: row.depth;
+                                property <bool> is-drop: root.dragging-tab
+                                    && root.drag-tab-id != row.tab.id
+                                    && root.drag-pointer-x >= self.absolute-position.x
+                                    && root.drag-pointer-x <= self.absolute-position.x + self.width
+                                    && root.drag-pointer-y >= self.absolute-position.y
+                                    && root.drag-pointer-y <= self.absolute-position.y + self.height;
+                                changed is-drop => {
+                                    if self.is-drop {
+                                        root.drag-hover-tab-id = row.tab.id;
+                                        root.drag-hover-folder = "";
+                                        root.drag-hover-root-pinned = false;
+                                    } else if root.drag-hover-tab-id == row.tab.id {
+                                        root.drag-hover-tab-id = -1;
+                                    }
+                                }
+                                drop-highlighted: self.is-drop;
+                                select => { BrowserLogic.select-tab(row.tab.id); }
+                                close => { BrowserLogic.close-tab(row.tab.id); }
+                                open-menu(mx, my) => {
+                                    root.tab-menu-tab = row.tab;
+                                    root.tab-menu-x = mx;
+                                    root.tab-menu-y = my;
+                                    root.tab-menu-open = true;
+                                }
+                                drag-move(px, py) => {
+                                    root.dragging-tab = true;
+                                    root.drag-tab-id = row.tab.id;
+                                    root.drag-tab-label = TabVisuals.label(row.tab);
+                                    root.drag-pointer-x = px;
+                                    root.drag-pointer-y = py;
+                                }
+                                drag-end(px, py) => {
+                                    root.drag-pointer-x = px;
+                                    root.drag-pointer-y = py;
+                                    root.finish-tab-drag();
                                 }
                             }
                         }
                     }
 
-                    if BrowserLogic.tabs.length > 0 && BrowserLogic.tabs[0].pinned: Separator {
+                    Separator {
                         ground: Ground.surface;
                     }
 
@@ -1328,6 +1979,22 @@ export component AppWindow inherits Window {
                                         padding-bottom: 2px;
                                         SidebarTab {
                                             info: tab;
+                                            property <bool> is-drop: root.dragging-tab
+                                                && root.drag-tab-id != tab.id
+                                                && root.drag-pointer-x >= self.absolute-position.x
+                                                && root.drag-pointer-x <= self.absolute-position.x + self.width
+                                                && root.drag-pointer-y >= self.absolute-position.y
+                                                && root.drag-pointer-y <= self.absolute-position.y + self.height;
+                                            changed is-drop => {
+                                                if self.is-drop {
+                                                    root.drag-hover-tab-id = tab.id;
+                                                    root.drag-hover-folder = "";
+                                                    root.drag-hover-root-pinned = false;
+                                                } else if root.drag-hover-tab-id == tab.id {
+                                                    root.drag-hover-tab-id = -1;
+                                                }
+                                            }
+                                            drop-highlighted: self.is-drop;
                                             select => { BrowserLogic.select-tab(tab.id); }
                                             close => { BrowserLogic.close-tab(tab.id); }
                                             open-menu(mx, my) => {
@@ -1335,6 +2002,18 @@ export component AppWindow inherits Window {
                                                 root.tab-menu-x = mx;
                                                 root.tab-menu-y = my;
                                                 root.tab-menu-open = true;
+                                            }
+                                            drag-move(px, py) => {
+                                                root.dragging-tab = true;
+                                                root.drag-tab-id = tab.id;
+                                                root.drag-tab-label = TabVisuals.label(tab);
+                                                root.drag-pointer-x = px;
+                                                root.drag-pointer-y = py;
+                                            }
+                                            drag-end(px, py) => {
+                                                root.drag-pointer-x = px;
+                                                root.drag-pointer-y = py;
+                                                root.finish-tab-drag();
                                             }
                                         }
                                     }
@@ -1689,12 +2368,12 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        IconButton {
+                        toolbar-star-button := IconButton {
                             ground: Ground.surface;
                             icon: TablerIcons.star;
                             selected: BrowserLogic.bookmarked;
                             accessible-label: "Bookmark this page";
-                            clicked => { BrowserLogic.toggle-bookmark(); }
+                            clicked => { BrowserLogic.open-bookmark-popover(); }
                         }
 
                         IconButton {
@@ -1890,7 +2569,55 @@ export component AppWindow inherits Window {
         tab: root.tab-menu-tab;
         anchor-x: root.tab-menu-x;
         anchor-y: root.tab-menu-y;
+        edit-tab => {
+            root.tab-edit-tab = root.tab-menu-tab;
+            root.tab-edit-x = root.tab-menu-x;
+            root.tab-edit-y = root.tab-menu-y;
+            root.tab-edit-open = true;
+        }
         close => { root.tab-menu-open = false; }
+    }
+
+    if root.tab-edit-open: TabEditPopover {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        tab: root.tab-edit-tab;
+        anchor-x: root.tab-edit-x;
+        anchor-y: root.tab-edit-y;
+        close => { root.tab-edit-open = false; }
+    }
+
+    if BrowserLogic.bookmark-popover-open: BookmarkPopover {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        anchor-x: root.vertical-mode ? sidebar-star-button.absolute-position.x : toolbar-star-button.absolute-position.x;
+        anchor-y: (root.vertical-mode
+            ? (sidebar-star-button.absolute-position.y + sidebar-star-button.height)
+            : (toolbar-star-button.absolute-position.y + toolbar-star-button.height)) + 4px;
+        close => { BrowserLogic.bookmark-popover-open = false; }
+    }
+
+    if root.dragging-tab: Raised {
+        x: max(4px, min(root.drag-pointer-x + 12px, root.width - self.width - 4px));
+        y: max(4px, min(root.drag-pointer-y + 12px, root.height - self.height - 4px));
+        width: min(200px, drag-chip-text.preferred-width + Tokens.spacing-medium * 2);
+        height: 28px;
+        opacity: 0.92;
+
+        drag-chip-text := Text {
+            x: Tokens.spacing-medium;
+            width: parent.width - Tokens.spacing-medium * 2;
+            height: parent.height;
+            text: root.drag-tab-label;
+            color: Tokens.text-primary;
+            font-size: Tokens.font-size-small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 
     if BrowserLogic.menu-visible: MenuLayer {

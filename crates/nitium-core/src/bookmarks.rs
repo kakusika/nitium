@@ -485,22 +485,14 @@ mod tests {
         bookmarks.save(&profile).expect("save");
         let text = fs::read_to_string(profile.bookmarks_path()).expect("read");
 
-        let mut lines = text.lines();
-        assert_eq!(lines.next(), Some(FILE_HEADER));
-        assert_eq!(lines.next(), Some(""));
-        let first_entry = lines.next().expect("first entry");
-        let second_entry = lines.next().expect("second entry");
-        assert!(lines.next().is_none());
+        assert!(text.starts_with(FILE_HEADER));
         assert!(text.ends_with('\n'));
-
-        assert!(first_entry.starts_with("\"https://a.example/\": ("), "{first_entry}");
-        assert!(second_entry.starts_with("\"https://z.example/\": ("), "{second_entry}");
-        assert!(!first_entry.contains('{'));
-        assert!(!second_entry.contains('{'));
-        assert!(first_entry.contains("note:"));
-        assert!(first_entry.contains("tags:"));
-        assert!(!second_entry.contains("note:"));
-        assert!(!second_entry.contains("tags:"));
+        let pos_a = text.find("\"https://a.example/\"").expect("a entry");
+        let pos_z = text.find("\"https://z.example/\"").expect("z entry");
+        assert!(pos_a < pos_z, "entries should be sorted by URL:\n{text}");
+        assert!(!text.contains('{'));
+        assert!(text.contains("note:"));
+        assert!(text.contains("tags:"));
 
         assert_eq!(Bookmarks::load(&profile), bookmarks);
     }

@@ -25,15 +25,15 @@ use nitium_core::settings::{SEARCH_PRESETS, Settings, SettingsExt};
 use nitium_core::shortcuts::{self, Modifiers, Shortcut};
 use nitium_core::tabs::{CloseOutcome, PinOutcome, TabEntry, TabList};
 use nitium_core::unix_now;
-use nitium_core::workspaces::{Workspace, Workspaces};
+use nitium_core::workspaces::{PinnedTreeEntry, Workspace, Workspaces};
 use nitium_core::zoom;
 use slint::platform::Key;
 use slint::{Global, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::{
     BookmarkItem, BrowserEvent, BrowserLogic, DialogOwner, EngineConfig, EngineFactory,
-    HistoryItem, MenuRow, NoteItem, SuggestionInfo, TabInfo, Tokens, WebEngine, WebviewLogic,
-    WorkspaceInfo,
+    HistoryItem, MenuRow, NoteItem, SidebarPinnedRow, SuggestionInfo, TabInfo, Tokens, WebEngine,
+    WebviewLogic, WorkspaceInfo,
 };
 
 const MAX_SUGGESTIONS: usize = 8;
@@ -173,6 +173,10 @@ pub struct BrowserApp {
     tab_list: RefCell<TabList>,
     /// Slint view model mirrored from `tab_list`.
     tabs: Rc<VecModel<TabInfo>>,
+    /// Flattened pinned-tree view model (Tomet section folders + pinned tabs) for the sidebar.
+    sidebar_pinned_rows: Rc<VecModel<SidebarPinnedRow>>,
+    /// Collapsed folder keys (`"<workspace_id>:<folder_path>"`).
+    collapsed_folders: RefCell<HashSet<String>>,
     /// Ordered in-memory workspaces and active workspace selection.
     workspaces: RefCell<Workspaces>,
     /// Tab lists (including live WebViews) for inactive workspaces.
@@ -418,6 +422,8 @@ impl BrowserApp {
             engine: RefCell::new(None),
             tab_list: RefCell::new(tab_list),
             tabs: Rc::new(VecModel::default()),
+            sidebar_pinned_rows: Rc::new(VecModel::default()),
+            collapsed_folders: RefCell::new(HashSet::new()),
             workspaces: RefCell::new(workspaces),
             inactive_tabs: RefCell::new(HashMap::new()),
             loaded_workspaces: RefCell::new(HashSet::from([active_workspace_id])),
@@ -461,6 +467,7 @@ impl BrowserApp {
         }
 
         browser.set_tabs(ModelRc::from(this.tabs.clone()));
+        browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
         browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
         browser.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
         browser.set_settings_system_scheme_available(crate::theme::system_scheme_available());
@@ -489,6 +496,26 @@ impl BrowserApp {
         }
         {
             let this = this.clone();
+            browser.on_update_tab_meta(move |id, custom_title, note| {
+                this.update_tab_meta(id as TabId, custom_title.as_str(), note.as_str())
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_open_bookmark_popover(move || this.open_bookmark_popover());
+        }
+        {
+            let this = this.clone();
+            browser.on_save_bookmark_popover(move |title, note, tags| {
+                this.save_bookmark_popover(title.as_str(), note.as_str(), tags.as_str())
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_remove_bookmark_popover(move || this.remove_bookmark_popover());
+        }
+        {
+            let this = this.clone();
             browser.on_reload_tab(move |id| this.reload_tab(id as TabId));
         }
         {
@@ -498,6 +525,34 @@ impl BrowserApp {
         {
             let this = this.clone();
             browser.on_close_other_tabs(move |id| this.close_other_tabs(id as TabId));
+        }
+        {
+            let this = this.clone();
+            browser.on_reorder_tab(move |from, to| this.reorder_tab(from as TabId, to as TabId));
+        }
+        {
+            let this = this.clone();
+            browser.on_move_tab_to_folder(move |id, folder| {
+                this.move_tab_to_folder(id as TabId, folder.as_str())
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_toggle_folder(move |path| this.toggle_folder(path.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_create_folder(move |name| this.create_folder(name.as_str()));
+        }
+        {
+            let this = this.clone();
+            browser.on_rename_folder(move |path, name| {
+                this.rename_folder(path.as_str(), name.as_str())
+            });
+        }
+        {
+            let this = this.clone();
+            browser.on_delete_folder(move |path| this.delete_folder(path.as_str()));
         }
         {
             let this = this.clone();
@@ -908,7 +963,9 @@ impl BrowserApp {
         } else {
             let active_idx = self.start_active.min(self.start_tabs.len() - 1);
             let mut active_tab_id = None;
+            let active_ws_id = self.workspaces.borrow().active_id().to_string();
             for (index, tab) in self.start_tabs.iter().enumerate() {
+                let (meta_title, meta_note) = self.resolve_restored_tab_meta(&active_ws_id, tab);
                 if index == active_idx {
                     if let Some(page) = InternalPage::from_url(&tab.url) {
                         let lazy_id = self.next_lazy_id();
@@ -933,6 +990,11 @@ impl BrowserApp {
                         } else {
                             self.push_lazy_tab_row(lazy_id, &tab.url, &title);
                         }
+                        if meta_title.is_some() || meta_note.is_some() {
+                            self.tab_list
+                                .borrow_mut()
+                                .set_tab_meta(lazy_id, meta_title, meta_note);
+                        }
                         active_tab_id = Some(lazy_id);
                     } else {
                         let live_id = self
@@ -949,6 +1011,11 @@ impl BrowserApp {
                             if !tab.title.is_empty() {
                                 self.update_row(id, |entry| entry.title = tab.title.clone());
                             }
+                            if meta_title.is_some() || meta_note.is_some() {
+                                self.tab_list
+                                    .borrow_mut()
+                                    .set_tab_meta(id, meta_title, meta_note);
+                            }
                             active_tab_id = Some(id);
                         }
                     }
@@ -959,8 +1026,14 @@ impl BrowserApp {
                     } else {
                         self.push_lazy_tab_row(lazy_id, &tab.url, &tab.title);
                     }
+                    if meta_title.is_some() || meta_note.is_some() {
+                        self.tab_list
+                            .borrow_mut()
+                            .set_tab_meta(lazy_id, meta_title, meta_note);
+                    }
                 }
             }
+            self.rebuild_tabs_model();
             if let Some(id) = active_tab_id {
                 self.select_tab(id);
             }
@@ -1247,6 +1320,99 @@ impl BrowserApp {
             .map(|e| self.to_tab_info(e))
             .collect();
         self.tabs.set_vec(rows);
+        self.rebuild_sidebar_pinned_rows();
+    }
+
+    fn rebuild_sidebar_pinned_rows(&self) {
+        let (ws_id, tree) = {
+            let ws = self.workspaces.borrow();
+            (ws.active_id().to_string(), ws.active().pinned_tree_entries())
+        };
+        let collapsed = self.collapsed_folders.borrow();
+        let list = self.tab_list.borrow();
+
+        let is_ancestor_collapsed = |path: &str| -> bool {
+            let mut acc = String::new();
+            for seg in path.split('/') {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(seg);
+                if collapsed.contains(&format!("{ws_id}:{acc}")) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        let mut rows = Vec::new();
+        let mut matched_ids = HashSet::new();
+
+        for item in tree {
+            match item {
+                PinnedTreeEntry::Folder { path, name, depth } => {
+                    // Hide nested subfolders if any parent folder is collapsed.
+                    if let Some((parent, _)) = path.rsplit_once('/')
+                        && is_ancestor_collapsed(parent)
+                    {
+                        continue;
+                    }
+                    let is_collapsed = collapsed.contains(&format!("{ws_id}:{path}"));
+                    rows.push(SidebarPinnedRow {
+                        is_folder: true,
+                        depth: depth as i32,
+                        folder_path: path.into(),
+                        folder_name: name.into(),
+                        collapsed: is_collapsed,
+                        tab: TabInfo::default(),
+                    });
+                }
+                PinnedTreeEntry::Bookmark {
+                    url,
+                    folder_path,
+                    depth,
+                } => {
+                    let Some(entry) = list.entries().iter().find(|e| {
+                        e.pinned_home_url
+                            .as_deref()
+                            .map(input::without_fragment)
+                            == Some(url.as_str())
+                    }) else {
+                        continue;
+                    };
+                    matched_ids.insert(entry.id);
+                    if let Some(fp) = folder_path.as_deref()
+                        && is_ancestor_collapsed(fp)
+                    {
+                        continue;
+                    }
+                    rows.push(SidebarPinnedRow {
+                        is_folder: false,
+                        depth: depth as i32,
+                        folder_path: folder_path.unwrap_or_default().into(),
+                        folder_name: SharedString::new(),
+                        collapsed: false,
+                        tab: self.to_tab_info(entry),
+                    });
+                }
+            }
+        }
+
+        // Include any pinned tab not yet represented in the workspace tree at depth 0.
+        for entry in list.entries().iter().filter(|e| e.is_pinned()) {
+            if !matched_ids.contains(&entry.id) {
+                rows.push(SidebarPinnedRow {
+                    is_folder: false,
+                    depth: 0,
+                    folder_path: SharedString::new(),
+                    folder_name: SharedString::new(),
+                    collapsed: false,
+                    tab: self.to_tab_info(entry),
+                });
+            }
+        }
+
+        self.sidebar_pinned_rows.set_vec(rows);
     }
 
     fn select_tab(&self, tab: TabId) {
@@ -1281,6 +1447,7 @@ impl BrowserApp {
                         break;
                     }
                 }
+                self.rebuild_sidebar_pinned_rows();
                 live_id
             } else {
                 tab
@@ -1336,6 +1503,7 @@ impl BrowserApp {
                 self.tabs.set_row_data(i, row);
             }
         }
+        self.rebuild_sidebar_pinned_rows();
         self.clear_suggestions();
 
         if let Some(page) = internal_page {
@@ -1624,12 +1792,18 @@ impl BrowserApp {
             PinOutcome::Unpinned { .. } => old_home_url.map(|url| (false, url)),
         };
         if let Some((pinned, home_url)) = home_url_change {
+            let (custom_title, note) = self
+                .tab_list
+                .borrow()
+                .get(tab)
+                .map(|entry| (entry.custom_title.clone(), entry.note.clone()))
+                .unwrap_or((None, None));
             let active_id = {
                 let mut workspaces = self.workspaces.borrow_mut();
                 let active_id = workspaces.active_id().to_string();
                 if let Some(ws) = workspaces.get_mut(&active_id) {
                     if pinned {
-                        ws.add_pinned(&home_url);
+                        ws.add_pinned_with_meta(&home_url, custom_title, note);
                     } else {
                         ws.remove_pinned(&home_url);
                     }
@@ -1647,6 +1821,37 @@ impl BrowserApp {
         if let Some(id) = self.active_tab_id() {
             self.toggle_pin_tab(id);
         }
+    }
+
+    fn update_tab_meta(&self, tab: TabId, custom_title: &str, note: &str) {
+        let title_opt = Some(custom_title.trim().to_string()).filter(|s| !s.is_empty());
+        let note_opt = Some(note.trim().to_string()).filter(|s| !s.is_empty());
+        if !self
+            .tab_list
+            .borrow_mut()
+            .set_tab_meta(tab, title_opt.clone(), note_opt.clone())
+        {
+            return;
+        }
+        let pinned_home = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .and_then(|e| e.pinned_home_url.clone());
+        if let Some(home_url) = pinned_home {
+            let active_id = {
+                let mut workspaces = self.workspaces.borrow_mut();
+                let active_id = workspaces.active_id().to_string();
+                if let Some(ws) = workspaces.get_mut(&active_id) {
+                    ws.set_pinned_meta(&home_url, title_opt, note_opt);
+                }
+                active_id
+            };
+            self.save_workspace_file(&active_id);
+        }
+        self.rebuild_tabs_model();
+        self.sync_active(false);
+        self.save_session();
     }
 
     fn reload_tab(&self, tab: TabId) {
@@ -1691,6 +1896,163 @@ impl BrowserApp {
         }
         for id in to_close {
             self.close_tab(id);
+        }
+    }
+
+    fn toggle_folder(&self, folder_path: &str) {
+        let ws_id = self.workspaces.borrow().active_id().to_string();
+        let key = format!("{ws_id}:{folder_path}");
+        {
+            let mut collapsed = self.collapsed_folders.borrow_mut();
+            if !collapsed.remove(&key) {
+                collapsed.insert(key);
+            }
+        }
+        self.rebuild_sidebar_pinned_rows();
+    }
+
+    fn create_folder(&self, name: &str) {
+        let active_id = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            let active_id = workspaces.active_id().to_string();
+            if let Some(ws) = workspaces.get_mut(&active_id) {
+                ws.create_folder(name);
+            }
+            active_id
+        };
+        self.save_workspace_file(&active_id);
+        self.rebuild_sidebar_pinned_rows();
+    }
+
+    fn rename_folder(&self, folder_path: &str, new_name: &str) {
+        let active_id = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            let active_id = workspaces.active_id().to_string();
+            let changed = workspaces
+                .get_mut(&active_id)
+                .is_some_and(|ws| ws.rename_folder(folder_path, new_name));
+            if !changed {
+                return;
+            }
+            active_id
+        };
+        self.save_workspace_file(&active_id);
+        self.rebuild_sidebar_pinned_rows();
+    }
+
+    fn delete_folder(&self, folder_path: &str) {
+        let active_id = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            let active_id = workspaces.active_id().to_string();
+            let changed = workspaces
+                .get_mut(&active_id)
+                .is_some_and(|ws| ws.delete_folder(folder_path));
+            if !changed {
+                return;
+            }
+            active_id
+        };
+        self.save_workspace_file(&active_id);
+        self.rebuild_tabs_model();
+    }
+
+    fn move_tab_to_folder(&self, tab: TabId, folder_path: &str) {
+        // If an unpinned tab is dropped onto a folder, pin it first so it lives in the workspace.
+        let already_pinned = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .is_some_and(TabEntry::is_pinned);
+        if !already_pinned {
+            self.toggle_pin_tab(tab);
+        }
+        let Some(home_url) = self
+            .tab_list
+            .borrow()
+            .get(tab)
+            .and_then(|e| e.pinned_home_url.clone())
+        else {
+            return;
+        };
+        let target = if folder_path.trim().is_empty() {
+            None
+        } else {
+            Some(folder_path)
+        };
+        let active_id = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            let active_id = workspaces.active_id().to_string();
+            if let Some(ws) = workspaces.get_mut(&active_id) {
+                ws.move_pinned_to_folder(&home_url, target);
+            }
+            active_id
+        };
+        // Expand destination folder so the moved tab is immediately visible.
+        if let Some(fp) = target {
+            self.collapsed_folders
+                .borrow_mut()
+                .remove(&format!("{active_id}:{fp}"));
+        }
+        self.save_workspace_file(&active_id);
+        self.rebuild_tabs_model();
+        self.save_session();
+    }
+
+    fn reorder_tab(&self, dragged: TabId, target: TabId) {
+        if dragged == target {
+            return;
+        }
+        let info = {
+            let list = self.tab_list.borrow();
+            let src = list.get(dragged);
+            let dst = list.get(target);
+            match (src, dst) {
+                (Some(s), Some(d)) => Some((
+                    s.is_pinned(),
+                    s.pinned_home_url.clone(),
+                    d.is_pinned(),
+                    d.pinned_home_url.clone(),
+                )),
+                _ => None,
+            }
+        };
+        let Some((src_pinned, mut src_home, dst_pinned, dst_home)) = info else {
+            return;
+        };
+
+        // Dragging an unpinned tab onto a pinned tab pins it and places it there.
+        if !src_pinned && dst_pinned {
+            self.toggle_pin_tab(dragged);
+            src_home = self
+                .tab_list
+                .borrow()
+                .get(dragged)
+                .and_then(|e| e.pinned_home_url.clone());
+        } else if src_pinned && !dst_pinned {
+            // Dragging a pinned tab onto the unpinned area unpins it.
+            self.toggle_pin_tab(dragged);
+        }
+
+        let moved = self.tab_list.borrow_mut().move_tab(dragged, target);
+        if dst_pinned
+            && let (Some(sh), Some(dh)) = (src_home.as_deref(), dst_home.as_deref())
+        {
+            let active_id = {
+                let mut workspaces = self.workspaces.borrow_mut();
+                let active_id = workspaces.active_id().to_string();
+                if let Some(ws) = workspaces.get_mut(&active_id) {
+                    ws.reorder_pinned(sh, dh);
+                }
+                active_id
+            };
+            self.save_workspace_file(&active_id);
+            self.rebuild_tabs_model();
+            self.save_session();
+            return;
+        }
+        if moved {
+            self.rebuild_tabs_model();
+            self.save_session();
         }
     }
 
@@ -1775,6 +2137,26 @@ impl BrowserApp {
         }
     }
 
+    fn resolve_restored_tab_meta(
+        &self,
+        workspace_id: &str,
+        tab: &SessionTab,
+    ) -> (Option<String>, Option<String>) {
+        if let Some(home_url) = tab.pinned_home_url.as_deref()
+            && let Some((ws_title, ws_note)) = self
+                .workspaces
+                .borrow()
+                .get(workspace_id)
+                .and_then(|ws| ws.pinned_meta(home_url))
+        {
+            return (
+                ws_title.map(str::to_string).or_else(|| tab.custom_title.clone()),
+                ws_note.map(str::to_string).or_else(|| tab.note.clone()),
+            );
+        }
+        (tab.custom_title.clone(), tab.note.clone())
+    }
+
     fn build_lazy_tab_list(&self, session: Session) -> TabList {
         let mut list = TabList::new();
         if !session.closed_urls.is_empty() {
@@ -1787,6 +2169,10 @@ impl BrowserApp {
                 list.push_lazy_pinned(lazy_id, &tab.url, &tab.title, home_url);
             } else {
                 list.push_lazy(lazy_id, &tab.url, &tab.title);
+            }
+            let (meta_title, meta_note) = self.resolve_restored_tab_meta(&session.workspace_id, tab);
+            if meta_title.is_some() || meta_note.is_some() {
+                list.set_tab_meta(lazy_id, meta_title, meta_note);
             }
             if index == session.active {
                 active_tab_id = Some(lazy_id);
@@ -2076,6 +2462,108 @@ impl BrowserApp {
 
     // -- Bookmarks and suggestions -------------------------------------------
 
+    fn save_bookmarks(&self) {
+        if let Some(profile) = &self.profile
+            && let Err(err) = self.bookmarks.borrow().save(profile)
+        {
+            eprintln!("nitium: cannot save bookmarks: {err}");
+        }
+    }
+
+    fn open_bookmark_popover(&self) {
+        let active = self
+            .tab_list
+            .borrow()
+            .active()
+            .map(|entry| (entry.url.clone(), entry.title.clone()));
+        let Some((url, page_title)) = active else {
+            return;
+        };
+        if !input::is_web_url(&url) || InternalPage::from_url(&url).is_some() {
+            return;
+        }
+        let bookmark = {
+            let mut bm = self.bookmarks.borrow_mut();
+            if bm.get(&url).is_none() {
+                bm.add(&url, &page_title, unix_now());
+            }
+            bm.get(&url).cloned()
+        };
+        let Some(bm) = bookmark else {
+            return;
+        };
+        self.save_bookmarks();
+        if let Some(browser) = self.browser() {
+            browser.set_bookmark_popover_url(bm.url.as_str().into());
+            browser.set_bookmark_popover_title(bm.title.as_str().into());
+            browser.set_bookmark_popover_note(bm.note.as_deref().unwrap_or("").into());
+            browser.set_bookmark_popover_tags(bm.tags.join(", ").into());
+            browser.set_bookmark_popover_open(true);
+            if browser.get_active_page() == InternalPage::Bookmarks.id() {
+                let filter = browser.get_bookmarks_filter();
+                self.populate_bookmarks(filter.as_str());
+            }
+        }
+        self.sync_active(false);
+        self.rebuild_tabs_model();
+    }
+
+    fn save_bookmark_popover(&self, title: &str, note: &str, tags_csv: &str) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let url = browser.get_bookmark_popover_url().to_string();
+        if url.is_empty() {
+            browser.set_bookmark_popover_open(false);
+            return;
+        }
+        let tags: Vec<String> = tags_csv
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let note_opt = {
+            let trimmed = note.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        };
+        {
+            let mut bm = self.bookmarks.borrow_mut();
+            bm.rename(&url, title);
+            bm.set_note(&url, note_opt);
+            bm.set_tags(&url, tags);
+        }
+        self.save_bookmarks();
+        browser.set_bookmark_popover_open(false);
+        if browser.get_active_page() == InternalPage::Bookmarks.id() {
+            let filter = browser.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+        self.sync_active(false);
+        self.rebuild_tabs_model();
+    }
+
+    fn remove_bookmark_popover(&self) {
+        let Some(browser) = self.browser() else {
+            return;
+        };
+        let url = browser.get_bookmark_popover_url().to_string();
+        if !url.is_empty() {
+            self.bookmarks.borrow_mut().remove(&url);
+            self.save_bookmarks();
+        }
+        browser.set_bookmark_popover_open(false);
+        if browser.get_active_page() == InternalPage::Bookmarks.id() {
+            let filter = browser.get_bookmarks_filter();
+            self.populate_bookmarks(filter.as_str());
+        }
+        self.sync_active(false);
+        self.rebuild_tabs_model();
+    }
+
     fn toggle_bookmark(&self) {
         let active = self
             .tab_list
@@ -2194,7 +2682,7 @@ impl BrowserApp {
                     browser.invoke_focus_address();
                 }
             }
-            Shortcut::ToggleBookmark => self.toggle_bookmark(),
+            Shortcut::ToggleBookmark => self.open_bookmark_popover(),
             Shortcut::ZoomIn => self.zoom_by(zoom::zoom_in),
             Shortcut::ZoomOut => self.zoom_by(zoom::zoom_out),
             Shortcut::ZoomReset => self.zoom_by(|_| zoom::DEFAULT),
@@ -2824,7 +3312,11 @@ impl BrowserApp {
                     .map(|(index, entry)| (index, self.to_tab_info(entry), entry.active))
             };
             if let Some((index, row, active)) = updated {
+                let is_pinned = row.pinned;
                 self.tabs.set_row_data(index, row);
+                if is_pinned {
+                    self.rebuild_sidebar_pinned_rows();
+                }
                 if active {
                     self.sync_active(false);
                 }
@@ -3253,6 +3745,8 @@ impl BrowserApp {
                     self.tabs.set_row_data(idx, self.to_tab_info(entry));
                 }
             }
+            drop(list);
+            self.rebuild_sidebar_pinned_rows();
         }
         self.sync_active(false);
 
@@ -3401,14 +3895,31 @@ impl BrowserApp {
         for (index, info) in updates {
             self.tabs.set_row_data(index, info);
         }
+        self.rebuild_sidebar_pinned_rows();
     }
 
     fn to_tab_info(&self, entry: &TabEntry) -> TabInfo {
         let favicon = self.resolve_favicon(&entry.url);
         let has_favicon = favicon.is_some();
+        let bm = self.bookmarks.borrow().get(&entry.url).cloned();
+        let bm_title = bm
+            .as_ref()
+            .map(|b| b.title.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let bm_note = bm
+            .and_then(|b| b.note)
+            .unwrap_or_default();
+        // Cascade display title: tab custom title > bookmark title > page title.
+        let display_title = entry
+            .custom_title
+            .as_deref()
+            .or(bm_title.as_deref())
+            .unwrap_or(entry.title.as_str());
+        let has_note = entry.note.is_some() || !bm_note.is_empty();
         TabInfo {
             id: entry.id as i32,
-            title: entry.title.as_str().into(),
+            title: display_title.into(),
             url: entry.url.as_str().into(),
             loading: entry.loading,
             active: entry.active,
@@ -3418,6 +3929,10 @@ impl BrowserApp {
             is_note: input::parse_note_id(&entry.url).is_some(),
             has_favicon,
             favicon: favicon.unwrap_or_default(),
+            custom_title: entry.custom_title.as_deref().unwrap_or("").into(),
+            note: entry.note.as_deref().unwrap_or("").into(),
+            has_note,
+            bookmark_note: bm_note.into(),
         }
     }
 }

@@ -13,15 +13,18 @@ use crate::profile::Profile;
 use crate::storage;
 
 pub const DEFAULT_WORKSPACE_ID: &str = "default";
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
-/// A single saved tab with its URL, document title, and optional pinned home URL.
+/// A single saved tab with its URL, document title, optional pinned home URL,
+/// and optional workspace-scoped custom title and note.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SessionTab {
     pub url: String,
     pub title: String,
     /// Home URL for pinned tabs (defined by workspace); `None` for ephemeral tabs.
     pub pinned_home_url: Option<String>,
+    pub custom_title: Option<String>,
+    pub note: Option<String>,
 }
 
 impl SessionTab {
@@ -30,6 +33,8 @@ impl SessionTab {
             url: url.into(),
             title: title.into(),
             pinned_home_url: None,
+            custom_title: None,
+            note: None,
         }
     }
 
@@ -42,7 +47,15 @@ impl SessionTab {
             url: url.into(),
             title: title.into(),
             pinned_home_url: Some(home_url.into()),
+            custom_title: None,
+            note: None,
         }
+    }
+
+    pub fn with_meta(mut self, custom_title: Option<String>, note: Option<String>) -> Self {
+        self.custom_title = custom_title;
+        self.note = note;
+        self
     }
 }
 
@@ -261,6 +274,8 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
                      url              TEXT NOT NULL,
                      title            TEXT NOT NULL DEFAULT '',
                      pinned_home_url  TEXT,
+                     custom_title     TEXT,
+                     note             TEXT,
                      UNIQUE(workspace_id, position)
                  );
 
@@ -272,10 +287,18 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
                      UNIQUE(workspace_id, position)
                  );",
             )?;
-        } else if version == 1 {
-            tx.execute_batch(
-                "ALTER TABLE workspace_state ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;",
-            )?;
+        } else {
+            if version < 2 {
+                tx.execute_batch(
+                    "ALTER TABLE workspace_state ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            if version < 3 {
+                tx.execute_batch(
+                    "ALTER TABLE tabs ADD COLUMN custom_title TEXT;
+                     ALTER TABLE tabs ADD COLUMN note TEXT;",
+                )?;
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -296,7 +319,7 @@ fn load_from_db(path: &Path, workspace_id: &str) -> rusqlite::Result<Session> {
         .optional()?;
 
     let mut tabs_stmt = conn.prepare(
-        "SELECT url, title, pinned_home_url
+        "SELECT url, title, pinned_home_url, custom_title, note
          FROM tabs
          WHERE workspace_id = ?1
          ORDER BY position ASC",
@@ -307,6 +330,8 @@ fn load_from_db(path: &Path, workspace_id: &str) -> rusqlite::Result<Session> {
                 url: row.get(0)?,
                 title: row.get(1)?,
                 pinned_home_url: row.get(2)?,
+                custom_title: row.get(3)?,
+                note: row.get(4)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
@@ -366,8 +391,8 @@ fn save_to_db(path: &Path, session: &Session) -> rusqlite::Result<()> {
 
     {
         let mut insert_tab = tx.prepare(
-            "INSERT INTO tabs (workspace_id, position, url, title, pinned_home_url)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO tabs (workspace_id, position, url, title, pinned_home_url, custom_title, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for (pos, tab) in kept_tabs.iter().enumerate() {
             insert_tab.execute(params![
@@ -376,6 +401,8 @@ fn save_to_db(path: &Path, session: &Session) -> rusqlite::Result<()> {
                 tab.url,
                 tab.title,
                 tab.pinned_home_url,
+                tab.custom_title,
+                tab.note,
             ])?;
         }
     }

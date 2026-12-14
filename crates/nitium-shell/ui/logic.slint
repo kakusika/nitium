@@ -1,11 +1,12 @@
-import { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, HistoryItem, NoteItem, MenuRow }
 
 /// Browser state owned by the application (tabs, address bar) and the user
 /// intents the UI raises. The Rust side implements every callback.
 export global BrowserLogic {
     in property <[TabInfo]> tabs;
+    in property <[SidebarPinnedRow]> sidebar-pinned-rows;
     in property <[WorkspaceInfo]> workspaces;
     in property <string> active-workspace-id: "default";
     in property <string> active-workspace-name: "Default";
@@ -84,9 +85,26 @@ export global BrowserLogic {
     callback select-tab(int);
     callback toggle-pin-tab(int);
     callback toggle-pin-active-tab();
+    callback update-tab-meta(int, string, string);
     callback reload-tab(int);
     callback duplicate-tab(int);
     callback close-other-tabs(int);
+    callback reorder-tab(int, int);
+    callback move-tab-to-folder(int, string);
+    callback toggle-folder(string);
+    callback create-folder(string);
+    callback rename-folder(string, string);
+    callback delete-folder(string);
+
+    // Bookmark popover (URL-global title, note, tags in bookmark.ctmt).
+    in-out property <bool> bookmark-popover-open: false;
+    in-out property <string> bookmark-popover-url: "";
+    in-out property <string> bookmark-popover-title: "";
+    in-out property <string> bookmark-popover-note: "";
+    in-out property <string> bookmark-popover-tags: "";
+    callback open-bookmark-popover();
+    callback save-bookmark-popover(string, string, string);
+    callback remove-bookmark-popover();
     callback select-workspace(string);
     callback create-workspace(string);
     callback rename-workspace(string, string);

@@ -10,6 +10,10 @@ export struct TabInfo {
     is-note: bool,
     has-favicon: bool,
     favicon: image,
+    custom-title: string,
+    note: string,
+    has-note: bool,
+    bookmark-note: string,
 }
 
 export struct WorkspaceInfo {
@@ -17,6 +21,17 @@ export struct WorkspaceInfo {
     name: string,
     active: bool,
     tab-count: int,
+}
+
+/// One row in the vertical sidebar's pinned section: either a collapsible Tomet section
+/// folder (`is-folder == true`) or a pinned tab (`is-folder == false`).
+export struct SidebarPinnedRow {
+    is-folder: bool,
+    depth: int,
+    folder-path: string,
+    folder-name: string,
+    collapsed: bool,
+    tab: TabInfo,
 }
 
 /// One row of the address bar drop-down.

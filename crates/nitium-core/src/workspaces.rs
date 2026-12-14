@@ -6,7 +6,10 @@ use std::fs;
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tomet_ast::{Block, Document, Element, Inline, PlainValue, Tuple, Value};
+use tomet_ast::{
+    Attribute, Block, Data, Document, Element, EntryKey, Inline, Member, Name, Placement,
+    PlainValue, Section, Text, Tuple, Value,
+};
 
 use crate::input::{is_pinnable_url, without_fragment};
 use crate::notes::generate_note_id;
@@ -14,13 +17,31 @@ use crate::profile::Profile;
 use crate::session::{self, DEFAULT_WORKSPACE_ID};
 use crate::storage;
 
-const FILE_HEADER: &str = "::kind(nitium.workspace, version: \"0.1.0\")";
+const WORKSPACE_KIND: &str = "nitium.workspace";
+const WORKSPACE_VERSION: &str = "0.1.0";
+
+/// Flattened representation of a workspace's pinned tree for sidebar rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinnedTreeEntry {
+    Folder {
+        path: String,
+        name: String,
+        depth: usize,
+    },
+    Bookmark {
+        url: String,
+        folder_path: Option<String>,
+        depth: usize,
+    },
+}
 
 /// An entry in a workspace's pinned tree: either a bookmark or a folder of child nodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceNode {
     Bookmark {
         url: String,
+        title: Option<String>,
+        note: Option<String>,
         icon: Option<String>,
         color: Option<String>,
     },
@@ -54,6 +75,17 @@ impl Workspace {
     /// Appends `url` (with `#fragment` stripped) as a top-level `WorkspaceNode::Bookmark`
     /// if it is a web URL and not already present anywhere in `pinned_urls()`.
     pub fn add_pinned(&mut self, url: &str) -> bool {
+        self.add_pinned_with_meta(url, None, None)
+    }
+
+    /// Appends `url` (with `#fragment` stripped) along with optional workspace-scoped
+    /// `title` and `note`.
+    pub fn add_pinned_with_meta(
+        &mut self,
+        url: &str,
+        title: Option<String>,
+        note: Option<String>,
+    ) -> bool {
         let url = without_fragment(url);
         if !is_pinnable_url(url) {
             return false;
@@ -61,12 +93,156 @@ impl Workspace {
         if self.pinned_urls().iter().any(|existing| existing == url) {
             return false;
         }
+        let title = title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let note = note
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         self.items.push(WorkspaceNode::Bookmark {
             url: url.to_string(),
+            title,
+            note,
             icon: None,
             color: None,
         });
         true
+    }
+
+    /// Returns `(title, note)` stored for a pinned `url` (ignoring `#fragment`).
+    pub fn pinned_meta(&self, url: &str) -> Option<(Option<&str>, Option<&str>)> {
+        find_pinned_meta(&self.items, without_fragment(url))
+    }
+
+    /// Updates `(title, note)` on the pinned node matching `url` (ignoring `#fragment`).
+    pub fn set_pinned_meta(
+        &mut self,
+        url: &str,
+        title: Option<String>,
+        note: Option<String>,
+    ) -> bool {
+        let title = title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let note = note
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        update_pinned_meta(&mut self.items, without_fragment(url), &title, &note)
+    }
+
+    /// Returns a flattened depth-first list of folders and pinned bookmarks for sidebar display.
+    pub fn pinned_tree_entries(&self) -> Vec<PinnedTreeEntry> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        collect_tree_entries(&self.items, None, 0, &mut out, &mut seen);
+        out
+    }
+
+    /// Returns all folder paths (slash-separated, e.g. `"Papers"`, `"Papers/Proofs"`).
+    pub fn folder_paths(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        collect_folder_paths(&self.items, None, &mut out);
+        out
+    }
+
+    /// Creates a new top-level folder (Tomet section), ensuring a unique sibling name,
+    /// and returns its path.
+    pub fn create_folder(&mut self, name: &str) -> String {
+        let base = {
+            let t = name.trim();
+            if t.is_empty() { "Folder" } else { t }
+        };
+        let unique = unique_folder_name(&self.items, base);
+        self.items.push(WorkspaceNode::Folder {
+            name: unique.clone(),
+            icon: None,
+            color: None,
+            children: Vec::new(),
+        });
+        unique
+    }
+
+    /// Renames the folder at `path` to `new_name`.
+    pub fn rename_folder(&mut self, path: &str, new_name: &str) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() {
+            return false;
+        }
+        rename_folder_by_segments(&mut self.items, &segments, trimmed)
+    }
+
+    /// Deletes the folder at `path`, preserving any pinned bookmarks inside by moving them
+    /// to the workspace root so no pinned tabs are lost.
+    pub fn delete_folder(&mut self, path: &str) -> bool {
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() {
+            return false;
+        }
+        let mut rescued = Vec::new();
+        let deleted = delete_folder_by_segments(&mut self.items, &segments, &mut rescued);
+        if deleted {
+            // Keep root bookmarks before top-level folders so sections remain clean.
+            let insert_at = self
+                .items
+                .iter()
+                .position(|n| matches!(n, WorkspaceNode::Folder { .. }))
+                .unwrap_or(self.items.len());
+            for (i, bm) in rescued.into_iter().enumerate() {
+                self.items.insert(insert_at + i, bm);
+            }
+        }
+        deleted
+    }
+
+    /// Moves a pinned bookmark (`url`) into `folder_path` (`None` = workspace root).
+    pub fn move_pinned_to_folder(&mut self, url: &str, folder_path: Option<&str>) -> bool {
+        let target = without_fragment(url);
+        let Some(node) = take_pinned_node(&mut self.items, target) else {
+            return false;
+        };
+        match folder_path.map(str::trim).filter(|s| !s.is_empty()) {
+            None => {
+                let insert_at = self
+                    .items
+                    .iter()
+                    .position(|n| matches!(n, WorkspaceNode::Folder { .. }))
+                    .unwrap_or(self.items.len());
+                self.items.insert(insert_at, node);
+                true
+            }
+            Some(path) => {
+                let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+                if insert_into_folder(&mut self.items, &segments, node.clone()) {
+                    true
+                } else {
+                    self.items.push(node);
+                    false
+                }
+            }
+        }
+    }
+
+    /// Reorders pinned bookmark `url` to the position of `target_url` (moving into
+    /// `target_url`'s folder if they differed).
+    pub fn reorder_pinned(&mut self, url: &str, target_url: &str) -> bool {
+        let src = without_fragment(url);
+        let dst = without_fragment(target_url);
+        if src == dst {
+            return false;
+        }
+        let Some(node) = take_pinned_node(&mut self.items, src) else {
+            return false;
+        };
+        if insert_before_bookmark(&mut self.items, dst, node.clone()) {
+            true
+        } else {
+            self.items.push(node);
+            false
+        }
     }
 
     /// Recursively removes any `Bookmark` matching `url` (ignoring `#fragment`).
@@ -113,6 +289,249 @@ fn remove_pinned_from(nodes: &mut Vec<WorkspaceNode>, target: &str) -> bool {
         idx += 1;
     }
     removed
+}
+
+fn find_pinned_meta<'a>(
+    nodes: &'a [WorkspaceNode],
+    target: &str,
+) -> Option<(Option<&'a str>, Option<&'a str>)> {
+    for node in nodes {
+        match node {
+            WorkspaceNode::Bookmark {
+                url, title, note, ..
+            } => {
+                if without_fragment(url) == target {
+                    return Some((title.as_deref(), note.as_deref()));
+                }
+            }
+            WorkspaceNode::Folder { children, .. } => {
+                if let Some(found) = find_pinned_meta(children, target) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn update_pinned_meta(
+    nodes: &mut [WorkspaceNode],
+    target: &str,
+    new_title: &Option<String>,
+    new_note: &Option<String>,
+) -> bool {
+    let mut updated = false;
+    for node in nodes {
+        match node {
+            WorkspaceNode::Bookmark {
+                url, title, note, ..
+            } => {
+                if without_fragment(url) == target {
+                    *title = new_title.clone();
+                    *note = new_note.clone();
+                    updated = true;
+                }
+            }
+            WorkspaceNode::Folder { children, .. } => {
+                if update_pinned_meta(children, target, new_title, new_note) {
+                    updated = true;
+                }
+            }
+        }
+    }
+    updated
+}
+
+fn collect_tree_entries(
+    nodes: &[WorkspaceNode],
+    parent_path: Option<&str>,
+    depth: usize,
+    out: &mut Vec<PinnedTreeEntry>,
+    seen: &mut HashSet<String>,
+) {
+    for node in nodes {
+        match node {
+            WorkspaceNode::Bookmark { url, .. } => {
+                let clean = without_fragment(url);
+                if is_pinnable_url(clean) && seen.insert(clean.to_string()) {
+                    out.push(PinnedTreeEntry::Bookmark {
+                        url: clean.to_string(),
+                        folder_path: parent_path.map(str::to_string),
+                        depth,
+                    });
+                }
+            }
+            WorkspaceNode::Folder { name, children, .. } => {
+                let path = match parent_path {
+                    Some(p) => format!("{p}/{name}"),
+                    None => name.clone(),
+                };
+                out.push(PinnedTreeEntry::Folder {
+                    path: path.clone(),
+                    name: name.clone(),
+                    depth,
+                });
+                collect_tree_entries(children, Some(&path), depth + 1, out, seen);
+            }
+        }
+    }
+}
+
+fn collect_folder_paths(
+    nodes: &[WorkspaceNode],
+    parent_path: Option<&str>,
+    out: &mut Vec<String>,
+) {
+    for node in nodes {
+        if let WorkspaceNode::Folder { name, children, .. } = node {
+            let path = match parent_path {
+                Some(p) => format!("{p}/{name}"),
+                None => name.clone(),
+            };
+            out.push(path.clone());
+            collect_folder_paths(children, Some(&path), out);
+        }
+    }
+}
+
+fn unique_folder_name(siblings: &[WorkspaceNode], base: &str) -> String {
+    let exists = |cand: &str| {
+        siblings
+            .iter()
+            .any(|n| matches!(n, WorkspaceNode::Folder { name, .. } if name == cand))
+    };
+    if !exists(base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = format!("{base} {n}");
+        if !exists(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn rename_folder_by_segments(
+    nodes: &mut [WorkspaceNode],
+    segments: &[&str],
+    new_name: &str,
+) -> bool {
+    let Some((&first, rest)) = segments.split_first() else {
+        return false;
+    };
+    for node in nodes {
+        if let WorkspaceNode::Folder { name, children, .. } = node
+            && name == first
+        {
+            if rest.is_empty() {
+                *name = new_name.to_string();
+                return true;
+            }
+            return rename_folder_by_segments(children, rest, new_name);
+        }
+    }
+    false
+}
+
+fn collect_all_bookmarks(nodes: Vec<WorkspaceNode>, out: &mut Vec<WorkspaceNode>) {
+    for node in nodes {
+        match node {
+            bm @ WorkspaceNode::Bookmark { .. } => out.push(bm),
+            WorkspaceNode::Folder { children, .. } => collect_all_bookmarks(children, out),
+        }
+    }
+}
+
+fn delete_folder_by_segments(
+    nodes: &mut Vec<WorkspaceNode>,
+    segments: &[&str],
+    rescued: &mut Vec<WorkspaceNode>,
+) -> bool {
+    let Some((&first, rest)) = segments.split_first() else {
+        return false;
+    };
+    for idx in 0..nodes.len() {
+        let matches_name = matches!(&nodes[idx], WorkspaceNode::Folder { name, .. } if name == first);
+        if matches_name {
+            if rest.is_empty() {
+                if let WorkspaceNode::Folder { children, .. } = nodes.remove(idx) {
+                    collect_all_bookmarks(children, rescued);
+                }
+                return true;
+            }
+            if let WorkspaceNode::Folder { children, .. } = &mut nodes[idx] {
+                return delete_folder_by_segments(children, rest, rescued);
+            }
+        }
+    }
+    false
+}
+
+fn take_pinned_node(nodes: &mut Vec<WorkspaceNode>, target: &str) -> Option<WorkspaceNode> {
+    for idx in 0..nodes.len() {
+        match &mut nodes[idx] {
+            WorkspaceNode::Bookmark { url, .. } if without_fragment(url) == target => {
+                return Some(nodes.remove(idx));
+            }
+            WorkspaceNode::Folder { children, .. } => {
+                if let Some(found) = take_pinned_node(children, target) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn insert_into_folder(
+    nodes: &mut [WorkspaceNode],
+    segments: &[&str],
+    item: WorkspaceNode,
+) -> bool {
+    let Some((&first, rest)) = segments.split_first() else {
+        return false;
+    };
+    for node in nodes {
+        if let WorkspaceNode::Folder { name, children, .. } = node
+            && name == first
+        {
+            if rest.is_empty() {
+                let insert_at = children
+                    .iter()
+                    .position(|n| matches!(n, WorkspaceNode::Folder { .. }))
+                    .unwrap_or(children.len());
+                children.insert(insert_at, item);
+                return true;
+            }
+            return insert_into_folder(children, rest, item);
+        }
+    }
+    false
+}
+
+fn insert_before_bookmark(
+    nodes: &mut Vec<WorkspaceNode>,
+    target_url: &str,
+    item: WorkspaceNode,
+) -> bool {
+    for idx in 0..nodes.len() {
+        match &mut nodes[idx] {
+            WorkspaceNode::Bookmark { url, .. } if without_fragment(url) == target_url => {
+                nodes.insert(idx, item);
+                return true;
+            }
+            WorkspaceNode::Folder { children, .. } => {
+                if insert_before_bookmark(children, target_url, item.clone()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Ordered list of workspaces with a guaranteed non-empty active selection.
@@ -367,81 +786,147 @@ impl Workspaces {
     }
 }
 
-/// Encodes a [`Workspace`] as a Tomet (`.tmt`) document without `{}` blocks.
-pub fn encode_workspace_tmt(ws: &Workspace) -> String {
-    let mut out = String::new();
-    out.push_str(FILE_HEADER);
-    out.push('\n');
-
-    out.push_str("::meta(name: ");
-    tomet_spelling::write_scalar_string(&ws.name, &mut out);
-    if let Some(icon) = normalized_optional(ws.icon.as_deref()) {
-        out.push_str(", icon: ");
-        tomet_spelling::write_scalar_string(icon, &mut out);
-    }
-    if let Some(color) = normalized_optional(ws.color.as_deref()) {
-        out.push_str(", color: ");
-        tomet_spelling::write_scalar_string(color, &mut out);
-    }
-    out.push_str(")\n");
-
-    if !ws.items.is_empty() {
-        out.push('\n');
-        for node in &ws.items {
-            write_node(node, 0, &mut out);
-        }
-    }
-
-    out
+fn text_val(s: &str) -> Value {
+    Value::from(cotomet::Scalar::Text(s.to_string()))
 }
 
-fn write_node(node: &WorkspaceNode, depth: usize, out: &mut String) {
-    push_indent(depth, out);
-    match node {
-        WorkspaceNode::Bookmark { url, icon, color } => {
-            out.push_str("@bookmark(");
-            tomet_spelling::write_scalar_string(url, out);
-            write_optional_attrs(icon.as_deref(), color.as_deref(), out);
-            out.push_str(")\n");
+/// Encodes a [`Workspace`] as a Tomet (`.tmt`) document via `tomet-ast` and `tomet-printer`,
+/// representing folders as native Tomet sections (`= Folder`, `== Subfolder`).
+pub fn encode_workspace_tmt(ws: &Workspace) -> String {
+    let kind_args = Tuple::try_from_parts(
+        [text_val(WORKSPACE_KIND)],
+        [(
+            EntryKey::Name("version".to_string()),
+            Member::Value(text_val(WORKSPACE_VERSION)),
+        )],
+    )
+    .expect("static kind args are unique");
+    let kind_decl = Attribute {
+        name: Name::bare("kind"),
+        args: Some(kind_args),
+        content: None,
+        id: None,
+        span: Default::default(),
+    };
+
+    let mut meta_pairs = vec![("name".to_string(), text_val(&ws.name))];
+    if let Some(icon) = normalized_optional(ws.icon.as_deref()) {
+        meta_pairs.push(("icon".to_string(), text_val(icon)));
+    }
+    if let Some(color) = normalized_optional(ws.color.as_deref()) {
+        meta_pairs.push(("color".to_string(), text_val(color)));
+    }
+    let meta_decl = Attribute {
+        name: Name::bare("meta"),
+        args: Some(Tuple::from_named(meta_pairs)),
+        content: None,
+        id: None,
+        span: Default::default(),
+    };
+
+    let body = build_blocks(&ws.items, 1);
+    let doc = Document::new(vec![kind_decl, meta_decl], body, Default::default());
+    tomet_printer::document_to_tmt(&doc)
+}
+
+fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
+    // Emit bookmarks before sections at every level so root/folder bookmarks are never
+    // accidentally absorbed into a preceding section when re-parsed.
+    let mut blocks = Vec::new();
+    for node in nodes {
+        if let WorkspaceNode::Bookmark {
+            url,
+            title,
+            note,
+            icon,
+            color,
+        } = node
+        {
+            blocks.push(build_bookmark_block(
+                url,
+                title.as_deref(),
+                note.as_deref(),
+                icon.as_deref(),
+                color.as_deref(),
+            ));
         }
-        WorkspaceNode::Folder {
+    }
+    for node in nodes {
+        if let WorkspaceNode::Folder {
             name,
             icon,
             color,
             children,
-        } => {
-            out.push_str("@folder(");
-            tomet_spelling::write_scalar_string(name, out);
-            write_optional_attrs(icon.as_deref(), color.as_deref(), out);
-            if children.is_empty() {
-                out.push_str(")[]\n");
-            } else {
-                out.push_str(")[\n");
-                for child in children {
-                    write_node(child, depth + 1, out);
-                }
-                push_indent(depth, out);
-                out.push_str("]\n");
+        } = node
+        {
+            let mut sec_pairs = Vec::new();
+            if let Some(icon) = normalized_optional(icon.as_deref()) {
+                sec_pairs.push(("icon".to_string(), text_val(icon)));
             }
+            if let Some(color) = normalized_optional(color.as_deref()) {
+                sec_pairs.push(("color".to_string(), text_val(color)));
+            }
+            let mut sec = Section::new(
+                section_level,
+                vec![Inline::Text(Text::new(name.as_str(), Default::default()))],
+                Default::default(),
+            );
+            if !sec_pairs.is_empty() {
+                sec.data.args = Some(Tuple::from_named(sec_pairs));
+            }
+            sec.blocks = build_blocks(children, section_level + 1);
+            blocks.push(Block::Section(sec));
         }
     }
+    blocks
 }
 
-fn write_optional_attrs(icon: Option<&str>, color: Option<&str>, out: &mut String) {
+fn build_bookmark_block(
+    url: &str,
+    title: Option<&str>,
+    note: Option<&str>,
+    icon: Option<&str>,
+    color: Option<&str>,
+) -> Block {
+    let mut bindings = Vec::new();
+    if let Some(title) = normalized_optional(title) {
+        bindings.push((
+            EntryKey::Name("title".to_string()),
+            Member::Value(text_val(title)),
+        ));
+    }
+    if let Some(note) = normalized_optional(note) {
+        bindings.push((
+            EntryKey::Name("note".to_string()),
+            Member::Value(text_val(note)),
+        ));
+    }
     if let Some(icon) = normalized_optional(icon) {
-        out.push_str(", icon: ");
-        tomet_spelling::write_scalar_string(icon, out);
+        bindings.push((
+            EntryKey::Name("icon".to_string()),
+            Member::Value(text_val(icon)),
+        ));
     }
     if let Some(color) = normalized_optional(color) {
-        out.push_str(", color: ");
-        tomet_spelling::write_scalar_string(color, out);
+        bindings.push((
+            EntryKey::Name("color".to_string()),
+            Member::Value(text_val(color)),
+        ));
     }
-}
-
-fn push_indent(depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
+    let args = Tuple::try_from_parts([text_val(url)], bindings)
+        .expect("static bookmark keys are unique");
+    Block::Element(Element {
+        name: Name::bare("bookmark"),
+        placement: Placement::Block,
+        data: Data {
+            args: Some(args),
+            ..Default::default()
+        },
+        content: None,
+        id: None,
+        connects: Vec::new(),
+        span: Default::default(),
+    })
 }
 
 fn normalized_optional(value: Option<&str>) -> Option<&str> {
@@ -494,6 +979,22 @@ fn parse_blocks(blocks: &[Block]) -> Vec<WorkspaceNode> {
                     nodes.push(node);
                 }
             }
+            Block::Section(sec) => {
+                let raw_title = section_title_text(&sec.title);
+                let name = if raw_title.is_empty() {
+                    "Folder".to_string()
+                } else {
+                    raw_title
+                };
+                let (icon, color) = parse_icon_color(sec.data.args.as_ref());
+                let children = parse_blocks(&sec.blocks);
+                nodes.push(WorkspaceNode::Folder {
+                    name,
+                    icon,
+                    color,
+                    children,
+                });
+            }
             Block::Paragraph(p) => {
                 for inline in &p.content {
                     if let Inline::Element(el) = inline
@@ -509,6 +1010,18 @@ fn parse_blocks(blocks: &[Block]) -> Vec<WorkspaceNode> {
     nodes
 }
 
+fn section_title_text(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for inline in inlines {
+        match inline {
+            Inline::Text(t) => out.push_str(&t.value),
+            Inline::SoftBreak(_) => out.push(' '),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
 fn parse_element(el: &Element) -> Option<WorkspaceNode> {
     let args = el.data.args.as_ref();
     if el.name.is_bare_named("bookmark") {
@@ -517,27 +1030,19 @@ fn parse_element(el: &Element) -> Option<WorkspaceNode> {
         if !is_pinnable_url(url) {
             return None;
         }
+        let title = args
+            .and_then(|t| t.get("title"))
+            .and_then(value_as_trimmed_string);
+        let note = args
+            .and_then(|t| t.get("note"))
+            .and_then(value_as_trimmed_string);
         let (icon, color) = parse_icon_color(args);
         Some(WorkspaceNode::Bookmark {
             url: url.to_string(),
+            title,
+            note,
             icon,
             color,
-        })
-    } else if el.name.is_bare_named("folder") {
-        let name = args
-            .and_then(|t| positional_string(t, 0))
-            .unwrap_or_else(|| "Folder".to_string());
-        let (icon, color) = parse_icon_color(args);
-        let children = el
-            .content
-            .as_deref()
-            .map(parse_blocks)
-            .unwrap_or_default();
-        Some(WorkspaceNode::Folder {
-            name,
-            icon,
-            color,
-            children,
         })
     } else {
         None
@@ -685,6 +1190,8 @@ mod tests {
             items: vec![
                 WorkspaceNode::Bookmark {
                     url: "https://doc.rust-lang.org/std/".to_string(),
+                    title: Some("Rust Std".to_string()),
+                    note: Some("Core docs".to_string()),
                     icon: Some("book".to_string()),
                     color: Some("#dea584".to_string()),
                 },
@@ -701,6 +1208,8 @@ mod tests {
                     children: vec![
                         WorkspaceNode::Bookmark {
                             url: "https://github.com".to_string(),
+                            title: None,
+                            note: None,
                             icon: None,
                             color: None,
                         },
@@ -710,6 +1219,8 @@ mod tests {
                             color: None,
                             children: vec![WorkspaceNode::Bookmark {
                                 url: "https://servo.org".to_string(),
+                                title: None,
+                                note: None,
                                 icon: Some("globe".to_string()),
                                 color: Some("#ef4444".to_string()),
                             }],
@@ -720,10 +1231,9 @@ mod tests {
         };
 
         let encoded = encode_workspace_tmt(&original);
-        assert!(!encoded.contains('{'), "unexpected `{{` in:\n{encoded}");
-        assert!(!encoded.contains('}'), "unexpected `}}` in:\n{encoded}");
-        assert!(!encoded.contains("order"), "unexpected `order` in:\n{encoded}");
-        assert!(encoded.contains("@folder(Empty)[]"), "missing empty folder syntax in:\n{encoded}");
+        assert!(!encoded.contains("@folder"), "unexpected `@folder` in:\n{encoded}");
+        assert!(encoded.contains("=[Projects]"), "missing section in:\n{encoded}");
+        assert!(encoded.contains("==[Deep]"), "missing subsection in:\n{encoded}");
 
         let decoded = parse_workspace_tmt("dev", &encoded).expect("parse round-trip");
         assert_eq!(decoded, original);
@@ -739,11 +1249,10 @@ mod tests {
 
 @bookmark("https://three.example/")
 
-@folder("Work", icon: briefcase)[
-  @bookmark("https://four.example/")
-  @bookmark("about:blank")
-  @folder("")[]
-]
+= [Work](icon: briefcase)
+
+@bookmark("https://four.example/")
+@bookmark("about:blank")
 "##;
 
         let ws = parse_workspace_tmt("hand", src).expect("parse hand-edited");
@@ -756,16 +1265,22 @@ mod tests {
             vec![
                 WorkspaceNode::Bookmark {
                     url: "https://one.example/".to_string(),
+                    title: None,
+                    note: None,
                     icon: Some("link".to_string()),
                     color: None,
                 },
                 WorkspaceNode::Bookmark {
                     url: "https://two.example/".to_string(),
+                    title: None,
+                    note: None,
                     icon: None,
                     color: None,
                 },
                 WorkspaceNode::Bookmark {
                     url: "https://three.example/".to_string(),
+                    title: None,
+                    note: None,
                     icon: None,
                     color: None,
                 },
@@ -773,19 +1288,13 @@ mod tests {
                     name: "Work".to_string(),
                     icon: Some("briefcase".to_string()),
                     color: None,
-                    children: vec![
-                        WorkspaceNode::Bookmark {
-                            url: "https://four.example/".to_string(),
-                            icon: None,
-                            color: None,
-                        },
-                        WorkspaceNode::Folder {
-                            name: "Folder".to_string(),
-                            icon: None,
-                            color: None,
-                            children: vec![],
-                        },
-                    ],
+                    children: vec![WorkspaceNode::Bookmark {
+                        url: "https://four.example/".to_string(),
+                        title: None,
+                        note: None,
+                        icon: None,
+                        color: None,
+                    }],
                 },
             ]
         );
@@ -873,11 +1382,15 @@ mod tests {
                 children: vec![
                     WorkspaceNode::Bookmark {
                         url: "https://example.com/a#one".to_string(),
+                        title: None,
+                        note: None,
                         icon: None,
                         color: None,
                     },
                     WorkspaceNode::Bookmark {
                         url: "https://example.com/a#two".to_string(),
+                        title: None,
+                        note: None,
                         icon: None,
                         color: None,
                     },

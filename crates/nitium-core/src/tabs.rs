@@ -21,6 +21,10 @@ pub struct TabEntry {
     pub loaded: bool,
     /// Home URL when this tab is pinned (Arc/Zen style); `None` for normal tabs.
     pub pinned_home_url: Option<String>,
+    /// User-edited display title for this tab in the current workspace.
+    pub custom_title: Option<String>,
+    /// User-edited workspace-scoped note for this tab.
+    pub note: Option<String>,
 }
 
 impl TabEntry {
@@ -35,6 +39,8 @@ impl TabEntry {
             can_go_forward: false,
             loaded: true,
             pinned_home_url: None,
+            custom_title: None,
+            note: None,
         }
     }
 
@@ -49,6 +55,8 @@ impl TabEntry {
             can_go_forward: false,
             loaded: false,
             pinned_home_url: None,
+            custom_title: None,
+            note: None,
         }
     }
 
@@ -405,8 +413,46 @@ impl TabList {
         self.to_session_for(DEFAULT_WORKSPACE_ID)
     }
 
+    pub fn set_tab_meta(
+        &mut self,
+        id: TabId,
+        custom_title: Option<String>,
+        note: Option<String>,
+    ) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        tab.custom_title = custom_title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        tab.note = note
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        true
+    }
+
+    /// Reorders `id` to the slot of `target_id` when both tabs belong to the same
+    /// section (both pinned or both unpinned).
+    pub fn move_tab(&mut self, id: TabId, target_id: TabId) -> bool {
+        if id == target_id {
+            return false;
+        }
+        let Some(from) = self.index_of(id) else {
+            return false;
+        };
+        let Some(to) = self.index_of(target_id) else {
+            return false;
+        };
+        if self.tabs[from].is_pinned() != self.tabs[to].is_pinned() {
+            return false;
+        }
+        let item = self.tabs.remove(from);
+        self.tabs.insert(to, item);
+        true
+    }
+
     /// Builds a persistent [`Session`] snapshot for `workspace_id`, preserving titles,
-    /// pinned home URLs, active selection, and recently-closed URLs.
+    /// pinned home URLs, custom titles/notes, active selection, and recently-closed URLs.
     pub fn to_session_for(&self, workspace_id: &str) -> Session {
         let active_raw = self.active_index().unwrap_or(0);
         let mut kept = Vec::new();
@@ -422,6 +468,8 @@ impl TabList {
                 url: tab.url.clone(),
                 title: tab.title.clone(),
                 pinned_home_url: tab.pinned_home_url.clone(),
+                custom_title: tab.custom_title.clone(),
+                note: tab.note.clone(),
             });
         }
         let active = new_active.unwrap_or(0).min(kept.len().saturating_sub(1));
