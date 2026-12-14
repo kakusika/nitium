@@ -132,3 +132,6 @@ i-slint-backend-android-activity = { path = "patches/i-slint-backend-android-act
 # to unify `icu_*` on 2.1.x across Slint and Servo cleanly.
 parley_engine = { path = "patches/parley_engine" }
 parley_data = { path = "patches/parley_data" }
+# Allow Linux CEF DMA-BUF snapshots to fall back to the driver's native explicit modifier
+# (required on NVIDIA, which rejects GBM_BO_USE_RENDERING on linear buffers).
+welding = { path = "patches/welding" }

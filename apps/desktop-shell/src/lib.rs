@@ -68,15 +68,28 @@ fn apply_backdrop(window: &slint::Weak<AppWindow>, is_dark: bool) {
     }
 }
 
-/// Runs the Nitium desktop application with the provided [`EngineFactory`].
+/// Runs the Nitium desktop application with the default automatic WGPU configuration.
 pub fn run(
     cli_args: Vec<String>,
+    engine_factory: EngineFactory,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_with_wgpu(
+        cli_args,
+        slint::wgpu_30::WGPUConfiguration::Automatic(Default::default()),
+        engine_factory,
+    )
+}
+
+/// Runs the Nitium desktop application with an explicit [`slint::wgpu_30::WGPUConfiguration`].
+pub fn run_with_wgpu(
+    cli_args: Vec<String>,
+    wgpu_config: slint::wgpu_30::WGPUConfiguration,
     engine_factory: EngineFactory,
 ) -> Result<(), Box<dyn std::error::Error>> {
     nitium_shell::browser::trace_startup("desktop_shell::run start");
 
     if let Err(err) = slint::BackendSelector::new()
-        .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::Automatic(Default::default()))
+        .require_wgpu_30(wgpu_config)
         .with_winit_window_attributes_hook(window_attributes)
         .select()
     {

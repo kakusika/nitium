@@ -5,7 +5,6 @@
 //! socket with `SCM_RIGHTS` `memfd` frame passing so CEF never blocks Slint's main thread.
 
 mod adblock;
-#[cfg(not(target_os = "linux"))]
 mod blit;
 #[cfg(not(target_os = "linux"))]
 mod browser;
@@ -128,6 +127,52 @@ pub(crate) fn resolve_sandbox_mode() -> CefSandboxMode {
     } else {
         CefSandboxMode::Sandboxed
     }
+}
+
+/// Builds a Slint `WGPUConfiguration` with Linux Vulkan DMA-BUF extensions enabled so
+/// zero-copy GPU frames from `--cef-host` can be imported directly into `wgpu`.
+/// Falls back to `Automatic` if DMA-BUF device creation is unavailable or `NITIUM_CEF_TRANSFER=cpu`.
+pub fn wgpu_configuration() -> slint::wgpu_30::WGPUConfiguration {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("NITIUM_CEF_TRANSFER").ok().as_deref() != Some("cpu") {
+            match try_build_linux_dmabuf_wgpu() {
+                Ok(cfg) => return cfg,
+                Err(err) => {
+                    eprintln!("nitium-webview-cef: DMA-BUF wgpu device unavailable ({err}); using automatic");
+                }
+            }
+        }
+    }
+    slint::wgpu_30::WGPUConfiguration::Automatic(Default::default())
+}
+
+#[cfg(target_os = "linux")]
+fn try_build_linux_dmabuf_wgpu() -> Result<slint::wgpu_30::WGPUConfiguration, String> {
+    use welding::wgpu;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = smol::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .map_err(|err| format!("no Vulkan adapter: {err}"))?;
+
+    let (device, queue) =
+        welding::build_dmabuf_capable_device(&adapter, &wgpu::DeviceDescriptor::default())
+            .map_err(|err| format!("build_dmabuf_capable_device failed: {err}"))?;
+
+    Ok(slint::wgpu_30::WGPUConfiguration::Manual {
+        instance,
+        adapter,
+        device,
+        queue,
+    })
 }
 
 /// Must be called as the very first step in `main()` before Slint, `winit`, `wgpu`, or any

@@ -7,13 +7,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+use dpi::PhysicalSize;
 use nitium_core::controls::{
     ControlId, DeviceRect, DialogKind, DialogResponder, MenuEntry, MenuResponder, PageDialog,
     PageMenu, TabId,
@@ -21,15 +22,29 @@ use nitium_core::controls::{
 use nitium_shell::{BrowserEvent, DialogOwner, EngineConfig, ImeAction, WebEngine};
 use slint::language::{KeyEvent, PointerEvent, PointerScrollEvent};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
+use welding::native_frame::{DmaBufImage, DmaBufPlane, HostWgpuContext, NativeFrame, WgpuTextureImporter};
+use welding::wgpu;
 
+use crate::blit::RgbaBlitter;
 use crate::input::{MouseButtonState, key_to_cef, pointer_to_cef, scroll_to_cef};
 use crate::ipc::{
     HostCommand, HostEvent, IpcContextAction, IpcImeAction, clear_cloexec, read_memfd_bytes,
     recv_msg, send_msg,
 };
 
-struct ReceivedFrame {
-    pixels: SharedPixelBuffer<Rgba8Pixel>,
+enum ReceivedFrame {
+    Shm(SharedPixelBuffer<Rgba8Pixel>),
+    DmaBuf {
+        fd: OwnedFd,
+        width: u32,
+        height: u32,
+        drm_format: u32,
+        modifier: u64,
+        stride: u32,
+        offset: u64,
+        byte_len: u64,
+        is_rgba: bool,
+    },
 }
 
 struct SharedMailbox {
@@ -49,8 +64,12 @@ impl SharedMailbox {
 }
 
 struct ClientUiState {
+    host_ctx: HostWgpuContext,
+    blitter: RgbaBlitter,
     cmd_tx: mpsc::Sender<HostCommand>,
     next_control_id: u64,
+    next_dmabuf_gen: u64,
+    logged_dmabuf_ok: bool,
     current_zoom: f32,
     pending_scripts: HashMap<u64, Box<dyn FnOnce(Option<String>)>>,
     on_event: Box<dyn Fn(BrowserEvent)>,
@@ -71,7 +90,10 @@ impl ClientUiState {
 
         for ev in events {
             match ev {
-                HostEvent::Ready | HostEvent::InitFailed { .. } | HostEvent::FrameShm { .. } => {}
+                HostEvent::Ready
+                | HostEvent::InitFailed { .. }
+                | HostEvent::FrameShm { .. }
+                | HostEvent::FrameDmaBuf { .. } => {}
                 HostEvent::TabOpened { tab, url } => {
                     (self.on_event)(BrowserEvent::TabOpened { tab });
                     (self.on_event)(BrowserEvent::Url { tab, url });
@@ -192,16 +214,78 @@ impl ClientUiState {
             }
         }
 
-        // Hand the latest pre-swizzled RGBA buffer straight to Slint without allocating a
-        // fresh `wgpu::Texture` (`vkAllocateMemory`) on the UI main thread every frame.
+        // Present the latest frame received from the CEF host (GPU zero-copy DMA-BUF or
+        // memfd SHM fallback) to Slint.
         let latest = mailbox
             .latest_frame
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(frame) = latest {
-            let image = slint::Image::from_rgba8(frame.pixels);
-            (self.on_event)(BrowserEvent::Frame(image));
+            match frame {
+                ReceivedFrame::Shm(pixels) => {
+                    let image = slint::Image::from_rgba8(pixels);
+                    (self.on_event)(BrowserEvent::Frame(image));
+                }
+                ReceivedFrame::DmaBuf {
+                    fd,
+                    width,
+                    height,
+                    drm_format,
+                    modifier,
+                    stride,
+                    offset,
+                    byte_len,
+                    is_rgba,
+                } => {
+                    self.next_dmabuf_gen += 1;
+                    let format = if is_rgba {
+                        wgpu::TextureFormat::Rgba8UnormSrgb
+                    } else {
+                        wgpu::TextureFormat::Bgra8UnormSrgb
+                    };
+                    let plane = DmaBufPlane::new(0, offset, byte_len, stride);
+                    match DmaBufImage::from_owned_buffers(
+                        vec![fd],
+                        vec![plane],
+                        PhysicalSize::new(width, height),
+                        format,
+                        drm_format,
+                        modifier,
+                        self.next_dmabuf_gen,
+                    )
+                    .and_then(|img| {
+                        WgpuTextureImporter::import(NativeFrame::DmaBufImage(img), &self.host_ctx)
+                    }) {
+                        Ok(imported) => {
+                            if !self.logged_dmabuf_ok {
+                                self.logged_dmabuf_ok = true;
+                                eprintln!(
+                                    "nitium-webview-cef: GPU zero-copy DMA-BUF active ({width}x{height}, modifier=0x{modifier:x})"
+                                );
+                            }
+                            let rgba_tex = self.blitter.composite_to_rgba8(
+                                &self.host_ctx.device,
+                                &self.host_ctx.queue,
+                                &imported.view,
+                                imported.size,
+                                None,
+                            );
+                            match slint::Image::try_from(rgba_tex) {
+                                Ok(image) => (self.on_event)(BrowserEvent::Frame(image)),
+                                Err(err) => {
+                                    eprintln!(
+                                        "nitium-webview-cef: failed to wrap DMA-BUF texture: {err}"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("nitium-webview-cef: DMA-BUF import error: {err}");
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -292,9 +376,15 @@ impl CefBrowser {
             })
             .map_err(|err| format!("failed to spawn IPC writer thread: {err}"))?;
 
+        let blitter = RgbaBlitter::new(&config.device);
+        let host_ctx = HostWgpuContext::new(config.device, config.queue);
         let ui_state = Rc::new(RefCell::new(ClientUiState {
+            host_ctx,
+            blitter,
             cmd_tx: cmd_tx.clone(),
             next_control_id: 1,
+            next_dmabuf_gen: 0,
+            logged_dmabuf_ok: false,
             current_zoom: 1.0,
             pending_scripts: HashMap::new(),
             on_event: Box::new(on_event),
@@ -312,6 +402,32 @@ impl CefBrowser {
                 let fd = reader_sock.as_raw_fd();
                 loop {
                     match recv_msg::<HostEvent>(fd) {
+                        Ok((HostEvent::FrameDmaBuf {
+                            width,
+                            height,
+                            drm_format,
+                            modifier,
+                            stride,
+                            offset,
+                            byte_len,
+                            is_rgba,
+                        }, Some(fd))) => {
+                            *mailbox_rx
+                                .latest_frame
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) = Some(ReceivedFrame::DmaBuf {
+                                fd,
+                                width,
+                                height,
+                                drm_format,
+                                modifier,
+                                stride,
+                                offset,
+                                byte_len,
+                                is_rgba,
+                            });
+                            schedule_ui_wakeup(&mailbox_rx, client_id);
+                        }
                         Ok((HostEvent::FrameShm {
                             width,
                             height,
@@ -327,7 +443,7 @@ impl CefBrowser {
                                 *mailbox_rx
                                     .latest_frame
                                     .lock()
-                                    .unwrap_or_else(|e| e.into_inner()) = Some(ReceivedFrame { pixels: buf });
+                                    .unwrap_or_else(|e| e.into_inner()) = Some(ReceivedFrame::Shm(buf));
                                 schedule_ui_wakeup(&mailbox_rx, client_id);
                             }
                         }

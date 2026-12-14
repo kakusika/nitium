@@ -15,21 +15,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
-    nitium_desktop_shell::run(
-        cli_args,
-        Box::new(|config, on_event| {
-            #[cfg(feature = "servo")]
-            {
+
+    #[cfg(feature = "servo")]
+    {
+        nitium_desktop_shell::run(
+            cli_args,
+            Box::new(|config, on_event| {
                 Ok(Box::new(nitium_webview::ServoBrowser::new(
                     config, on_event,
                 )?))
-            }
-            #[cfg(all(feature = "cef", not(feature = "servo")))]
-            {
+            }),
+        )
+    }
+
+    #[cfg(all(feature = "cef", not(feature = "servo")))]
+    {
+        nitium_desktop_shell::run_with_wgpu(
+            cli_args,
+            nitium_webview_cef::wgpu_configuration(),
+            Box::new(|config, on_event| {
                 Ok(Box::new(nitium_webview_cef::CefBrowser::new(
                     config, on_event,
                 )?))
-            }
-        }),
-    )
+            }),
+        )
+    }
 }

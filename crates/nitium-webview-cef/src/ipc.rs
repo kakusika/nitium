@@ -267,12 +267,21 @@ pub(crate) enum HostEvent {
         message: String,
     },
     /// A new active-tab frame written into the attached `memfd` (BGRA8 sRGB).
-    /// When `popup` is `Some`, a popup widget (`<select>` etc.) has already been
-    /// alpha-composited into the buffer by the host.
     FrameShm {
         width: u32,
         height: u32,
         byte_len: usize,
+    },
+    /// A zero-copy GPU DMA-BUF frame whose prime fd is attached via `SCM_RIGHTS`.
+    FrameDmaBuf {
+        width: u32,
+        height: u32,
+        drm_format: u32,
+        modifier: u64,
+        stride: u32,
+        offset: u64,
+        byte_len: u64,
+        is_rgba: bool,
     },
     TabOpened {
         tab: TabId,

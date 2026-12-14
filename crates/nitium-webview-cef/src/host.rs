@@ -78,7 +78,7 @@ impl CefHost {
         send_msg(self.sock, event, None).is_ok()
     }
 
-    fn emit_frame(&self, width: u32, height: u32, bgra: &[u8]) -> bool {
+    fn emit_frame_shm(&self, width: u32, height: u32, bgra: &[u8]) -> bool {
         match create_memfd_with_bytes(bgra) {
             Ok(memfd) => send_msg(
                 self.sock,
@@ -95,6 +95,35 @@ impl CefHost {
                 true
             }
         }
+    }
+
+    fn emit_frame_dmabuf(&self, dmabuf: welding::native_frame::DmaBufImage) -> bool {
+        let size = dmabuf.size();
+        let drm_format = dmabuf.drm_format();
+        let modifier = dmabuf.modifier();
+        let is_rgba = matches!(
+            dmabuf.format(),
+            welding::wgpu::TextureFormat::Rgba8Unorm | welding::wgpu::TextureFormat::Rgba8UnormSrgb
+        );
+        let (buffers, planes) = dmabuf.into_owned_parts();
+        let (Some(fd), Some(plane)) = (buffers.first(), planes.first()) else {
+            return true;
+        };
+        send_msg(
+            self.sock,
+            &HostEvent::FrameDmaBuf {
+                width: size.width,
+                height: size.height,
+                drm_format,
+                modifier,
+                stride: plane.stride(),
+                offset: plane.offset(),
+                byte_len: plane.size(),
+                is_rgba,
+            },
+            Some(fd.as_raw_fd()),
+        )
+        .is_ok()
     }
 
     fn apply_theme_to_tab(&mut self, tab_id: TabId) {
@@ -126,11 +155,16 @@ impl CefHost {
     fn create_tab(&mut self, tab_id: TabId, url: &str, visible: bool) -> Result<(), String> {
         let initial_size = self.viewport_size;
         let initial_scale = self.scale_factor;
+        let transfer = match std::env::var("NITIUM_CEF_TRANSFER").ok().as_deref() {
+            Some("cpu") => FrameTransfer::CpuOnly,
+            Some("gpu") => FrameTransfer::GpuOnly,
+            _ => FrameTransfer::PreferGpu,
+        };
         let surface = CefSurfaceConfig {
             initial_url: url.to_string(),
             initial_size,
             scale_factor: initial_scale,
-            prefer_accelerated: false,
+            prefer_accelerated: transfer != FrameTransfer::CpuOnly,
             devtools_protocol: true,
             handle_permission_requests: true,
             handle_auth_challenges: true,
@@ -138,7 +172,7 @@ impl CefHost {
             ..CefSurfaceConfig::default()
         };
         let options = welding::linux_cef::LinuxFrameOptions {
-            transfer: FrameTransfer::CpuOnly,
+            transfer,
             render_node: None,
         };
         let mut producer = welding::linux_cef::LinuxCefProducer::new_with_frame_options(
@@ -600,7 +634,7 @@ impl CefHost {
                 });
             }
 
-            let mut frame_to_send: Option<(u32, u32, Vec<u8>)> = None;
+            let mut frame_to_send: Option<NativeFrame> = None;
 
             if Some(tab_id) == self.active {
                 if let Some(cursor) = tab.producer.poll_cursor_shape() {
@@ -642,17 +676,21 @@ impl CefHost {
                 }
 
                 match tab.producer.try_acquire_native_frame() {
-                    Ok(Some(NativeFrame::CpuBitmap(bmp))) => {
+                    Ok(Some(frame)) => {
                         if !tab.received_first_frame {
                             tab.received_first_frame = true;
+                            let sz = frame.size();
                             eprintln!(
-                                "nitium-cef-host: tab {tab_id} first frame ({}x{}, {:?})",
-                                bmp.size.width, bmp.size.height, bmp.format
+                                "nitium-cef-host: tab {tab_id} first frame ({}x{}, {:?}, {:?})",
+                                sz.width,
+                                sz.height,
+                                frame.kind(),
+                                frame.format()
                             );
                         }
-                        frame_to_send = Some((bmp.size.width, bmp.size.height, bmp.data));
+                        frame_to_send = Some(frame);
                     }
-                    Ok(Some(_)) | Ok(None) => {}
+                    Ok(None) => {}
                     Err(err) => {
                         eprintln!("nitium-cef-host: acquire frame error: {err}");
                     }
@@ -664,10 +702,17 @@ impl CefHost {
                     return false;
                 }
             }
-            if let Some((w, h, data)) = frame_to_send
-                && !self.emit_frame(w, h, &data)
-            {
-                return false;
+            if let Some(frame) = frame_to_send {
+                let ok = match frame {
+                    NativeFrame::DmaBufImage(dmabuf) => self.emit_frame_dmabuf(dmabuf),
+                    NativeFrame::CpuBitmap(bmp) => {
+                        self.emit_frame_shm(bmp.size.width, bmp.size.height, &bmp.data)
+                    }
+                    _ => true,
+                };
+                if !ok {
+                    return false;
+                }
             }
         }
 
