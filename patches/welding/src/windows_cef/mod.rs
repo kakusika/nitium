@@ -1180,6 +1180,16 @@ impl CefSurfaceProducer for WindowsCefProducer {
         self.request_download(id, crate::downloads::DownloadOp::Resume)
     }
 
+    fn start_download(&mut self, url: &str) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        if let Some(host) = self.browser.host() {
+            let cef_url = cef::CefString::from(url);
+            host.start_download(Some(&cef_url));
+            return Ok(());
+        }
+        Err(pending("cef_browser_host_t::start_download"))
+    }
+
     fn reload(&mut self) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {

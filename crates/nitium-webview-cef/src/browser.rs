@@ -48,7 +48,7 @@ impl EventSink for InProcessSink {
         true
     }
 
-    fn emit_frame(&mut self, frame: NativeFrame) -> bool {
+    fn emit_frame(&mut self, _window: u32, frame: NativeFrame) -> bool {
         self.latest_frame = Some(frame);
         true
     }
@@ -86,7 +86,7 @@ impl InProcessState {
                 | HostEvent::InitFailed { .. }
                 | HostEvent::FrameShm { .. }
                 | HostEvent::FrameDmaBuf { .. } => {}
-                HostEvent::TabOpened { tab, url } => {
+                HostEvent::TabOpened { tab, url, .. } => {
                     (self.on_event)(BrowserEvent::TabOpened { tab });
                     (self.on_event)(BrowserEvent::Url { tab, url });
                 }
@@ -129,6 +129,7 @@ impl InProcessState {
                     tab,
                     editable,
                     link_url,
+                    media_url,
                     selection_text,
                     can_go_back,
                     can_go_forward,
@@ -140,6 +141,7 @@ impl InProcessState {
                         control,
                         editable,
                         link_url,
+                        media_url,
                         selection_text,
                         can_go_back,
                         can_go_forward,
@@ -205,8 +207,54 @@ impl InProcessState {
                         rgba,
                     });
                 }
-                HostEvent::Zoom { zoom } => {
+                HostEvent::Zoom { zoom, .. } => {
                     self.current_zoom = zoom;
+                }
+                HostEvent::DownloadStarted {
+                    tab,
+                    id,
+                    url,
+                    filename,
+                    path,
+                    total_bytes,
+                } => {
+                    (self.on_event)(BrowserEvent::DownloadStarted {
+                        tab,
+                        id,
+                        url,
+                        filename,
+                        path,
+                        total_bytes,
+                    });
+                }
+                HostEvent::DownloadProgress {
+                    tab,
+                    id,
+                    received_bytes,
+                    total_bytes,
+                } => {
+                    (self.on_event)(BrowserEvent::DownloadProgress {
+                        tab,
+                        id,
+                        received_bytes,
+                        total_bytes,
+                    });
+                }
+                HostEvent::DownloadFinished {
+                    tab,
+                    id,
+                    path,
+                    error,
+                } => {
+                    (self.on_event)(BrowserEvent::DownloadFinished {
+                        tab,
+                        id,
+                        path,
+                        error,
+                    });
+                }
+                HostEvent::DownloadCancelled { tab, id } => {
+                    (self.on_event)(BrowserEvent::DownloadCancelled { tab, id });
                 }
             }
         }
@@ -265,6 +313,7 @@ impl CefBrowser {
             dark_mode: config.dark_mode,
             profile_dir: config.profile_dir,
             adblock_dir: config.adblock_dir,
+            download_dir: config.download_dir,
         })?;
 
         let blitter = RgbaBlitter::new(&config.device);
@@ -473,6 +522,22 @@ impl WebEngine for CefBrowser {
 
     fn clear_browsing_data(&self) {
         self.send(HostCommand::ClearBrowsingData);
+    }
+
+    fn cancel_download(&self, tab: TabId, id: u32) {
+        self.send(HostCommand::CancelDownload { tab, id });
+    }
+
+    fn pause_download(&self, tab: TabId, id: u32) {
+        self.send(HostCommand::PauseDownload { tab, id });
+    }
+
+    fn resume_download(&self, tab: TabId, id: u32) {
+        self.send(HostCommand::ResumeDownload { tab, id });
+    }
+
+    fn set_download_dir(&self, dir: Option<std::path::PathBuf>) {
+        self.send(HostCommand::SetDownloadDir { dir });
     }
 }
 

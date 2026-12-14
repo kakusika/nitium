@@ -21,11 +21,12 @@ struct SocketSink {
 }
 
 impl SocketSink {
-    fn emit_frame_shm(&self, width: u32, height: u32, bgra: &[u8]) -> bool {
+    fn emit_frame_shm(&self, window: u32, width: u32, height: u32, bgra: &[u8]) -> bool {
         match create_memfd_with_bytes(bgra) {
             Ok(memfd) => send_msg(
                 self.sock,
                 &HostEvent::FrameShm {
+                    window,
                     width,
                     height,
                     byte_len: bgra.len(),
@@ -40,7 +41,7 @@ impl SocketSink {
         }
     }
 
-    fn emit_frame_dmabuf(&self, dmabuf: welding::native_frame::DmaBufImage) -> bool {
+    fn emit_frame_dmabuf(&self, window: u32, dmabuf: welding::native_frame::DmaBufImage) -> bool {
         let size = dmabuf.size();
         let drm_format = dmabuf.drm_format();
         let modifier = dmabuf.modifier();
@@ -55,6 +56,7 @@ impl SocketSink {
         send_msg(
             self.sock,
             &HostEvent::FrameDmaBuf {
+                window,
                 width: size.width,
                 height: size.height,
                 drm_format,
@@ -75,11 +77,11 @@ impl EventSink for SocketSink {
         send_msg(self.sock, &event, None).is_ok()
     }
 
-    fn emit_frame(&mut self, frame: NativeFrame) -> bool {
+    fn emit_frame(&mut self, window: u32, frame: NativeFrame) -> bool {
         match frame {
-            NativeFrame::DmaBufImage(dmabuf) => self.emit_frame_dmabuf(dmabuf),
+            NativeFrame::DmaBufImage(dmabuf) => self.emit_frame_dmabuf(window, dmabuf),
             NativeFrame::CpuBitmap(bmp) => {
-                self.emit_frame_shm(bmp.size.width, bmp.size.height, &bmp.data)
+                self.emit_frame_shm(window, bmp.size.width, bmp.size.height, &bmp.data)
             }
             _ => true,
         }
@@ -104,6 +106,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
                 dark_mode,
                 profile_dir,
                 adblock_dir,
+                download_dir,
             },
             _,
         )) => CefEngineInit {
@@ -114,6 +117,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             dark_mode,
             profile_dir,
             adblock_dir,
+            download_dir,
         },
         Ok(_) => {
             let _ = send_msg(
@@ -178,27 +182,30 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
 
     'main: loop {
         // Drain pending commands, coalescing consecutive Resize commands to the latest one.
-        let mut pending_resize: Option<(u32, u32, f32)> = None;
+        let mut pending_resizes: std::collections::HashMap<u32, (u32, u32, f32)> =
+            std::collections::HashMap::new();
         let mut got_command = false;
         let mut got_resize = false;
         let mut next_cmd = queued_cmd.take().or_else(|| cmd_rx.try_recv().ok());
         while let Some(cmd) = next_cmd {
             got_command = true;
             if let HostCommand::Resize {
+                window,
                 width,
                 height,
                 scale_factor,
             } = cmd
             {
-                pending_resize = Some((width, height, scale_factor));
+                pending_resizes.insert(window, (width, height, scale_factor));
                 next_cmd = cmd_rx.try_recv().ok();
                 continue;
             }
-            if let Some((w, h, s)) = pending_resize.take() {
+            for (win, (w, h, s)) in pending_resizes.drain() {
                 diag_resizes += 1;
                 got_resize = true;
                 core.handle_command(
                     HostCommand::Resize {
+                        window: win,
                         width: w,
                         height: h,
                         scale_factor: s,
@@ -211,11 +218,12 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
             }
             next_cmd = cmd_rx.try_recv().ok();
         }
-        if let Some((w, h, s)) = pending_resize.take() {
+        for (win, (w, h, s)) in pending_resizes.drain() {
             diag_resizes += 1;
             got_resize = true;
             core.handle_command(
                 HostCommand::Resize {
+                    window: win,
                     width: w,
                     height: h,
                     scale_factor: s,

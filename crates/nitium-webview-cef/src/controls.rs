@@ -18,6 +18,7 @@ pub(crate) fn build_context_menu(
     control: ControlId,
     editable: bool,
     link_url: String,
+    media_url: String,
     selection_text: String,
     can_go_back: bool,
     can_go_forward: bool,
@@ -26,6 +27,33 @@ pub(crate) fn build_context_menu(
 ) -> PageMenu {
     let mut entries = Vec::new();
     let mut actions: Vec<Option<IpcContextAction>> = Vec::new();
+
+    if !media_url.is_empty() {
+        entries.push(MenuEntry {
+            label: "Download image".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::DownloadUrl(media_url.clone())));
+        entries.push(MenuEntry {
+            label: "Open image in new tab".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::OpenLinkInNewTab(media_url.clone())));
+        entries.push(MenuEntry {
+            label: "Copy image address".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::CopyLink(media_url)));
+        entries.push(MenuEntry {
+            label: String::new(),
+            enabled: false,
+            separator: true,
+        });
+        actions.push(None);
+    }
 
     if !link_url.is_empty() {
         entries.push(MenuEntry {
@@ -178,7 +206,7 @@ impl MenuResponder for CefMenuResponder {
                 }
                 IpcContextAction::PasteClipboard => {
                     if let Some(text) = self.clipboard.read() {
-                        (self.send_cmd)(HostCommand::ClipboardPaste { text });
+                        (self.send_cmd)(HostCommand::ClipboardPaste { window: 0, text });
                     }
                 }
                 other => {

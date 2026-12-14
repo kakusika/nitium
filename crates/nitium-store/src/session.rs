@@ -14,7 +14,15 @@ use nitium_settings::Settings;
 use crate::storage;
 
 pub const DEFAULT_WORKSPACE_ID: &str = "default";
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
+
+/// Persisted state of an additional browser window (`open_windows` + `window_tabs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedWindowSession {
+    pub workspace_id: String,
+    pub active_tab: usize,
+    pub tabs: Vec<SessionTab>,
+}
 
 /// A single saved tab with its URL, document title, optional pinned home URL,
 /// and optional workspace-scoped custom title and note.
@@ -291,6 +299,107 @@ pub fn delete_workspace_state(profile: &Profile, workspace_id: &str) -> io::Resu
     tx.commit().map_err(io::Error::other)
 }
 
+/// Replaces the persisted secondary-window list in `session.db` (`open_windows` + `window_tabs`).
+pub fn save_secondary_windows(
+    profile: &Profile,
+    windows: &[SavedWindowSession],
+) -> io::Result<()> {
+    let path = profile.session_path();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut conn = open_and_init(&path).map_err(io::Error::other)?;
+    let tx = conn.transaction().map_err(io::Error::other)?;
+    tx.execute("DELETE FROM window_tabs", [])
+        .map_err(io::Error::other)?;
+    tx.execute("DELETE FROM open_windows", [])
+        .map_err(io::Error::other)?;
+    for (idx, win) in windows.iter().enumerate() {
+        let win_idx = (idx + 1) as i64;
+        let (web_tabs, active) = filter_web_tabs(
+            &win.tabs,
+            win.active_tab,
+            |t| t.url.as_str(),
+            |t| t.clone(),
+        );
+        tx.execute(
+            "INSERT INTO open_windows (window_index, workspace_id, active_tab)
+             VALUES (?1, ?2, ?3)",
+            params![win_idx, win.workspace_id, active as i64],
+        )
+        .map_err(io::Error::other)?;
+        for (pos, tab) in web_tabs.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO window_tabs (window_index, position, url, title)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![win_idx, pos as i64, tab.url, tab.title],
+            )
+            .map_err(io::Error::other)?;
+        }
+    }
+    tx.commit().map_err(io::Error::other)
+}
+
+/// Loads persisted secondary windows from `session.db` in saved order.
+pub fn load_secondary_windows(profile: &Profile) -> Vec<SavedWindowSession> {
+    let path = profile.session_path();
+    if !path.exists() {
+        return Vec::new();
+    }
+    let Ok(conn) = open_and_init(&path) else {
+        return Vec::new();
+    };
+    let Ok(mut win_stmt) = conn.prepare(
+        "SELECT window_index, workspace_id, active_tab
+         FROM open_windows
+         ORDER BY window_index ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(win_rows) = win_stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?.max(0) as usize,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let Ok(mut tab_stmt) = conn.prepare(
+        "SELECT url, title
+         FROM window_tabs
+         WHERE window_index = ?1
+         ORDER BY position ASC",
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (win_idx, workspace_id, active_raw) in win_rows.flatten() {
+        let tabs: Vec<SessionTab> = tab_stmt
+            .query_map(params![win_idx], |row| {
+                Ok(SessionTab::new(
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                ))
+            })
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|t| is_web_url(&t.url))
+            .collect();
+        let active_tab = active_raw.min(tabs.len().saturating_sub(1));
+        out.push(SavedWindowSession {
+            workspace_id,
+            active_tab,
+            tabs,
+        });
+    }
+    out
+}
+
 fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
     storage::open_sqlite(path, SCHEMA_VERSION, |tx, version| {
         if version == 0 {
@@ -319,6 +428,20 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
                      position      INTEGER NOT NULL,
                      url           TEXT NOT NULL,
                      UNIQUE(workspace_id, position)
+                 );
+
+                 CREATE TABLE IF NOT EXISTS open_windows (
+                     window_index  INTEGER PRIMARY KEY,
+                     workspace_id  TEXT NOT NULL,
+                     active_tab    INTEGER NOT NULL DEFAULT 0
+                 );
+
+                 CREATE TABLE IF NOT EXISTS window_tabs (
+                     window_index  INTEGER NOT NULL,
+                     position      INTEGER NOT NULL,
+                     url           TEXT NOT NULL,
+                     title         TEXT NOT NULL DEFAULT '',
+                     PRIMARY KEY (window_index, position)
                  );",
             )?;
         } else {
@@ -331,6 +454,22 @@ fn open_and_init(path: &Path) -> rusqlite::Result<Connection> {
                 tx.execute_batch(
                     "ALTER TABLE tabs ADD COLUMN custom_title TEXT;
                      ALTER TABLE tabs ADD COLUMN note TEXT;",
+                )?;
+            }
+            if version < 4 {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS open_windows (
+                         window_index  INTEGER PRIMARY KEY,
+                         workspace_id  TEXT NOT NULL,
+                         active_tab    INTEGER NOT NULL DEFAULT 0
+                     );
+                     CREATE TABLE IF NOT EXISTS window_tabs (
+                         window_index  INTEGER NOT NULL,
+                         position      INTEGER NOT NULL,
+                         url           TEXT NOT NULL,
+                         title         TEXT NOT NULL DEFAULT '',
+                         PRIMARY KEY (window_index, position)
+                     );",
                 )?;
             }
         }

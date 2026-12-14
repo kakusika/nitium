@@ -97,6 +97,11 @@ impl BrowserApp {
                     library.set_history_filter(SharedString::new());
                 }
             }
+            InternalPage::Downloads => {
+                if let Some(library) = self.library() {
+                    library.set_downloads_filter(SharedString::new());
+                }
+            }
             InternalPage::Notes => {
                 if let Some(library) = self.library() {
                     library.set_notes_filter(SharedString::new());
@@ -359,6 +364,12 @@ impl BrowserApp {
                         if let Some(library) = self.library() {
                             let filter = library.get_history_filter();
                             self.populate_history(filter.as_str());
+                        }
+                    }
+                    InternalPage::Downloads => {
+                        if let Some(library) = self.library() {
+                            let filter = library.get_downloads_filter();
+                            self.populate_downloads(filter.as_str());
                         }
                     }
                     InternalPage::Notes => {

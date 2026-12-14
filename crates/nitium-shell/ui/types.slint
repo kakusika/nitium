@@ -94,6 +94,22 @@ export struct HistoryItem {
     visits: int,
 }
 
+export struct DownloadItem {
+    /// Persistent row ID in `downloads.db` (or negative temporary ID if unpersisted).
+    id: int,
+    filename: string,
+    url: string,
+    path: string,
+    /// "in-progress" | "paused" | "completed" | "cancelled" | "failed"
+    status: string,
+    /// 0.0 ..= 1.0, or -1.0 when total size is unknown.
+    progress: float,
+    /// Human-readable size / progress label (e.g. "12.4 MB / 48.0 MB").
+    size-label: string,
+    date-label: string,
+    error: string,
+}
+
 export struct NoteItem {
     id: string,
     title: string,

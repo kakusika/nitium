@@ -9,6 +9,7 @@ build = "build.rs"
 
 [dependencies]
 nitium-shell = { workspace = true, features = ["os-theme"] }
+nitium-store = { workspace = true }
 nitium-webview = { workspace = true }
 origiri = { workspace = true }
 origiri-theme = { workspace = true, features = ["os"] }

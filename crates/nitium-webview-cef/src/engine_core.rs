@@ -28,7 +28,7 @@ use crate::{resolve_cef_path, resolve_sandbox_mode};
 /// Returning `false` signals that the transport has closed and the engine should stop.
 pub(crate) trait EventSink {
     fn emit(&mut self, event: HostEvent) -> bool;
-    fn emit_frame(&mut self, frame: NativeFrame) -> bool;
+    fn emit_frame(&mut self, window: u32, frame: NativeFrame) -> bool;
 }
 
 /// Initialization parameters for [`CefEngineCore`].
@@ -40,6 +40,7 @@ pub(crate) struct CefEngineInit {
     pub dark_mode: bool,
     pub profile_dir: Option<PathBuf>,
     pub adblock_dir: Option<PathBuf>,
+    pub download_dir: Option<PathBuf>,
 }
 
 struct CefTab {
@@ -63,12 +64,17 @@ pub(crate) struct CefEngineCore {
     cosmetic_blocker: Option<AdBlocker>,
     tabs: HashMap<TabId, CefTab>,
     closing_tabs: Vec<PlatformCefProducer>,
-    active: Option<TabId>,
+    /// Active tab per browser window ID.
+    active_by_window: HashMap<u32, TabId>,
+    /// Owning window ID per tab.
+    tab_window: HashMap<TabId, u32>,
+    /// Viewport size and scale factor per window ID.
+    viewport_by_window: HashMap<u32, (PhysicalSize<u32>, f32)>,
     next_page_tab_id: TabId,
     next_cdp_id: u64,
     next_internal_req_id: u64,
-    viewport_size: PhysicalSize<u32>,
-    scale_factor: f32,
+    default_viewport_size: PhysicalSize<u32>,
+    default_scale_factor: f32,
     frame_rate: u32,
     dark_mode: bool,
     user_data_dir: Option<PathBuf>,
@@ -108,7 +114,7 @@ impl CefEngineCore {
         let runtime = CefRuntime::initialize(rt_config)
             .map_err(|err| format!("CEF initialization failed: {err}"))?;
 
-        let download_dir = dirs::download_dir().or_else(|| {
+        let download_dir = init.download_dir.or_else(dirs::download_dir).or_else(|| {
             std::env::current_dir()
                 .ok()
                 .map(|cwd| cwd.join(".cache").join("downloads"))
@@ -119,20 +125,26 @@ impl CefEngineCore {
 
         let (request_filter, cosmetic_blocker) = init_adblock(init.adblock_dir);
 
+        let default_viewport_size = PhysicalSize::new(init.width.max(1), init.height.max(1));
+        let mut viewport_by_window = HashMap::new();
+        viewport_by_window.insert(0, (default_viewport_size, init.scale_factor));
+
         Ok(Self {
             runtime,
             request_filter,
             cosmetic_blocker,
             tabs: HashMap::new(),
             closing_tabs: Vec::new(),
-            active: None,
+            active_by_window: HashMap::new(),
+            tab_window: HashMap::new(),
+            viewport_by_window,
             // High range for page-initiated tabs (`window.open`) so IDs never collide
             // with UI-allocated TabIds (`1, 2, 3, ...`).
             next_page_tab_id: 500_000,
             next_cdp_id: 1,
             next_internal_req_id: 1,
-            viewport_size: PhysicalSize::new(init.width.max(1), init.height.max(1)),
-            scale_factor: init.scale_factor,
+            default_viewport_size,
+            default_scale_factor: init.scale_factor,
             frame_rate: init.frame_rate.clamp(30, 240),
             dark_mode: init.dark_mode,
             user_data_dir,
@@ -158,9 +170,29 @@ impl CefEngineCore {
         }
     }
 
-    fn create_tab(&mut self, tab_id: TabId, url: &str, visible: bool) -> Result<(), String> {
-        let initial_size = self.viewport_size;
-        let initial_scale = self.scale_factor;
+    fn viewport_for(&self, window: u32) -> (PhysicalSize<u32>, f32) {
+        self.viewport_by_window
+            .get(&window)
+            .copied()
+            .unwrap_or((self.default_viewport_size, self.default_scale_factor))
+    }
+
+    fn is_active_tab(&self, tab_id: TabId) -> bool {
+        self.active_by_window.values().any(|&id| id == tab_id)
+    }
+
+    fn active_tab_for(&self, window: u32) -> Option<TabId> {
+        self.active_by_window.get(&window).copied()
+    }
+
+    fn create_tab(
+        &mut self,
+        window: u32,
+        tab_id: TabId,
+        url: &str,
+        visible: bool,
+    ) -> Result<(), String> {
+        let (initial_size, initial_scale) = self.viewport_for(window);
         #[cfg(target_os = "linux")]
         let transfer = match std::env::var("NITIUM_CEF_TRANSFER").ok().as_deref() {
             Some("cpu") => welding::FrameTransfer::CpuOnly,
@@ -222,16 +254,18 @@ impl CefEngineCore {
                 pending_ime_probe: None,
             },
         );
+        self.tab_window.insert(tab_id, window);
         self.apply_theme_to_tab(tab_id);
         Ok(())
     }
 
-    fn open_page_tab(&mut self, url: &str, sink: &mut impl EventSink) {
+    fn open_page_tab(&mut self, window: u32, url: &str, sink: &mut impl EventSink) {
         let tab_id = self.next_page_tab_id;
         self.next_page_tab_id += 1;
-        match self.create_tab(tab_id, url, false) {
+        match self.create_tab(window, tab_id, url, false) {
             Ok(()) => {
                 let _ = sink.emit(HostEvent::TabOpened {
+                    window,
                     tab: tab_id,
                     url: url.to_string(),
                 });
@@ -240,8 +274,8 @@ impl CefEngineCore {
         }
     }
 
-    fn active_tab_mut(&mut self) -> Option<&mut CefTab> {
-        let id = self.active?;
+    fn active_tab_mut_for(&mut self, window: u32) -> Option<&mut CefTab> {
+        let id = self.active_by_window.get(&window).copied()?;
         self.tabs.get_mut(&id)
     }
 
@@ -284,17 +318,20 @@ impl CefEngineCore {
     }
 
     pub(crate) fn sync_active_frame_rate(&mut self, target: u32) {
-        if let Some(tab) = self.active_tab_mut() {
-            if tab.applied_frame_rate != target {
+        let active_ids: Vec<TabId> = self.active_by_window.values().copied().collect();
+        for tab_id in active_ids {
+            if let Some(tab) = self.tabs.get_mut(&tab_id)
+                && tab.applied_frame_rate != target
+            {
                 let _ = tab.producer.set_frame_rate(target);
                 tab.applied_frame_rate = target;
             }
         }
     }
 
-    fn hide_active_tab(&mut self) {
+    fn hide_active_tab_for(&mut self, window: u32) {
         let base = self.frame_rate;
-        if let Some(prev) = self.active_tab_mut() {
+        if let Some(prev) = self.active_tab_mut_for(window) {
             if prev.applied_frame_rate != base {
                 let _ = prev.producer.set_frame_rate(base);
                 prev.applied_frame_rate = base;
@@ -319,15 +356,20 @@ impl CefEngineCore {
     pub(crate) fn handle_command(&mut self, cmd: HostCommand, sink: &mut impl EventSink) -> bool {
         match cmd {
             HostCommand::Init { .. } => {}
-            HostCommand::OpenTab { tab, url, activate } => {
-                let should_activate = activate || self.active.is_none();
-                if let Err(err) = self.create_tab(tab, &url, should_activate) {
+            HostCommand::OpenTab {
+                window,
+                tab,
+                url,
+                activate,
+            } => {
+                let should_activate = activate || !self.active_by_window.contains_key(&window);
+                if let Err(err) = self.create_tab(window, tab, &url, should_activate) {
                     eprintln!("nitium-cef: {err}");
                     return true;
                 }
                 if should_activate {
-                    self.hide_active_tab();
-                    self.active = Some(tab);
+                    self.hide_active_tab_for(window);
+                    self.active_by_window.insert(window, tab);
                     if let Some(active) = self.tabs.get_mut(&tab) {
                         let _ = active.producer.move_focus(welding::FocusDirection::Forward);
                     }
@@ -338,18 +380,22 @@ impl CefEngineCore {
                     let _ = removed.producer.close();
                     self.closing_tabs.push(removed.producer);
                 }
-                if self.active == Some(tab) {
-                    self.active = None;
+                if let Some(window) = self.tab_window.remove(&tab)
+                    && self.active_by_window.get(&window).copied() == Some(tab)
+                {
+                    self.active_by_window.remove(&window);
                 }
             }
-            HostCommand::ActivateTab { tab } => {
-                if self.active == Some(tab) || !self.tabs.contains_key(&tab) {
+            HostCommand::ActivateTab { window, tab } => {
+                if self.active_by_window.get(&window).copied() == Some(tab)
+                    || !self.tabs.contains_key(&tab)
+                {
                     return true;
                 }
-                self.hide_active_tab();
-                self.active = Some(tab);
-                let size = self.viewport_size;
-                let scale = self.scale_factor;
+                self.hide_active_tab_for(window);
+                self.active_by_window.insert(window, tab);
+                self.tab_window.insert(tab, window);
+                let (size, scale) = self.viewport_for(window);
                 if let Some(next) = self.tabs.get_mut(&tab) {
                     Self::apply_viewport_to_tab(next, size, scale);
                     let _ = next.producer.set_visible(true);
@@ -358,26 +404,42 @@ impl CefEngineCore {
                     next.last_ime_rect = None;
                     next.ime_probe_delay = 2;
                     let zoom = 1.2_f64.powf(next.producer.zoom_level()) as f32;
-                    let _ = sink.emit(HostEvent::Zoom { zoom });
+                    let _ = sink.emit(HostEvent::Zoom { window, zoom });
                 }
             }
-            HostCommand::LoadUrl { url } => {
-                if let Some(tab) = self.active_tab_mut() {
+            HostCommand::CloseWindow { window } => {
+                self.active_by_window.remove(&window);
+                self.viewport_by_window.remove(&window);
+                let owned: Vec<TabId> = self
+                    .tab_window
+                    .iter()
+                    .filter_map(|(&tab_id, &w)| (w == window).then_some(tab_id))
+                    .collect();
+                for tab_id in owned {
+                    self.tab_window.remove(&tab_id);
+                    if let Some(mut removed) = self.tabs.remove(&tab_id) {
+                        let _ = removed.producer.close();
+                        self.closing_tabs.push(removed.producer);
+                    }
+                }
+            }
+            HostCommand::LoadUrl { window, url } => {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     let _ = tab.producer.navigate_to_url(&url);
                 }
             }
-            HostCommand::GoBack => {
-                if let Some(tab) = self.active_tab_mut() {
+            HostCommand::GoBack { window } => {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     let _ = tab.producer.go_back();
                 }
             }
-            HostCommand::GoForward => {
-                if let Some(tab) = self.active_tab_mut() {
+            HostCommand::GoForward { window } => {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     let _ = tab.producer.go_forward();
                 }
             }
-            HostCommand::Reload => {
-                if let Some(tab) = self.active_tab_mut() {
+            HostCommand::Reload { window } => {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     let _ = tab.producer.reload();
                 }
             }
@@ -391,23 +453,23 @@ impl CefEngineCore {
                 }
             }
             HostCommand::Resize {
+                window,
                 width,
                 height,
                 scale_factor,
             } => {
                 let size = PhysicalSize::new(width.max(1), height.max(1));
-                self.viewport_size = size;
-                self.scale_factor = scale_factor;
-                if let Some(active_id) = self.active
+                self.viewport_by_window.insert(window, (size, scale_factor));
+                if let Some(active_id) = self.active_tab_for(window)
                     && let Some(tab) = self.tabs.get_mut(&active_id)
                 {
                     Self::apply_viewport_to_tab(tab, size, scale_factor);
                 }
             }
-            HostCommand::Mouse(ev) => {
+            HostCommand::Mouse { window, event: ev } => {
                 let is_press = matches!(ev.action, crate::ipc::IpcMouseAction::Pressed);
                 let is_release = matches!(ev.action, crate::ipc::IpcMouseAction::Released);
-                if let Some(tab) = self.active_tab_mut() {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     if is_press {
                         let _ = tab.producer.move_focus(welding::FocusDirection::Forward);
                     }
@@ -417,18 +479,18 @@ impl CefEngineCore {
                     }
                 }
             }
-            HostCommand::Key(ev) => {
+            HostCommand::Key { window, event: ev } => {
                 let may_move_focus = matches!(ev.kind, crate::ipc::IpcKeyKind::RawKeyDown)
                     && matches!(ev.windows_key_code, 0x09 | 0x0D | 0x1B);
-                if let Some(tab) = self.active_tab_mut() {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     let _ = tab.producer.send_keyboard_input(ev.into());
                     if may_move_focus {
                         tab.ime_probe_delay = 4;
                     }
                 }
             }
-            HostCommand::Ime(action) => {
-                if let Some(tab) = self.active_tab_mut() {
+            HostCommand::Ime { window, action } => {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     match action {
                         IpcImeAction::Start => {}
                         IpcImeAction::Update(text) => {
@@ -448,23 +510,23 @@ impl CefEngineCore {
                     }
                 }
             }
-            HostCommand::ClipboardCopy => {
-                if let Some(tab_id) = self.active {
+            HostCommand::ClipboardCopy { window } => {
+                if let Some(tab_id) = self.active_tab_for(window) {
                     self.request_clipboard_script(tab_id, &clipboard_copy_js());
                 }
             }
-            HostCommand::ClipboardCut => {
-                if let Some(tab_id) = self.active {
+            HostCommand::ClipboardCut { window } => {
+                if let Some(tab_id) = self.active_tab_for(window) {
                     self.request_clipboard_script(tab_id, &clipboard_cut_js());
                 }
             }
-            HostCommand::ClipboardPaste { text } => {
-                if let Some(tab_id) = self.active {
+            HostCommand::ClipboardPaste { window, text } => {
+                if let Some(tab_id) = self.active_tab_for(window) {
                     self.paste_into_tab(tab_id, &text);
                 }
             }
-            HostCommand::EditAction(action) => {
-                if let Some(tab) = self.active_tab_mut() {
+            HostCommand::EditAction { window, action } => {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     match action {
                         IpcEditAction::SelectAll => {
                             let _ = tab.producer.select_all();
@@ -478,18 +540,18 @@ impl CefEngineCore {
                     }
                 }
             }
-            HostCommand::SetZoom { zoom } => {
+            HostCommand::SetZoom { window, zoom } => {
                 let level = f64::from(zoom.max(0.1)).ln() / 1.2_f64.ln();
-                if let Some(tab) = self.active_tab_mut() {
+                if let Some(tab) = self.active_tab_mut_for(window) {
                     let _ = tab.producer.set_zoom_level(level);
                 }
-                let _ = sink.emit(HostEvent::Zoom { zoom });
+                let _ = sink.emit(HostEvent::Zoom { window, zoom });
             }
-            HostCommand::EvaluateScript { id, script } => {
+            HostCommand::EvaluateScript { window, id, script } => {
                 let req_id = WebRequestId::new(self.next_internal_req_id);
                 self.next_internal_req_id += 1;
                 let accepted = self
-                    .active_tab_mut()
+                    .active_tab_mut_for(window)
                     .is_some_and(|tab| tab.producer.request_script_result(req_id, &script).is_ok());
                 if accepted {
                     self.script_req_map.insert(req_id, id);
@@ -498,7 +560,12 @@ impl CefEngineCore {
                 }
             }
             HostCommand::ClearBrowsingData => {
-                let target_id = self.active.or_else(|| self.tabs.keys().next().copied());
+                let target_id = self
+                    .active_by_window
+                    .values()
+                    .next()
+                    .copied()
+                    .or_else(|| self.tabs.keys().next().copied());
                 if let Some(tab_id) = target_id {
                     let id1 = self.next_cdp_id;
                     let id2 = id1 + 1;
@@ -520,9 +587,17 @@ impl CefEngineCore {
                 }
             }
             HostCommand::MenuAction { tab, action } => match action {
-                IpcContextAction::OpenLinkInNewTab(url) => self.open_page_tab(&url, sink),
+                IpcContextAction::OpenLinkInNewTab(url) => {
+                    let window = self.tab_window.get(&tab).copied().unwrap_or(0);
+                    self.open_page_tab(window, &url, sink);
+                }
                 IpcContextAction::CopyLink(url) => {
                     let _ = sink.emit(HostEvent::ClipboardWrite { text: url });
+                }
+                IpcContextAction::DownloadUrl(url) => {
+                    if let Some(t) = self.tabs.get_mut(&tab) {
+                        let _ = t.producer.start_download(&url);
+                    }
                 }
                 IpcContextAction::CopySelection => {
                     self.request_clipboard_script(tab, &clipboard_copy_js());
@@ -574,6 +649,32 @@ impl CefEngineCore {
                     }
                 }
             }
+            HostCommand::CancelDownload { tab, id } => {
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    let _ = t.producer.cancel_download(id);
+                }
+            }
+            HostCommand::PauseDownload { tab, id } => {
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    let _ = t.producer.pause_download(id);
+                }
+            }
+            HostCommand::ResumeDownload { tab, id } => {
+                if let Some(t) = self.tabs.get_mut(&tab) {
+                    let _ = t.producer.resume_download(id);
+                }
+            }
+            HostCommand::SetDownloadDir { dir } => {
+                let resolved = dir.or_else(dirs::download_dir).or_else(|| {
+                    std::env::current_dir()
+                        .ok()
+                        .map(|cwd| cwd.join(".cache").join("downloads"))
+                });
+                if let Some(d) = resolved.as_ref() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                self.download_dir = resolved;
+            }
             HostCommand::Shutdown => return false,
         }
         true
@@ -585,12 +686,15 @@ impl CefEngineCore {
         self.runtime.do_message_loop_work();
         self.closing_tabs.retain(|p| !p.is_closed());
 
-        let mut new_window_urls = Vec::new();
+        let mut new_window_urls: Vec<(u32, String)> = Vec::new();
         let mut cosmetic_injections: Vec<(TabId, String)> = Vec::new();
         let mut emitted_frame: Option<(u32, u32)> = None;
         let tab_ids: Vec<TabId> = self.tabs.keys().copied().collect();
 
         for tab_id in tab_ids {
+            let tab_is_active = self.is_active_tab(tab_id);
+            let owner_window = self.tab_window.get(&tab_id).copied().unwrap_or(0);
+            let (_, window_scale) = self.viewport_for(owner_window);
             let Some(tab) = self.tabs.get_mut(&tab_id) else {
                 continue;
             };
@@ -625,7 +729,7 @@ impl CefEngineCore {
                             if !tab.current_url.is_empty() {
                                 cosmetic_injections.push((tab_id, tab.current_url.clone()));
                             }
-                            if Some(tab_id) == self.active {
+                            if tab_is_active {
                                 tab.ime_probe_delay = 3;
                             }
                         }
@@ -634,25 +738,32 @@ impl CefEngineCore {
                                 tab: tab_id,
                                 loading: false,
                             });
-                            if Some(tab_id) == self.active {
+                            if tab_is_active {
                                 tab.ime_probe_delay = 3;
                             }
                         }
                         NavigationEvent::NewWindowRequested { url, .. } => {
                             if !url.is_empty() {
-                                new_window_urls.push(url);
+                                new_window_urls.push((owner_window, url));
                             }
                         }
                         NavigationEvent::ContextMenuRequested {
                             targets,
                             link_url,
+                            source_url,
                             selection_text,
                             ..
                         } => {
+                            let media_url = if targets.contains(&ContextMenuTarget::Media) {
+                                source_url
+                            } else {
+                                String::new()
+                            };
                             tab_events.push(HostEvent::ContextMenu {
                                 tab: tab_id,
                                 editable: targets.contains(&ContextMenuTarget::Editable),
                                 link_url,
+                                media_url,
                                 selection_text,
                                 can_go_back: tab.producer.can_go_back(),
                                 can_go_forward: tab.producer.can_go_forward(),
@@ -689,41 +800,57 @@ impl CefEngineCore {
                             });
                         }
                         NavigationEvent::DownloadStarted {
+                            id,
+                            url,
                             suggested_filename,
                             destination_path,
-                            ..
+                            total_bytes_expected,
                         } => {
-                            eprintln!(
-                                "nitium-cef: download started: {suggested_filename} -> {}",
-                                destination_path.display()
-                            );
+                            tab_events.push(HostEvent::DownloadStarted {
+                                tab: tab_id,
+                                id,
+                                url,
+                                filename: suggested_filename,
+                                path: destination_path,
+                                total_bytes: total_bytes_expected,
+                            });
+                        }
+                        NavigationEvent::DownloadProgress {
+                            id,
+                            bytes_received,
+                            total_bytes_expected,
+                        } => {
+                            tab_events.push(HostEvent::DownloadProgress {
+                                tab: tab_id,
+                                id,
+                                received_bytes: bytes_received,
+                                total_bytes: total_bytes_expected,
+                            });
                         }
                         NavigationEvent::DownloadFinished {
+                            id,
                             destination_path,
                             error,
-                            ..
                         } => {
-                            if let Some(err) = error {
-                                eprintln!(
-                                    "nitium-cef: download failed ({}): {err}",
-                                    destination_path.display()
-                                );
-                            } else {
-                                eprintln!(
-                                    "nitium-cef: download finished: {}",
-                                    destination_path.display()
-                                );
-                            }
+                            tab_events.push(HostEvent::DownloadFinished {
+                                tab: tab_id,
+                                id,
+                                path: destination_path,
+                                error,
+                            });
+                        }
+                        NavigationEvent::DownloadCancelled { id, .. } => {
+                            tab_events.push(HostEvent::DownloadCancelled { tab: tab_id, id });
                         }
                         _ => {}
                     },
                     CefSurfaceEvent::ScriptCompleted { id, result } => {
                         if tab.pending_ime_probe == Some(id) {
                             tab.pending_ime_probe = None;
-                            if Some(tab_id) == self.active {
+                            if tab_is_active {
                                 let field = result
                                     .ok()
-                                    .and_then(|json| parse_ime_probe_rect(&json, self.scale_factor));
+                                    .and_then(|json| parse_ime_probe_rect(&json, window_scale));
                                 if tab.last_ime_rect != field {
                                     tab.last_ime_rect = field;
                                     tab_events.push(HostEvent::InputMethod { tab: tab_id, field });
@@ -777,7 +904,7 @@ impl CefEngineCore {
 
             let mut frame_to_send: Option<NativeFrame> = None;
 
-            if Some(tab_id) == self.active {
+            if tab_is_active {
                 if let Some(cursor) = tab.producer.poll_cursor_shape() {
                     tab_events.push(HostEvent::Cursor {
                         tab: tab_id,
@@ -845,7 +972,7 @@ impl CefEngineCore {
             }
             if let Some(frame) = frame_to_send {
                 let sz = frame.size();
-                if !sink.emit_frame(frame) {
+                if !sink.emit_frame(owner_window, frame) {
                     return (false, emitted_frame);
                 }
                 emitted_frame = Some((sz.width, sz.height));
@@ -855,14 +982,19 @@ impl CefEngineCore {
         for (tab_id, url) in cosmetic_injections {
             self.inject_cosmetic_css(tab_id, &url);
         }
-        for url in new_window_urls {
-            self.open_page_tab(&url, sink);
+        for (window, url) in new_window_urls {
+            self.open_page_tab(window, &url, sink);
         }
         (true, emitted_frame)
     }
 
     pub(crate) fn shutdown(&mut self) {
-        let target_id = self.active.or_else(|| self.tabs.keys().next().copied());
+        let target_id = self
+            .active_by_window
+            .values()
+            .next()
+            .copied()
+            .or_else(|| self.tabs.keys().next().copied());
         if let Some(tab) = target_id.and_then(|id| self.tabs.get_mut(&id)) {
             let _ = tab.producer.flush_cookies();
         }

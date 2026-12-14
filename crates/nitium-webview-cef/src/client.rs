@@ -52,7 +52,7 @@ enum ReceivedFrame {
 }
 
 struct SharedMailbox {
-    latest_frame: Mutex<Option<ReceivedFrame>>,
+    latest_frames: Mutex<HashMap<u32, ReceivedFrame>>,
     events: Mutex<VecDeque<HostEvent>>,
     wakeup_scheduled: AtomicBool,
 }
@@ -60,28 +60,50 @@ struct SharedMailbox {
 impl SharedMailbox {
     fn new() -> Self {
         Self {
-            latest_frame: Mutex::new(None),
+            latest_frames: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             wakeup_scheduled: AtomicBool::new(false),
         }
     }
 }
 
-struct ClientUiState {
+struct WindowSlot {
     host_ctx: HostWgpuContext,
     blitter: RgbaBlitter,
-    cmd_sender: CommandSender,
-    clipboard: SharedClipboard,
-    next_control_id: u64,
     next_dmabuf_gen: u64,
     logged_dmabuf_ok: bool,
     fps_meter: FpsMeter,
     current_zoom: f32,
-    pending_scripts: HashMap<u64, Box<dyn FnOnce(Option<String>)>>,
     on_event: Box<dyn Fn(BrowserEvent)>,
 }
 
+struct ClientUiState {
+    windows: HashMap<u32, WindowSlot>,
+    tab_to_window: HashMap<TabId, u32>,
+    cmd_sender: CommandSender,
+    clipboard: SharedClipboard,
+    next_control_id: u64,
+    pending_scripts: HashMap<u64, Box<dyn FnOnce(Option<String>)>>,
+}
+
 impl ClientUiState {
+    fn dispatch_to_tab(&self, tab: TabId, event: BrowserEvent) {
+        let win_id = self.tab_to_window.get(&tab).copied().unwrap_or(0);
+        if let Some(slot) = self.windows.get(&win_id) {
+            (slot.on_event)(event);
+        } else if let Some(slot) = self.windows.values().next() {
+            (slot.on_event)(event);
+        }
+    }
+
+    fn dispatch_to_window(&self, window: u32, event: BrowserEvent) {
+        if let Some(slot) = self.windows.get(&window) {
+            (slot.on_event)(event);
+        } else if let Some(slot) = self.windows.values().next() {
+            (slot.on_event)(event);
+        }
+    }
+
     fn drain_mailbox(&mut self, mailbox: &SharedMailbox) {
         mailbox.wakeup_scheduled.store(false, Ordering::Release);
 
@@ -100,35 +122,42 @@ impl ClientUiState {
                 | HostEvent::InitFailed { .. }
                 | HostEvent::FrameShm { .. }
                 | HostEvent::FrameDmaBuf { .. } => {}
-                HostEvent::TabOpened { tab, url } => {
-                    (self.on_event)(BrowserEvent::TabOpened { tab });
-                    (self.on_event)(BrowserEvent::Url { tab, url });
+                HostEvent::TabOpened { window, tab, url } => {
+                    self.tab_to_window.insert(tab, window);
+                    self.dispatch_to_window(window, BrowserEvent::TabOpened { tab });
+                    self.dispatch_to_window(window, BrowserEvent::Url { tab, url });
                 }
                 HostEvent::Url { tab, url } => {
-                    (self.on_event)(BrowserEvent::Url { tab, url });
+                    self.dispatch_to_tab(tab, BrowserEvent::Url { tab, url });
                 }
                 HostEvent::Title { tab, title } => {
-                    (self.on_event)(BrowserEvent::Title { tab, title });
+                    self.dispatch_to_tab(tab, BrowserEvent::Title { tab, title });
                 }
                 HostEvent::Loading { tab, loading } => {
-                    (self.on_event)(BrowserEvent::Loading { tab, loading });
+                    self.dispatch_to_tab(tab, BrowserEvent::Loading { tab, loading });
                 }
                 HostEvent::History {
                     tab,
                     can_go_back,
                     can_go_forward,
                 } => {
-                    (self.on_event)(BrowserEvent::History {
+                    self.dispatch_to_tab(
                         tab,
-                        can_go_back,
-                        can_go_forward,
-                    });
+                        BrowserEvent::History {
+                            tab,
+                            can_go_back,
+                            can_go_forward,
+                        },
+                    );
                 }
                 HostEvent::Cursor { tab, cursor } => {
-                    (self.on_event)(BrowserEvent::Cursor {
+                    self.dispatch_to_tab(
                         tab,
-                        cursor: intern_cursor(&cursor),
-                    });
+                        BrowserEvent::Cursor {
+                            tab,
+                            cursor: intern_cursor(&cursor),
+                        },
+                    );
                 }
                 HostEvent::InputMethod { tab, field } => {
                     let field = field.map(|[x, y, width, height]| DeviceRect {
@@ -137,12 +166,13 @@ impl ClientUiState {
                         width,
                         height,
                     });
-                    (self.on_event)(BrowserEvent::InputMethod { tab, field });
+                    self.dispatch_to_tab(tab, BrowserEvent::InputMethod { tab, field });
                 }
                 HostEvent::ContextMenu {
                     tab,
                     editable,
                     link_url,
+                    media_url,
                     selection_text,
                     can_go_back,
                     can_go_forward,
@@ -154,13 +184,14 @@ impl ClientUiState {
                         control,
                         editable,
                         link_url,
+                        media_url,
                         selection_text,
                         can_go_back,
                         can_go_forward,
                         Rc::clone(&self.cmd_sender),
                         self.clipboard.clone(),
                     );
-                    (self.on_event)(BrowserEvent::ContextMenu { tab, menu });
+                    self.dispatch_to_tab(tab, BrowserEvent::ContextMenu { tab, menu });
                 }
                 HostEvent::PermissionRequested {
                     tab,
@@ -175,10 +206,13 @@ impl ClientUiState {
                         message,
                         Rc::clone(&self.cmd_sender),
                     );
-                    (self.on_event)(BrowserEvent::Dialog {
-                        owner: DialogOwner::Tab(tab),
-                        dialog,
-                    });
+                    self.dispatch_to_tab(
+                        tab,
+                        BrowserEvent::Dialog {
+                            owner: DialogOwner::Tab(tab),
+                            dialog,
+                        },
+                    );
                 }
                 HostEvent::AuthChallenged {
                     tab,
@@ -193,10 +227,13 @@ impl ClientUiState {
                         message,
                         Rc::clone(&self.cmd_sender),
                     );
-                    (self.on_event)(BrowserEvent::Dialog {
-                        owner: DialogOwner::Tab(tab),
-                        dialog,
-                    });
+                    self.dispatch_to_tab(
+                        tab,
+                        BrowserEvent::Dialog {
+                            owner: DialogOwner::Tab(tab),
+                            dialog,
+                        },
+                    );
                 }
                 HostEvent::ScriptResult { id, result } => {
                     if let Some(cb) = self.pending_scripts.remove(&id) {
@@ -212,28 +249,92 @@ impl ClientUiState {
                     height,
                     rgba,
                 } => {
-                    (self.on_event)(BrowserEvent::Favicon {
+                    self.dispatch_to_tab(
                         tab,
-                        width,
-                        height,
-                        rgba,
-                    });
+                        BrowserEvent::Favicon {
+                            tab,
+                            width,
+                            height,
+                            rgba,
+                        },
+                    );
                 }
-                HostEvent::Zoom { zoom } => {
-                    self.current_zoom = zoom;
+                HostEvent::Zoom { window, zoom } => {
+                    if let Some(slot) = self.windows.get_mut(&window) {
+                        slot.current_zoom = zoom;
+                    }
+                }
+                HostEvent::DownloadStarted {
+                    tab,
+                    id,
+                    url,
+                    filename,
+                    path,
+                    total_bytes,
+                } => {
+                    self.dispatch_to_tab(
+                        tab,
+                        BrowserEvent::DownloadStarted {
+                            tab,
+                            id,
+                            url,
+                            filename,
+                            path,
+                            total_bytes,
+                        },
+                    );
+                }
+                HostEvent::DownloadProgress {
+                    tab,
+                    id,
+                    received_bytes,
+                    total_bytes,
+                } => {
+                    self.dispatch_to_tab(
+                        tab,
+                        BrowserEvent::DownloadProgress {
+                            tab,
+                            id,
+                            received_bytes,
+                            total_bytes,
+                        },
+                    );
+                }
+                HostEvent::DownloadFinished {
+                    tab,
+                    id,
+                    path,
+                    error,
+                } => {
+                    self.dispatch_to_tab(
+                        tab,
+                        BrowserEvent::DownloadFinished {
+                            tab,
+                            id,
+                            path,
+                            error,
+                        },
+                    );
+                }
+                HostEvent::DownloadCancelled { tab, id } => {
+                    self.dispatch_to_tab(tab, BrowserEvent::DownloadCancelled { tab, id });
                 }
             }
         }
 
-        // Present the latest frame received from the CEF host (GPU zero-copy DMA-BUF or
-        // memfd SHM fallback) to Slint.
-        let latest = mailbox
-            .latest_frame
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(frame) = latest {
-            let import_t0 = if self.fps_meter.is_enabled() {
+        // Present the latest frame received per window (GPU zero-copy DMA-BUF or memfd SHM).
+        let frames: Vec<(u32, ReceivedFrame)> = {
+            let mut map = mailbox
+                .latest_frames
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.drain().collect()
+        };
+        for (window_id, frame) in frames {
+            let Some(slot) = self.windows.get_mut(&window_id) else {
+                continue;
+            };
+            let import_t0 = if slot.fps_meter.is_enabled() {
                 Some(Instant::now())
             } else {
                 None
@@ -244,8 +345,8 @@ impl ClientUiState {
                     let image = slint::Image::from_rgba8(pixels);
                     let import_ms = import_t0
                         .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                    self.fps_meter.record(w, h, import_ms);
-                    (self.on_event)(BrowserEvent::Frame(image));
+                    slot.fps_meter.record(w, h, import_ms);
+                    (slot.on_event)(BrowserEvent::Frame(image));
                 }
                 ReceivedFrame::DmaBuf {
                     fd,
@@ -258,7 +359,7 @@ impl ClientUiState {
                     byte_len,
                     is_rgba,
                 } => {
-                    self.next_dmabuf_gen += 1;
+                    slot.next_dmabuf_gen += 1;
                     let format = if is_rgba {
                         wgpu::TextureFormat::Rgba8UnormSrgb
                     } else {
@@ -272,21 +373,21 @@ impl ClientUiState {
                         format,
                         drm_format,
                         modifier,
-                        self.next_dmabuf_gen,
+                        slot.next_dmabuf_gen,
                     )
                     .and_then(|img| {
-                        WgpuTextureImporter::import(NativeFrame::DmaBufImage(img), &self.host_ctx)
+                        WgpuTextureImporter::import(NativeFrame::DmaBufImage(img), &slot.host_ctx)
                     }) {
                         Ok(imported) => {
-                            if !self.logged_dmabuf_ok {
-                                self.logged_dmabuf_ok = true;
+                            if !slot.logged_dmabuf_ok {
+                                slot.logged_dmabuf_ok = true;
                                 eprintln!(
-                                    "nitium-webview-cef: GPU zero-copy DMA-BUF active ({width}x{height}, modifier=0x{modifier:x})"
+                                    "nitium-webview-cef: GPU zero-copy DMA-BUF active (win {window_id}, {width}x{height}, modifier=0x{modifier:x})"
                                 );
                             }
-                            let rgba_tex = self.blitter.composite_to_rgba8(
-                                &self.host_ctx.device,
-                                &self.host_ctx.queue,
+                            let rgba_tex = slot.blitter.composite_to_rgba8(
+                                &slot.host_ctx.device,
+                                &slot.host_ctx.queue,
                                 &imported.view,
                                 imported.size,
                                 None,
@@ -295,8 +396,8 @@ impl ClientUiState {
                                 Ok(image) => {
                                     let import_ms = import_t0
                                         .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                                    self.fps_meter.record(width, height, import_ms);
-                                    (self.on_event)(BrowserEvent::Frame(image));
+                                    slot.fps_meter.record(width, height, import_ms);
+                                    (slot.on_event)(BrowserEvent::Frame(image));
                                 }
                                 Err(err) => {
                                     eprintln!(
@@ -315,14 +416,28 @@ impl ClientUiState {
     }
 }
 
-/// Multi-tab web browser driven by an out-of-process `--cef-host` child process.
-pub struct CefBrowser {
+struct SharedCefProcess {
     ui_state: Rc<RefCell<ClientUiState>>,
     cmd_tx: mpsc::Sender<HostCommand>,
     clipboard: SharedClipboard,
     child: RefCell<Option<Child>>,
     next_tab_id: Cell<TabId>,
     next_script_id: Cell<u64>,
+}
+
+impl Drop for SharedCefProcess {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(HostCommand::Shutdown);
+        if let Some(mut child) = self.child.borrow_mut().take() {
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Multi-tab web browser driven by a shared out-of-process `--cef-host` child process.
+pub struct CefBrowser {
+    window_id: u32,
+    shared: Rc<SharedCefProcess>,
     last_sent_size: Cell<(u32, u32)>,
     scale_factor: Cell<f32>,
     buttons: Cell<MouseButtonState>,
@@ -361,6 +476,7 @@ impl CefBrowser {
                 dark_mode: config.dark_mode,
                 profile_dir: config.profile_dir,
                 adblock_dir: config.adblock_dir,
+                download_dir: config.download_dir,
             },
             None,
         )
@@ -412,18 +528,26 @@ impl CefBrowser {
         let cmd_sender: CommandSender = Rc::new(move |cmd| {
             let _ = tx_for_sender.send(cmd);
         });
+        let mut windows = HashMap::new();
+        windows.insert(
+            0,
+            WindowSlot {
+                host_ctx,
+                blitter,
+                next_dmabuf_gen: 0,
+                logged_dmabuf_ok: false,
+                fps_meter: FpsMeter::from_env(),
+                current_zoom: 1.0,
+                on_event: Box::new(on_event),
+            },
+        );
         let ui_state = Rc::new(RefCell::new(ClientUiState {
-            host_ctx,
-            blitter,
+            windows,
+            tab_to_window: HashMap::new(),
             cmd_sender,
             clipboard: clipboard.clone(),
             next_control_id: 1,
-            next_dmabuf_gen: 0,
-            logged_dmabuf_ok: false,
-            fps_meter: FpsMeter::from_env(),
-            current_zoom: 1.0,
             pending_scripts: HashMap::new(),
-            on_event: Box::new(on_event),
         }));
 
         let mailbox = Arc::new(SharedMailbox::new());
@@ -439,6 +563,7 @@ impl CefBrowser {
                 loop {
                     match recv_msg::<HostEvent>(fd) {
                         Ok((HostEvent::FrameDmaBuf {
+                            window,
                             width,
                             height,
                             drm_format,
@@ -448,23 +573,28 @@ impl CefBrowser {
                             byte_len,
                             is_rgba,
                         }, Some(fd))) => {
-                            *mailbox_rx
-                                .latest_frame
+                            mailbox_rx
+                                .latest_frames
                                 .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = Some(ReceivedFrame::DmaBuf {
-                                fd,
-                                width,
-                                height,
-                                drm_format,
-                                modifier,
-                                stride,
-                                offset,
-                                byte_len,
-                                is_rgba,
-                            });
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(
+                                    window,
+                                    ReceivedFrame::DmaBuf {
+                                        fd,
+                                        width,
+                                        height,
+                                        drm_format,
+                                        modifier,
+                                        stride,
+                                        offset,
+                                        byte_len,
+                                        is_rgba,
+                                    },
+                                );
                             schedule_ui_wakeup(&mailbox_rx, client_id);
                         }
                         Ok((HostEvent::FrameShm {
+                            window,
                             width,
                             height,
                             byte_len,
@@ -476,10 +606,11 @@ impl CefBrowser {
                                 }
                                 let buf =
                                     SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height);
-                                *mailbox_rx
-                                    .latest_frame
+                                mailbox_rx
+                                    .latest_frames
                                     .lock()
-                                    .unwrap_or_else(|e| e.into_inner()) = Some(ReceivedFrame::Shm(buf));
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(window, ReceivedFrame::Shm(buf));
                                 schedule_ui_wakeup(&mailbox_rx, client_id);
                             }
                         }
@@ -497,13 +628,18 @@ impl CefBrowser {
             })
             .map_err(|err| format!("failed to spawn IPC reader thread: {err}"))?;
 
-        Ok(Self {
+        let shared = Rc::new(SharedCefProcess {
             ui_state,
             cmd_tx,
             clipboard,
             child: RefCell::new(Some(child)),
             next_tab_id: Cell::new(1),
             next_script_id: Cell::new(1),
+        });
+
+        Ok(Self {
+            window_id: 0,
+            shared,
             last_sent_size: Cell::new((physical_width, physical_height)),
             scale_factor: Cell::new(config.scale_factor),
             buttons: Cell::new(MouseButtonState::default()),
@@ -511,24 +647,19 @@ impl CefBrowser {
     }
 
     fn send(&self, cmd: HostCommand) {
-        let _ = self.cmd_tx.send(cmd);
-    }
-}
-
-impl Drop for CefBrowser {
-    fn drop(&mut self) {
-        let _ = self.cmd_tx.send(HostCommand::Shutdown);
-        if let Some(mut child) = self.child.borrow_mut().take() {
-            let _ = child.wait();
-        }
+        let _ = self.shared.cmd_tx.send(cmd);
     }
 }
 
 impl WebEngine for CefBrowser {
     fn open_tab(&self, url: &str, activate: bool) -> TabId {
-        let tab = self.next_tab_id.get();
-        self.next_tab_id.set(tab + 1);
+        let tab = self.shared.next_tab_id.get();
+        self.shared.next_tab_id.set(tab + 1);
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut() {
+            s.tab_to_window.insert(tab, self.window_id);
+        }
         self.send(HostCommand::OpenTab {
+            window: self.window_id,
             tab,
             url: url.to_string(),
             activate,
@@ -537,29 +668,45 @@ impl WebEngine for CefBrowser {
     }
 
     fn close_tab(&self, tab: TabId) {
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut() {
+            s.tab_to_window.remove(&tab);
+        }
         self.send(HostCommand::CloseTab { tab });
     }
 
     fn activate_tab(&self, tab: TabId) {
-        self.send(HostCommand::ActivateTab { tab });
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut() {
+            s.tab_to_window.insert(tab, self.window_id);
+        }
+        self.send(HostCommand::ActivateTab {
+            window: self.window_id,
+            tab,
+        });
     }
 
     fn load_url(&self, url: &str) {
         self.send(HostCommand::LoadUrl {
+            window: self.window_id,
             url: url.to_string(),
         });
     }
 
     fn go_back(&self) {
-        self.send(HostCommand::GoBack);
+        self.send(HostCommand::GoBack {
+            window: self.window_id,
+        });
     }
 
     fn go_forward(&self) {
-        self.send(HostCommand::GoForward);
+        self.send(HostCommand::GoForward {
+            window: self.window_id,
+        });
     }
 
     fn reload(&self) {
-        self.send(HostCommand::Reload);
+        self.send(HostCommand::Reload {
+            window: self.window_id,
+        });
     }
 
     fn set_theme(&self, dark_mode: bool) {
@@ -577,6 +724,7 @@ impl WebEngine for CefBrowser {
         self.last_sent_size.set((w, h));
         self.scale_factor.set(scale_factor);
         self.send(HostCommand::Resize {
+            window: self.window_id,
             width: w,
             height: h,
             scale_factor,
@@ -586,7 +734,10 @@ impl WebEngine for CefBrowser {
     fn handle_wheel(&self, event: &PointerScrollEvent, x: f32, y: f32) {
         let buttons = self.buttons.get();
         let cef_event = scroll_to_cef(event, x, y, self.scale_factor.get(), &buttons);
-        self.send(HostCommand::Mouse(cef_event.into()));
+        self.send(HostCommand::Mouse {
+            window: self.window_id,
+            event: cef_event.into(),
+        });
     }
 
     fn handle_pointer(&self, event: &PointerEvent, x: f32, y: f32) {
@@ -594,7 +745,10 @@ impl WebEngine for CefBrowser {
         let cef_event = pointer_to_cef(event, x, y, &mut buttons);
         self.buttons.set(buttons);
         if let Some(ev) = cef_event {
-            self.send(HostCommand::Mouse(ev.into()));
+            self.send(HostCommand::Mouse {
+                window: self.window_id,
+                event: ev.into(),
+            });
         }
     }
 
@@ -609,29 +763,45 @@ impl WebEngine for CefBrowser {
             if let (Some(ch), None) = (chars.next(), chars.next()) {
                 match (ch.to_ascii_lowercase(), event.modifiers.shift) {
                     ('c' | '\x03', false) => {
-                        self.send(HostCommand::ClipboardCopy);
+                        self.send(HostCommand::ClipboardCopy {
+                            window: self.window_id,
+                        });
                         return;
                     }
                     ('x' | '\x18', false) => {
-                        self.send(HostCommand::ClipboardCut);
+                        self.send(HostCommand::ClipboardCut {
+                            window: self.window_id,
+                        });
                         return;
                     }
                     ('v' | '\x16', false) => {
-                        if let Some(text) = self.clipboard.read() {
-                            self.send(HostCommand::ClipboardPaste { text });
+                        if let Some(text) = self.shared.clipboard.read() {
+                            self.send(HostCommand::ClipboardPaste {
+                                window: self.window_id,
+                                text,
+                            });
                         }
                         return;
                     }
                     ('a' | '\x01', false) => {
-                        self.send(HostCommand::EditAction(IpcEditAction::SelectAll));
+                        self.send(HostCommand::EditAction {
+                            window: self.window_id,
+                            action: IpcEditAction::SelectAll,
+                        });
                         return;
                     }
                     ('z' | '\x1a', false) => {
-                        self.send(HostCommand::EditAction(IpcEditAction::Undo));
+                        self.send(HostCommand::EditAction {
+                            window: self.window_id,
+                            action: IpcEditAction::Undo,
+                        });
                         return;
                     }
                     ('z' | '\x1a', true) | ('y' | '\x19', false) => {
-                        self.send(HostCommand::EditAction(IpcEditAction::Redo));
+                        self.send(HostCommand::EditAction {
+                            window: self.window_id,
+                            action: IpcEditAction::Redo,
+                        });
                         return;
                     }
                     _ => {}
@@ -640,7 +810,10 @@ impl WebEngine for CefBrowser {
         }
         let buttons = self.buttons.get();
         for ev in key_to_cef(event, is_pressed, &buttons) {
-            self.send(HostCommand::Key(ev.into()));
+            self.send(HostCommand::Key {
+                window: self.window_id,
+                event: ev.into(),
+            });
         }
     }
 
@@ -651,28 +824,40 @@ impl WebEngine for CefBrowser {
             ImeAction::End(t) => IpcImeAction::End(t.clone()),
             ImeAction::Insert(t) => IpcImeAction::Insert(t.clone()),
         };
-        self.send(HostCommand::Ime(ipc_action));
+        self.send(HostCommand::Ime {
+            window: self.window_id,
+            action: ipc_action,
+        });
     }
 
     fn set_zoom(&self, zoom: f32) {
-        if let Ok(mut s) = self.ui_state.try_borrow_mut() {
-            s.current_zoom = zoom;
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut()
+            && let Some(slot) = s.windows.get_mut(&self.window_id)
+        {
+            slot.current_zoom = zoom;
         }
-        self.send(HostCommand::SetZoom { zoom });
+        self.send(HostCommand::SetZoom {
+            window: self.window_id,
+            zoom,
+        });
     }
 
     fn zoom(&self) -> f32 {
-        self.ui_state
+        self.shared
+            .ui_state
             .try_borrow()
-            .map_or(1.0, |s| s.current_zoom)
+            .ok()
+            .and_then(|s| s.windows.get(&self.window_id).map(|slot| slot.current_zoom))
+            .unwrap_or(1.0)
     }
 
     fn evaluate_script(&self, script: &str, on_result: Box<dyn FnOnce(Option<String>)>) {
-        let id = self.next_script_id.get();
-        self.next_script_id.set(id + 1);
-        if let Ok(mut s) = self.ui_state.try_borrow_mut() {
+        let id = self.shared.next_script_id.get();
+        self.shared.next_script_id.set(id + 1);
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut() {
             s.pending_scripts.insert(id, on_result);
             self.send(HostCommand::EvaluateScript {
+                window: self.window_id,
                 id,
                 script: script.to_string(),
             });
@@ -683,6 +868,69 @@ impl WebEngine for CefBrowser {
 
     fn clear_browsing_data(&self) {
         self.send(HostCommand::ClearBrowsingData);
+    }
+
+    fn cancel_download(&self, tab: TabId, id: u32) {
+        self.send(HostCommand::CancelDownload { tab, id });
+    }
+
+    fn pause_download(&self, tab: TabId, id: u32) {
+        self.send(HostCommand::PauseDownload { tab, id });
+    }
+
+    fn resume_download(&self, tab: TabId, id: u32) {
+        self.send(HostCommand::ResumeDownload { tab, id });
+    }
+
+    fn set_download_dir(&self, dir: Option<std::path::PathBuf>) {
+        self.send(HostCommand::SetDownloadDir { dir });
+    }
+
+    fn attach_window(
+        &self,
+        window_id: u32,
+        config: EngineConfig,
+        on_event: Box<dyn Fn(BrowserEvent)>,
+    ) -> Option<Box<dyn WebEngine>> {
+        let physical_width = ((config.viewport_width * config.scale_factor).round() as u32).max(1);
+        let physical_height = ((config.viewport_height * config.scale_factor).round() as u32).max(1);
+        let blitter = RgbaBlitter::new(&config.device);
+        let host_ctx = HostWgpuContext::new(config.device, config.queue);
+        self.shared.ui_state.borrow_mut().windows.insert(
+            window_id,
+            WindowSlot {
+                host_ctx,
+                blitter,
+                next_dmabuf_gen: 0,
+                logged_dmabuf_ok: false,
+                fps_meter: FpsMeter::from_env(),
+                current_zoom: 1.0,
+                on_event,
+            },
+        );
+        self.send(HostCommand::Resize {
+            window: window_id,
+            width: physical_width,
+            height: physical_height,
+            scale_factor: config.scale_factor,
+        });
+        Some(Box::new(CefBrowser {
+            window_id,
+            shared: Rc::clone(&self.shared),
+            last_sent_size: Cell::new((physical_width, physical_height)),
+            scale_factor: Cell::new(config.scale_factor),
+            buttons: Cell::new(MouseButtonState::default()),
+        }))
+    }
+
+    fn close_window(&self) {
+        self.send(HostCommand::CloseWindow {
+            window: self.window_id,
+        });
+        if let Ok(mut s) = self.shared.ui_state.try_borrow_mut() {
+            s.windows.remove(&self.window_id);
+            s.tab_to_window.retain(|_, w| *w != self.window_id);
+        }
     }
 }
 

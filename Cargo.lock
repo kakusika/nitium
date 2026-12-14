@@ -6689,6 +6689,7 @@ dependencies = [
  "arboard",
  "log",
  "nitium-shell",
+ "nitium-store",
  "nitium-webview",
  "origiri",
  "origiri-build",

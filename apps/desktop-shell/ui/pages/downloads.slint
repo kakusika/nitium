@@ -1,0 +1,48 @@
+import { ActionButton, ButtonEmphasis, SearchField } from "@origiri/widgets.slint";
+import { LibraryLogic } from "@nitium_shell";
+import { BrowserPage, PageHeader, EmptyNote } from "common.slint";
+import { DownloadRow } from "../components/downloads.slint";
+
+/// Built-in downloads manager page (`nitium://downloads`) with search, live progress,
+/// pause/resume/cancel, open file, reveal in folder, and clear-finished action.
+export component DownloadsPage inherits BrowserPage {
+    PageHeader {
+        title: "Downloads";
+
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: "Clear finished";
+                emphasis: ButtonEmphasis.destructive;
+                clicked => { LibraryLogic.clear-downloads(); }
+            }
+        }
+    }
+
+    SearchField {
+        text <=> LibraryLogic.downloads-filter;
+        placeholder-text: "Search downloads";
+        edited(query) => { LibraryLogic.filter-downloads(query); }
+    }
+
+    list := Flickable {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            width: list.width;
+            alignment: start;
+            spacing: 2px;
+
+            for item in LibraryLogic.downloads-list: DownloadRow {
+                item: item;
+                compact: false;
+            }
+
+            if LibraryLogic.downloads-list.length == 0: EmptyNote {
+                text: LibraryLogic.downloads-filter == ""
+                    ? "No downloads yet."
+                    : "No matching downloads.";
+            }
+        }
+    }
+}

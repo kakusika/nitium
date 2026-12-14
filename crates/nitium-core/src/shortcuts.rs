@@ -54,6 +54,10 @@ pub enum Shortcut {
     Bookmarks,
     /// Open history overlay (Ctrl+H).
     History,
+    /// Open downloads page (Ctrl+J).
+    Downloads,
+    /// Open a new browser window (Ctrl+N).
+    NewWindow,
     /// Open notes list (Ctrl+Shift+M).
     Notes,
     /// Create a new note tab (Ctrl+Shift+N).
@@ -168,6 +172,8 @@ pub fn resolve(text: &str, mods: Modifiers) -> Option<Shortcut> {
         ('o', true) => Some(Shortcut::Bookmarks),
         ('p', true) => Some(Shortcut::TogglePinTab),
         ('h', false) => Some(Shortcut::History),
+        ('j', false) => Some(Shortcut::Downloads),
+        ('n', false) => Some(Shortcut::NewWindow),
         ('m', true) => Some(Shortcut::Notes),
         ('n', true) => Some(Shortcut::NewNote),
         ('b', false) => Some(Shortcut::ToggleSidebar),

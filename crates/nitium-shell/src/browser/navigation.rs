@@ -244,6 +244,8 @@ impl BrowserApp {
             Shortcut::Settings => self.open_internal_page(InternalPage::Settings),
             Shortcut::Bookmarks => self.open_internal_page(InternalPage::Bookmarks),
             Shortcut::History => self.open_internal_page(InternalPage::History),
+            Shortcut::Downloads => self.open_internal_page(InternalPage::Downloads),
+            Shortcut::NewWindow => self.host.open_new_window(Vec::new()),
             Shortcut::Notes => self.open_internal_page(InternalPage::Notes),
             Shortcut::NewNote => self.create_and_open_note(),
         }

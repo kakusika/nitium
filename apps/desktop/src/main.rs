@@ -16,6 +16,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
 
+    // If another Nitium instance is already running for this profile, hand the URLs off to
+    // it so it opens a new window instead of colliding on the CEF profile lock.
+    if nitium_desktop_shell::try_forward_to_running_instance(&cli_args) {
+        return Ok(());
+    }
+
     #[cfg(feature = "servo")]
     {
         nitium_desktop_shell::run(

@@ -2,6 +2,7 @@
 //! the Slint UI, the [`WebEngine`] and the persistent stores of `nitium-core`.
 
 mod controls;
+mod downloads;
 mod engine;
 mod favicons;
 mod image_viewer;
@@ -24,6 +25,7 @@ use nitium_passwords::PasswordVault;
 use nitium_store::bookmarks::Bookmarks;
 use nitium_store::bookmarks_tree::BookmarkTree;
 use nitium_webview::controls::{FileRequest, PageColorPicker, PageDialog, PageFilePicker, TabId};
+use nitium_store::downloads::DownloadsStore;
 use nitium_store::favicons::FaviconCache;
 use nitium_store::history::History;
 use nitium_store::thumbnails::ThumbnailCache;
@@ -31,7 +33,7 @@ use nitium_webview::ime::ImeState;
 use nitium_core::input::{self, InternalPage};
 use nitium_store::notes::NotesStore;
 use nitium_store::profile::Profile;
-use nitium_store::session::{SessionTab, startup_pages};
+use nitium_store::session::{SavedWindowSession, SessionTab, startup_pages};
 use nitium_settings::Settings;
 use nitium_store::settings::SettingsExt;
 use nitium_core::tabs::{TabEntry, TabList};
@@ -47,6 +49,7 @@ use crate::{
 };
 
 use self::controls::Popup;
+use self::downloads::DownloadManager;
 use self::image_viewer::ImageViewerState;
 
 pub(super) const MAX_SUGGESTIONS: usize = 8;
@@ -109,6 +112,10 @@ pub struct BrowserHost {
     pub copy_image: Rc<dyn Fn(u32, u32, &[u8])>,
     /// Asks the user where to save a file with a suggested filename.
     pub save_file: Rc<dyn Fn(&str, Box<dyn FnOnce(Option<PathBuf>)>)>,
+    /// Requests opening an additional browser window with optional initial URLs.
+    pub open_new_window: Rc<dyn Fn(Vec<String>)>,
+    /// Invoked once on the primary window after the web engine finishes initializing.
+    pub on_engine_ready: Rc<dyn Fn()>,
 }
 
 impl BrowserHost {
@@ -128,6 +135,8 @@ impl BrowserHost {
             copy_text: Rc::new(|_| {}),
             copy_image: Rc::new(|_, _, _| {}),
             save_file: Rc::new(|_, done| done(None)),
+            open_new_window: Rc::new(|_| {}),
+            on_engine_ready: Rc::new(|| {}),
         }
     }
 
@@ -195,6 +204,22 @@ impl BrowserHost {
         (self.save_file)(suggested_name, done);
     }
 
+    /// Registers the callback invoked when the user asks to open a new browser window (`Ctrl+N`).
+    pub fn on_open_new_window(mut self, open: impl Fn(Vec<String>) + 'static) -> Self {
+        self.open_new_window = Rc::new(open);
+        self
+    }
+
+    pub fn open_new_window(&self, urls: Vec<String>) {
+        (self.open_new_window)(urls);
+    }
+
+    /// Registers a callback invoked once when the web engine finishes initializing.
+    pub fn on_engine_ready(mut self, ready: impl Fn() + 'static) -> Self {
+        self.on_engine_ready = Rc::new(ready);
+        self
+    }
+
     /// Applies the theme `settings` pick to `tokens` and the host. Returns whether it is
     /// dark.
     pub(super) fn apply_theme(&self, tokens: &Tokens, settings: &Settings) -> bool {
@@ -219,6 +244,11 @@ impl BrowserHost {
 
 pub struct BrowserApp {
     pub(super) weak_self: Weak<BrowserApp>,
+    pub(super) window_id: u32,
+    pub(super) next_window_id: Rc<Cell<u32>>,
+    pub(super) is_secondary_window: bool,
+    pub(super) parent_engine_owner: Option<Weak<BrowserApp>>,
+    pub(super) peers: Rc<RefCell<Vec<Weak<BrowserApp>>>>,
     pub(super) host: BrowserHost,
     browser: slint::Weak<BrowserLogic<'static>>,
     controls: slint::Weak<PageControlsLogic<'static>>,
@@ -240,7 +270,7 @@ pub struct BrowserApp {
     /// Collapsed folder keys (`"<workspace_id>:<folder_path>"`).
     pub(super) collapsed_folders: RefCell<HashSet<String>>,
     /// Ordered in-memory workspaces and active workspace selection.
-    pub(super) workspaces: RefCell<Workspaces>,
+    pub(super) workspaces: Rc<RefCell<Workspaces>>,
     /// Tab lists (including live WebViews) for inactive workspaces.
     pub(super) inactive_tabs: RefCell<HashMap<String, TabList>>,
     /// Workspaces whose persisted session / `.tmt` pinned tabs have been loaded in this run.
@@ -261,19 +291,20 @@ pub struct BrowserApp {
 
     /// `None` when no profile directory could be determined; nothing is persisted then.
     pub(super) profile: Option<Profile>,
-    pub(super) settings: RefCell<Settings>,
-    pub(super) bookmarks: RefCell<Bookmarks>,
-    pub(super) bookmark_tree: RefCell<BookmarkTree>,
+    pub(super) settings: Rc<RefCell<Settings>>,
+    pub(super) bookmarks: Rc<RefCell<Bookmarks>>,
+    pub(super) bookmark_tree: Rc<RefCell<BookmarkTree>>,
     pub(super) collapsed_collections: RefCell<HashSet<String>>,
     pub(super) collapsed_bookmark_workspaces: RefCell<HashSet<String>>,
     pub(super) masonry_column_count: Cell<usize>,
     pub(super) thumbnails: ThumbnailCache,
     pub(super) thumbnail_images: RefCell<HashMap<String, Option<Image>>>,
     pub(super) thumbnail_fetching: Arc<Mutex<HashSet<String>>>,
-    pub(super) history: RefCell<History>,
-    pub(super) favicons: FaviconCache,
+    pub(super) history: Rc<RefCell<History>>,
+    downloads: Rc<RefCell<DownloadManager>>,
+    pub(super) favicons: Rc<FaviconCache>,
     pub(super) favicon_images: RefCell<HashMap<String, Option<Image>>>,
-    pub(super) notes: RefCell<NotesStore>,
+    pub(super) notes: Rc<RefCell<NotesStore>>,
     pub(super) dirty_notes: RefCell<HashSet<String>>,
     pub(super) note_autosave: slint::Timer,
     autosave: slint::Timer,
@@ -376,7 +407,12 @@ impl BrowserApp {
             .map(ThumbnailCache::open)
             .unwrap_or_default();
         let history = profile.as_ref().map(History::open).unwrap_or_default();
-        let favicons = profile.as_ref().map(FaviconCache::open).unwrap_or_default();
+        let downloads_store = profile
+            .as_ref()
+            .map(DownloadsStore::open)
+            .unwrap_or_default();
+        let downloads = Rc::new(RefCell::new(DownloadManager::new(downloads_store)));
+        let favicons = Rc::new(profile.as_ref().map(FaviconCache::open).unwrap_or_default());
         let vault = Arc::new(Mutex::new(PasswordVault::open(
             profile.as_ref().map(Profile::passwords_dir),
         )));
@@ -397,8 +433,16 @@ impl BrowserApp {
         }
         let dark_mode = host.apply_theme(&tokens, &settings);
 
+        let peers: Rc<RefCell<Vec<Weak<BrowserApp>>>> = Rc::new(RefCell::new(Vec::new()));
+        let next_window_id = Rc::new(Cell::new(1));
+
         let this = Rc::new_cyclic(|weak| Self {
             weak_self: weak.clone(),
+            window_id: 0,
+            next_window_id: Rc::clone(&next_window_id),
+            is_secondary_window: false,
+            parent_engine_owner: None,
+            peers: Rc::clone(&peers),
             host,
             browser: browser.as_weak(),
             controls: controls.as_weak(),
@@ -415,7 +459,7 @@ impl BrowserApp {
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
             collapsed_folders: RefCell::new(HashSet::new()),
-            workspaces: RefCell::new(workspaces),
+            workspaces: Rc::new(RefCell::new(workspaces)),
             inactive_tabs: RefCell::new(HashMap::new()),
             loaded_workspaces: RefCell::new(HashSet::from([active_workspace_id])),
             workspaces_model: Rc::new(VecModel::default()),
@@ -427,19 +471,20 @@ impl BrowserApp {
             tab_discard_timeout: resolve_tab_discard_timeout(),
             dark_mode: Cell::new(dark_mode),
             profile,
-            settings: RefCell::new(settings),
-            bookmarks: RefCell::new(bookmarks),
-            bookmark_tree: RefCell::new(bookmark_tree),
+            settings: Rc::new(RefCell::new(settings)),
+            bookmarks: Rc::new(RefCell::new(bookmarks)),
+            bookmark_tree: Rc::new(RefCell::new(bookmark_tree)),
             collapsed_collections: RefCell::new(HashSet::new()),
             collapsed_bookmark_workspaces: RefCell::new(HashSet::new()),
             masonry_column_count: Cell::new(3),
             thumbnails,
             thumbnail_images: RefCell::new(HashMap::new()),
             thumbnail_fetching: Arc::new(Mutex::new(HashSet::new())),
-            history: RefCell::new(history),
+            history: Rc::new(RefCell::new(history)),
+            downloads,
             favicons,
             favicon_images: RefCell::new(HashMap::new()),
-            notes: RefCell::new(notes),
+            notes: Rc::new(RefCell::new(notes)),
             dirty_notes: RefCell::new(HashSet::new()),
             note_autosave: slint::Timer::default(),
             autosave: slint::Timer::default(),
@@ -455,6 +500,7 @@ impl BrowserApp {
             current_page_url: Arc::new(Mutex::new(String::new())),
             image_viewer: Arc::new(Mutex::new(ImageViewerState::default())),
         });
+        peers.borrow_mut().push(Rc::downgrade(&this));
 
         {
             let weak = Rc::downgrade(&this);
@@ -475,6 +521,7 @@ impl BrowserApp {
         this.preload_inactive_workspaces();
         this.sync_workspaces();
         this.sync_settings_ui();
+        this.sync_downloads_ui();
         this.init_passwords_ui();
         this.init_image_viewer_ui();
 
@@ -487,6 +534,257 @@ impl BrowserApp {
         Self::wire_webview_callbacks(&this, &webview);
 
         this
+    }
+
+    /// Installs an additional browser window sharing persistent stores, settings, downloads,
+    /// and the underlying web engine process with `primary`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn install_additional<'a>(
+        primary: &Rc<Self>,
+        host: BrowserHost,
+        browser: BrowserLogic<'a>,
+        controls: PageControlsLogic<'a>,
+        settings_ui: SettingsLogic<'a>,
+        library: LibraryLogic<'a>,
+        passwords_ui: PasswordsLogic<'a>,
+        image_viewer_ui: ImageViewerLogic<'a>,
+        webview: WebviewLogic<'a>,
+        tokens: Tokens<'a>,
+        urls: Vec<String>,
+    ) -> Rc<Self> {
+        let search_url = primary.settings.borrow().search_url.clone();
+        let tabs: Vec<SessionTab> = if urls.is_empty() {
+            vec![SessionTab {
+                url: input::BLANK_URL.to_string(),
+                title: String::new(),
+                pinned_home_url: None,
+                custom_title: None,
+                note: None,
+            }]
+        } else {
+            urls.into_iter()
+                .map(|raw| SessionTab {
+                    url: input::resolve(&raw, &search_url),
+                    title: String::new(),
+                    pinned_home_url: None,
+                    custom_title: None,
+                    note: None,
+                })
+                .collect()
+        };
+        let session = SavedWindowSession {
+            workspace_id: primary.workspaces.borrow().active_id().to_string(),
+            active_tab: 0,
+            tabs,
+        };
+        Self::install_additional_session(
+            primary,
+            host,
+            browser,
+            controls,
+            settings_ui,
+            library,
+            passwords_ui,
+            image_viewer_ui,
+            webview,
+            tokens,
+            session,
+        )
+    }
+
+    /// Installs an additional browser window initialized from a [`SavedWindowSession`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn install_additional_session<'a>(
+        primary: &Rc<Self>,
+        host: BrowserHost,
+        browser: BrowserLogic<'a>,
+        controls: PageControlsLogic<'a>,
+        settings_ui: SettingsLogic<'a>,
+        library: LibraryLogic<'a>,
+        passwords_ui: PasswordsLogic<'a>,
+        image_viewer_ui: ImageViewerLogic<'a>,
+        webview: WebviewLogic<'a>,
+        tokens: Tokens<'a>,
+        session: SavedWindowSession,
+    ) -> Rc<Self> {
+        let window_id = primary.next_window_id.get();
+        primary.next_window_id.set(window_id + 1);
+
+        let dark_mode = host.apply_theme(&tokens, &primary.settings.borrow());
+        let start_tabs: Vec<SessionTab> = if session.tabs.is_empty() {
+            vec![SessionTab {
+                url: input::BLANK_URL.to_string(),
+                title: String::new(),
+                pinned_home_url: None,
+                custom_title: None,
+                note: None,
+            }]
+        } else {
+            session.tabs
+        };
+        let start_active = session.active_tab.min(start_tabs.len().saturating_sub(1));
+        let active_ws_id = if session.workspace_id.is_empty() {
+            primary.workspaces.borrow().active_id().to_string()
+        } else {
+            session.workspace_id
+        };
+        let noop_factory: EngineFactory = Box::new(|_, _| {
+            Err("secondary window requires an active primary web engine".into())
+        });
+
+        let this = Rc::new_cyclic(|weak| Self {
+            weak_self: weak.clone(),
+            window_id,
+            next_window_id: Rc::clone(&primary.next_window_id),
+            is_secondary_window: true,
+            parent_engine_owner: Some(Rc::downgrade(primary)),
+            peers: Rc::clone(&primary.peers),
+            host,
+            browser: browser.as_weak(),
+            controls: controls.as_weak(),
+            settings_ui: settings_ui.as_weak(),
+            library: library.as_weak(),
+            passwords_ui: passwords_ui.as_weak(),
+            image_viewer_ui: image_viewer_ui.as_weak(),
+            webview: webview.as_weak(),
+            tokens: tokens.as_weak(),
+            engine_factory: noop_factory,
+            engine_init_scheduled: Cell::new(false),
+            engine: RefCell::new(None),
+            tab_list: RefCell::new(TabList::new()),
+            tabs: Rc::new(VecModel::default()),
+            sidebar_pinned_rows: Rc::new(VecModel::default()),
+            collapsed_folders: RefCell::new(HashSet::new()),
+            workspaces: Rc::clone(&primary.workspaces),
+            inactive_tabs: RefCell::new(HashMap::new()),
+            loaded_workspaces: RefCell::new(HashSet::from([active_ws_id])),
+            workspaces_model: Rc::new(VecModel::default()),
+            workspace_query: RefCell::new(String::new()),
+            start_tabs,
+            start_active,
+            lazy_id_counter: Cell::new(1_000_000 + window_id * 100_000),
+            tab_last_active: RefCell::new(HashMap::new()),
+            tab_discard_timeout: primary.tab_discard_timeout,
+            dark_mode: Cell::new(dark_mode),
+            profile: primary.profile.clone(),
+            settings: Rc::clone(&primary.settings),
+            bookmarks: Rc::clone(&primary.bookmarks),
+            bookmark_tree: Rc::clone(&primary.bookmark_tree),
+            collapsed_collections: RefCell::new(HashSet::new()),
+            collapsed_bookmark_workspaces: RefCell::new(HashSet::new()),
+            masonry_column_count: Cell::new(3),
+            thumbnails: primary.thumbnails.clone(),
+            thumbnail_images: RefCell::new(HashMap::new()),
+            thumbnail_fetching: Arc::clone(&primary.thumbnail_fetching),
+            history: Rc::clone(&primary.history),
+            downloads: Rc::clone(&primary.downloads),
+            favicons: Rc::clone(&primary.favicons),
+            favicon_images: RefCell::new(HashMap::new()),
+            notes: Rc::clone(&primary.notes),
+            dirty_notes: RefCell::new(HashSet::new()),
+            note_autosave: slint::Timer::default(),
+            autosave: slint::Timer::default(),
+            ime: RefCell::new(ImeState::default()),
+            dialogs: RefCell::new(Vec::new()),
+            popup: RefCell::new(None),
+            menu_rows: Rc::new(VecModel::default()),
+            last_pointer: Cell::new((0.0, 0.0)),
+            file_pickers: RefCell::new(Vec::new()),
+            color_picker: RefCell::new(None),
+            color_hex_typed: Cell::new(false),
+            vault: Arc::clone(&primary.vault),
+            current_page_url: Arc::new(Mutex::new(String::new())),
+            image_viewer: Arc::new(Mutex::new(ImageViewerState::default())),
+        });
+        primary.peers.borrow_mut().push(Rc::downgrade(&this));
+
+        browser.set_tabs(ModelRc::from(this.tabs.clone()));
+        browser.set_sidebar_pinned_rows(ModelRc::from(this.sidebar_pinned_rows.clone()));
+        browser.set_workspaces(ModelRc::from(this.workspaces_model.clone()));
+        controls.set_menu_rows(ModelRc::from(this.menu_rows.clone()));
+        settings_ui.set_settings_system_scheme_available(crate::theme::system_scheme_available());
+        this.sync_workspaces();
+        this.sync_settings_ui();
+        this.sync_downloads_ui_local();
+        this.init_passwords_ui();
+        this.init_image_viewer_ui();
+
+        Self::wire_browser_callbacks(&this, &browser);
+        Self::wire_controls_callbacks(&this, &controls);
+        Self::wire_settings_callbacks(&this, &settings_ui);
+        Self::wire_library_callbacks(&this, &library);
+        Self::wire_passwords_callbacks(&this, &passwords_ui);
+        Self::wire_image_viewer_callbacks(&this, &image_viewer_ui);
+        Self::wire_webview_callbacks(&this, &webview);
+
+        this
+    }
+
+    /// Whether session restoration is enabled in user settings.
+    pub fn restore_session_enabled(&self) -> bool {
+        self.settings.borrow().restore_session
+    }
+
+    fn snapshot_window_session(&self) -> SavedWindowSession {
+        let ws_id = self.workspaces.borrow().active_id().to_string();
+        let session =
+            nitium_store::session::Session::from_tab_list_for(&self.tab_list.borrow(), &ws_id);
+        SavedWindowSession {
+            workspace_id: ws_id,
+            active_tab: session.active,
+            tabs: session.tabs,
+        }
+    }
+
+    /// Persists the list of currently open secondary windows to `session.db`.
+    pub fn save_secondary_windows(&self) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        let peers: Vec<Rc<BrowserApp>> = {
+            let mut list = self.peers.borrow_mut();
+            list.retain(|w| w.strong_count() > 0);
+            list.iter().filter_map(Weak::upgrade).collect()
+        };
+        let secondary: Vec<SavedWindowSession> = peers
+            .into_iter()
+            .filter(|p| p.is_secondary_window)
+            .map(|p| p.snapshot_window_session())
+            .collect();
+        if let Err(err) = nitium_store::session::save_secondary_windows(profile, &secondary) {
+            eprintln!("nitium: cannot save secondary windows: {err}");
+        }
+    }
+
+    /// Invokes `f` on every other live [`BrowserApp`] window in this process.
+    pub(super) fn for_each_peer(&self, f: impl Fn(&BrowserApp)) {
+        let peers: Vec<Rc<BrowserApp>> = {
+            let mut list = self.peers.borrow_mut();
+            list.retain(|w| w.strong_count() > 0);
+            list.iter().filter_map(Weak::upgrade).collect()
+        };
+        for peer in peers {
+            if peer.window_id != self.window_id {
+                f(&peer);
+            }
+        }
+    }
+
+    /// Releases this window's tabs and detaches its engine handle when closing.
+    pub fn close_window_cleanup(&self) {
+        self.save_all();
+        self.with_engine(|engine| engine.close_window());
+        self.engine.borrow_mut().take();
+        self.peers
+            .borrow_mut()
+            .retain(|w| w.upgrade().is_some_and(|p| p.window_id != self.window_id));
+        // If other windows remain open, persist the updated secondary-window set so an
+        // explicitly closed secondary window stays closed; if this was the last window,
+        // keep the last multi-window snapshot intact for next startup.
+        let remaining = self.peers.borrow().iter().filter(|w| w.strong_count() > 0).count();
+        if remaining > 0 {
+            self.save_secondary_windows();
+        }
     }
 
     fn wire_browser_callbacks(this: &Rc<Self>, browser: &BrowserLogic<'_>) {
@@ -543,8 +841,10 @@ impl BrowserApp {
             on_open_settings(|| this.open_internal_page(InternalPage::Settings)),
             on_open_bookmarks(|| this.open_internal_page(InternalPage::Bookmarks)),
             on_open_history(|| this.open_internal_page(InternalPage::History)),
+            on_open_downloads(|| this.open_internal_page(InternalPage::Downloads)),
             on_open_notes(|| this.open_internal_page(InternalPage::Notes)),
             on_create_note(|| this.create_and_open_note()),
+            on_new_window(|| this.host.open_new_window(Vec::new())),
         });
     }
 
@@ -580,6 +880,8 @@ impl BrowserApp {
             on_set_ui_scale(|scale| this.set_ui_scale(scale.as_str())),
             on_set_animation_speed(|speed| this.set_animation_speed(speed.as_str())),
             on_set_tab_bar_layout(|layout| this.set_tab_bar_layout(layout.as_str())),
+            on_set_download_dir(|dir| this.set_download_dir(dir.as_str())),
+            on_browse_download_dir(|| this.browse_download_dir()),
             on_reset_appearance(|| this.reset_appearance()),
             on_clear_history(|| this.clear_history()),
             on_clear_bookmarks(|| this.clear_bookmarks()),
@@ -629,6 +931,15 @@ impl BrowserApp {
             on_open_history_new_tab(|url| this.open_history_new_tab(url.as_str())),
             on_remove_history_item(|url| this.remove_history_item(url.as_str())),
             on_clear_all_history(|| this.clear_all_history()),
+            on_toggle_downloads_popover(|| this.toggle_downloads_popover()),
+            on_filter_downloads(|query| this.populate_downloads(query.as_str())),
+            on_pause_download(|id| this.pause_download(id)),
+            on_resume_download(|id| this.resume_download(id)),
+            on_cancel_download(|id| this.cancel_download(id)),
+            on_open_download_file(|path| this.open_download_file(path.as_str())),
+            on_reveal_download_folder(|path| this.reveal_download_folder(path.as_str())),
+            on_remove_download(|id| this.remove_download(id)),
+            on_clear_downloads(|| this.clear_downloads()),
             on_filter_notes(|query| this.populate_notes(query.as_str())),
             on_open_note(|id| this.open_note_by_id(id.as_str(), false)),
             on_open_note_new_tab(|id| this.open_note_by_id(id.as_str(), true)),
@@ -717,10 +1028,14 @@ impl BrowserApp {
     pub fn save_all(&self) {
         self.flush_dirty_notes();
         self.save_session();
+        self.save_secondary_windows();
     }
 
     /// Saves the current workspace's open-tabs session to the profile once the engine has started.
     pub(super) fn save_session(&self) {
+        if self.is_secondary_window {
+            return;
+        }
         let Some(profile) = &self.profile else {
             return;
         };

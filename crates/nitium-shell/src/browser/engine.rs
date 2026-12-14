@@ -73,19 +73,36 @@ impl BrowserApp {
             refresh_rate,
             profile_dir: self.profile.as_ref().map(|p| p.engine_dir()),
             adblock_dir: self.profile.as_ref().map(|p| p.adblock_dir()),
+            download_dir: self.resolved_download_dir(),
             dark_mode: self.dark_mode.get(),
             remote_debugging: self.settings.borrow().remote_debugging,
         };
-        let engine = (self.engine_factory)(
-            config,
-            Box::new(move |event| {
-                if let Some(this) = weak.upgrade() {
-                    this.handle_event(event);
-                }
-            }),
-        );
+        let on_event: Box<dyn Fn(BrowserEvent)> = Box::new(move |event| {
+            if let Some(this) = weak.upgrade() {
+                this.handle_event(event);
+            }
+        });
+        let engine = if let Some(parent) = self
+            .parent_engine_owner
+            .as_ref()
+            .and_then(std::rc::Weak::upgrade)
+        {
+            let attached = parent
+                .engine
+                .borrow()
+                .as_ref()
+                .and_then(|e| e.attach_window(self.window_id, config, on_event));
+            attached.ok_or_else(|| "primary web engine does not support attaching secondary windows".to_string())
+        } else {
+            (self.engine_factory)(config, on_event)
+        };
         match engine {
-            Ok(engine) => *self.engine.borrow_mut() = Some(engine),
+            Ok(engine) => {
+                *self.engine.borrow_mut() = Some(engine);
+                if !self.is_secondary_window {
+                    (self.host.on_engine_ready)();
+                }
+            }
             Err(err) => {
                 eprintln!("nitium: Failed to initialize web engine: {err}");
                 return;
@@ -283,6 +300,35 @@ impl BrowserApp {
                 rgba,
             } => {
                 self.handle_favicon(tab, width, height, rgba);
+            }
+            BrowserEvent::DownloadStarted {
+                tab,
+                id,
+                url,
+                filename,
+                path,
+                total_bytes,
+            } => {
+                self.handle_download_started(tab, id, url, filename, path, total_bytes);
+            }
+            BrowserEvent::DownloadProgress {
+                tab,
+                id,
+                received_bytes,
+                total_bytes,
+            } => {
+                self.handle_download_progress(tab, id, received_bytes, total_bytes);
+            }
+            BrowserEvent::DownloadFinished {
+                tab,
+                id,
+                path,
+                error,
+            } => {
+                self.handle_download_finished(tab, id, path, error);
+            }
+            BrowserEvent::DownloadCancelled { tab, id } => {
+                self.handle_download_cancelled(tab, id);
             }
             BrowserEvent::Dialog { owner, dialog } => self.queue_dialog(owner, dialog),
             BrowserEvent::ContextMenu { tab, menu } => self.open_menu(tab, menu),

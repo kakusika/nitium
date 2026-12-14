@@ -1,0 +1,297 @@
+import {
+    ActionButton,
+    IconButton,
+    ProgressBar,
+    Raised,
+    Separator,
+    Wash,
+} from "@origiri/widgets.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+import {
+    Tokens,
+    Ground,
+    DownloadItem,
+    BrowserLogic,
+    LibraryLogic,
+} from "@nitium_shell";
+
+/// Toolbar / sidebar button for the downloads popover, with a subtle progress bar
+/// when downloads are actively running.
+export component DownloadsButton inherits Rectangle {
+    in property <Ground> ground: Ground.surface;
+
+    width: Tokens.control-height;
+    height: Tokens.control-height;
+
+    IconButton {
+        width: 100%;
+        height: 100%;
+        ground: root.ground;
+        icon: TablerIcons.download;
+        selected: LibraryLogic.downloads-popover-open || BrowserLogic.active-page == "downloads";
+        accessible-label: "Downloads";
+        clicked => { LibraryLogic.toggle-downloads-popover(); }
+    }
+
+    if LibraryLogic.downloads-active-count > 0: ProgressBar {
+        x: Tokens.spacing-small;
+        y: parent.height - 4px;
+        width: parent.width - Tokens.spacing-small * 2;
+        height: 3px;
+        ground: root.ground;
+        indeterminate: LibraryLogic.downloads-aggregate-progress < 0.0;
+        progress: max(0.0, LibraryLogic.downloads-aggregate-progress);
+    }
+}
+
+/// One row inside the downloads popover or the full `nitium://downloads` page.
+export component DownloadRow inherits Wash {
+    in property <DownloadItem> item;
+    in property <bool> compact: false;
+
+    ground: root.compact ? Ground.raised : Ground.background;
+    highlighted: row-touch.has-hover;
+    border-radius: Tokens.corner-radius;
+    height: max(root.compact ? 56px : 64px, content.preferred-height);
+
+    property <bool> is-running: root.item.status == "in-progress";
+    property <bool> is-paused: root.item.status == "paused";
+    property <bool> is-completed: root.item.status == "completed";
+    property <bool> is-failed: root.item.status == "failed";
+    property <bool> is-cancelled: root.item.status == "cancelled";
+
+    row-touch := TouchArea {
+        mouse-cursor: root.is-completed ? pointer : default;
+        clicked => {
+            if root.is-completed {
+                LibraryLogic.open-download-file(root.item.path);
+            }
+        }
+    }
+
+    content := HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        padding-top: Tokens.spacing-small;
+        padding-bottom: Tokens.spacing-small;
+        spacing: Tokens.spacing-medium;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 18px;
+                height: 18px;
+                source: root.is-completed
+                    ? TablerIcons.file-check
+                    : (root.is-failed || root.is-cancelled)
+                        ? TablerIcons.file-x
+                        : TablerIcons.file-download;
+                colorize: root.is-failed
+                    ? Tokens.destructive
+                    : (root.is-running || root.is-paused)
+                        ? Tokens.accent
+                        : Tokens.on(root.ground).text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: Tokens.spacing-small;
+
+            Text {
+                text: root.item.filename != "" ? root.item.filename : root.item.url;
+                color: Tokens.text-primary;
+                font-size: root.compact ? Tokens.font-size-small : Tokens.font-size-normal;
+                font-weight: 500;
+                overflow: elide;
+            }
+
+            if root.is-running || root.is-paused: ProgressBar {
+                ground: root.ground;
+                indeterminate: root.is-running && root.item.progress < 0.0;
+                progress: max(0.0, root.item.progress);
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                Text {
+                    text: root.is-paused
+                        ? "Paused · " + root.item.size-label
+                        : root.is-failed
+                            ? (root.item.error != "" ? "Failed: " + root.item.error : "Failed")
+                            : root.is-cancelled
+                                ? "Cancelled"
+                                : root.item.size-label;
+                    color: root.is-failed ? Tokens.destructive : Tokens.on(root.ground).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    overflow: elide;
+                }
+
+                if !root.compact && root.item.date-label != "": Text {
+                    text: "· " + root.item.date-label;
+                    color: Tokens.on(root.ground).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    overflow: elide;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: center;
+
+            if root.is-running: IconButton {
+                ground: root.ground;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.player-pause;
+                accessible-label: "Pause download";
+                clicked => { LibraryLogic.pause-download(root.item.id); }
+            }
+
+            if root.is-paused: IconButton {
+                ground: root.ground;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.player-play;
+                accessible-label: "Resume download";
+                clicked => { LibraryLogic.resume-download(root.item.id); }
+            }
+
+            if root.is-running || root.is-paused: IconButton {
+                ground: root.ground;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.x;
+                accessible-label: "Cancel download";
+                clicked => { LibraryLogic.cancel-download(root.item.id); }
+            }
+
+            if root.is-completed: IconButton {
+                ground: root.ground;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.folder;
+                accessible-label: "Show in folder";
+                clicked => { LibraryLogic.reveal-download-folder(root.item.path); }
+            }
+
+            if !root.is-running && !root.is-paused: IconButton {
+                ground: root.ground;
+                size: 26px;
+                icon-size: 13px;
+                icon: TablerIcons.trash;
+                accessible-label: "Remove from list";
+                clicked => { LibraryLogic.remove-download(root.item.id); }
+            }
+        }
+    }
+}
+
+/// Floating downloads popover anchored under the toolbar / sidebar downloads button.
+export component DownloadsPopover inherits Rectangle {
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    callback close();
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close(); }
+    }
+
+    Raised {
+        width: 360px;
+        height: min(440px, panel.preferred-height);
+        x: max(Tokens.spacing-medium, min(root.anchor-x - self.width + Tokens.control-height, root.width - self.width - Tokens.spacing-medium));
+        y: max(Tokens.spacing-medium, min(root.anchor-y, root.height - self.height - Tokens.spacing-medium));
+        clip: true;
+
+        TouchArea {}
+
+        panel := VerticalLayout {
+            padding: Tokens.spacing-medium;
+            spacing: Tokens.spacing-small;
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Downloads";
+                    color: Tokens.text-primary;
+                    font-size: Tokens.font-size-normal;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                IconButton {
+                    ground: Ground.raised;
+                    size: 26px;
+                    icon-size: 14px;
+                    icon: TablerIcons.external-link;
+                    accessible-label: "Open downloads page";
+                    clicked => {
+                        root.close();
+                        BrowserLogic.open-downloads();
+                    }
+                }
+            }
+
+            Separator { ground: Ground.raised; }
+
+            if LibraryLogic.downloads-recent.length == 0: Rectangle {
+                height: 72px;
+                Text {
+                    text: "No downloads yet.";
+                    color: Tokens.on(Ground.raised).text-secondary;
+                    font-size: Tokens.font-size-small;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if LibraryLogic.downloads-recent.length > 0: list := Flickable {
+                vertical-stretch: 1;
+                height: min(300px, list-col.preferred-height);
+                content-height: list-col.preferred-height;
+                content-width: self.width;
+
+                list-col := VerticalLayout {
+                    width: list.width;
+                    spacing: 2px;
+                    alignment: start;
+
+                    for item in LibraryLogic.downloads-recent: DownloadRow {
+                        item: item;
+                        compact: true;
+                    }
+                }
+            }
+
+            Separator { ground: Ground.raised; }
+
+            HorizontalLayout {
+                spacing: Tokens.spacing-small;
+
+                ActionButton {
+                    text: "Show all";
+                    clicked => {
+                        root.close();
+                        BrowserLogic.open-downloads();
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                ActionButton {
+                    text: "Clear finished";
+                    clicked => { LibraryLogic.clear-downloads(); }
+                }
+            }
+        }
+    }
+}

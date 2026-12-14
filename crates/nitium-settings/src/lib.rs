@@ -46,6 +46,8 @@ pub struct Settings {
     pub bookmarks_card_size: String,
     /// Whether to display page preview thumbnails on the bookmarks page.
     pub bookmarks_show_thumbnails: bool,
+    /// Custom download directory path (empty = OS default Downloads folder).
+    pub download_dir: String,
     /// Let Firefox DevTools connect to inspect pages; each connection still asks first.
     /// Read when the web engine starts.
     pub remote_debugging: bool,
@@ -68,6 +70,7 @@ impl Default for Settings {
             bookmarks_view_mode: "grid".to_string(),
             bookmarks_card_size: "medium".to_string(),
             bookmarks_show_thumbnails: true,
+            download_dir: String::new(),
             remote_debugging: false,
         }
     }
@@ -150,6 +153,7 @@ mod tests {
             bookmarks_view_mode: "masonry".into(),
             bookmarks_card_size: "large".into(),
             bookmarks_show_thumbnails: false,
+            download_dir: "/tmp/downloads".into(),
             remote_debugging: true,
         };
 
@@ -190,6 +194,7 @@ mod tests {
             bookmarks_view_mode: "carousel".into(),
             bookmarks_card_size: "giant".into(),
             bookmarks_show_thumbnails: true,
+            download_dir: String::new(),
             remote_debugging: false,
         };
         let sanitized = broken.sanitized();

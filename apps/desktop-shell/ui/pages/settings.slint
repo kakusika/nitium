@@ -530,6 +530,31 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
 
+                        if root.active-category == 1: Section {
+                            title: "Downloads";
+
+                            FieldLabel {
+                                text: "Download folder (leave blank for OS default)";
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.spacing-small;
+
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    text <=> SettingsLogic.settings-download-dir;
+                                    placeholder-text: "Default Downloads folder";
+                                    edited(dir) => { SettingsLogic.set-download-dir(dir); }
+                                    accepted => { SettingsLogic.set-download-dir(self.text); }
+                                }
+
+                                ActionButton {
+                                    text: "Browse…";
+                                    clicked => { SettingsLogic.browse-download-dir(); }
+                                }
+                            }
+                        }
+
                         // -- Category 2: Privacy --
                         if root.active-category == 2: CategoryHeader {
                             title: "Privacy";

@@ -13,6 +13,7 @@ import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
 import { Tokens, Ground, TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BrowserLogic, Webview, WebviewLogic, LibraryLogic, PageControlsLogic, PasswordsLogic, ImageViewerLogic, SettingsLogic } from "@nitium_shell";
 import { BookmarksPage } from "pages/bookmarks.slint";
 import { HistoryPage } from "pages/history.slint";
+import { DownloadsPage } from "pages/downloads.slint";
 import { ImageViewerPage } from "pages/image-viewer.slint";
 import { StartPage } from "pages/start.slint";
 import { NotesPage } from "pages/notes.slint";
@@ -23,6 +24,7 @@ import { BrowserBar, FindBar } from "components/bars.slint";
 import { PageDialog, ColorDialog, MenuLayer } from "components/dialogs.slint";
 import { WorkspaceMenu, TabContextMenu, TabEditPopover, BookmarkPopover } from "components/menus.slint";
 import { PasswordsButton, PasswordsPopover } from "components/passwords.slint";
+import { DownloadsButton, DownloadsPopover } from "components/downloads.slint";
 import {
     LibraryNavButtons,
     NavButtons,
@@ -161,6 +163,10 @@ export component AppWindow inherits Window {
                 LibraryLogic.bookmark-popover-open = false;
                 return accept;
             }
+            if LibraryLogic.downloads-popover-open && event.text == Key.Escape {
+                LibraryLogic.downloads-popover-open = false;
+                return accept;
+            }
             if PasswordsLogic.popover-open && event.text == Key.Escape {
                 PasswordsLogic.popover-open = false;
                 return accept;
@@ -232,6 +238,10 @@ export component AppWindow inherits Window {
                         }
 
                         sidebar-passwords-button := PasswordsButton {
+                            ground: Ground.surface;
+                        }
+
+                        sidebar-downloads-button := DownloadsButton {
                             ground: Ground.surface;
                         }
                     }
@@ -801,6 +811,10 @@ export component AppWindow inherits Window {
                             ground: Ground.surface;
                         }
 
+                        toolbar-downloads-button := DownloadsButton {
+                            ground: Ground.surface;
+                        }
+
                         LibraryNavButtons {
                             ground: Ground.surface;
                         }
@@ -846,6 +860,11 @@ export component AppWindow inherits Window {
                     }
 
                     if BrowserLogic.active-page == "history": HistoryPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if BrowserLogic.active-page == "downloads": DownloadsPage {
                         width: 100%;
                         height: 100%;
                     }
@@ -983,6 +1002,18 @@ export component AppWindow inherits Window {
             ? (sidebar-passwords-button.absolute-position.y + sidebar-passwords-button.height)
             : (toolbar-passwords-button.absolute-position.y + toolbar-passwords-button.height)) + 4px;
         close => { PasswordsLogic.popover-open = false; }
+    }
+
+    if LibraryLogic.downloads-popover-open: DownloadsPopover {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        anchor-x: root.vertical-mode ? sidebar-downloads-button.absolute-position.x : toolbar-downloads-button.absolute-position.x;
+        anchor-y: (root.vertical-mode
+            ? (sidebar-downloads-button.absolute-position.y + sidebar-downloads-button.height)
+            : (toolbar-downloads-button.absolute-position.y + toolbar-downloads-button.height)) + 4px;
+        close => { LibraryLogic.downloads-popover-open = false; }
     }
 
     if root.dragging-tab || root.dragging-folder: TabDragGhost {

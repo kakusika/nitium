@@ -1001,6 +1001,12 @@ pub trait CefSurfaceProducer {
         ))
     }
 
+    fn start_download(&mut self, _url: &str) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "downloads are not wired for this producer",
+        ))
+    }
+
     /// Ask CEF to repaint the whole view now.
     ///
     /// Painting is change-driven, so a view nothing has changed does not paint

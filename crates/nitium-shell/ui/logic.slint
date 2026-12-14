@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, PasswordItem, ExifEntry, StartSiteItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -85,8 +85,10 @@ export global BrowserLogic {
     callback open-settings();
     callback open-bookmarks();
     callback open-history();
+    callback open-downloads();
     callback open-notes();
     callback create-note();
+    callback new-window();
 }
 
 /// Engine-driven page overlays: JavaScript/permission/auth dialogs, `<input type=color>`,
@@ -149,6 +151,7 @@ export global SettingsLogic {
     in property <string> settings-ui-scale: "1.0";
     in property <string> settings-animation-speed: "normal";
     in property <string> settings-tab-bar-layout: "horizontal";
+    in-out property <string> settings-download-dir: "";
     /// Let Firefox DevTools connect (applied at the next start).
     in-out property <bool> settings-remote-debugging: false;
     in property <string> settings-status: "";
@@ -166,6 +169,8 @@ export global SettingsLogic {
     callback set-ui-scale(string);
     callback set-animation-speed(string);
     callback set-tab-bar-layout(string);
+    callback set-download-dir(string);
+    callback browse-download-dir();
     callback reset-appearance();
     callback clear-history();
     callback clear-bookmarks();
@@ -235,6 +240,23 @@ export global LibraryLogic {
     callback open-history-new-tab(string);
     callback remove-history-item(string);
     callback clear-all-history();
+
+    // Downloads manager (toolbar popover + `nitium://downloads` page)
+    in-out property <bool> downloads-popover-open: false;
+    in property <[DownloadItem]> downloads-list;
+    in property <[DownloadItem]> downloads-recent;
+    in property <int> downloads-active-count: 0;
+    in property <float> downloads-aggregate-progress: 0.0;
+    in-out property <string> downloads-filter: "";
+    callback toggle-downloads-popover();
+    callback filter-downloads(string);
+    callback pause-download(int);
+    callback resume-download(int);
+    callback cancel-download(int);
+    callback open-download-file(string);
+    callback reveal-download-folder(string);
+    callback remove-download(int);
+    callback clear-downloads();
 
     // Notes list page (`nitium://notes`)
     in property <[NoteItem]> notes-list;

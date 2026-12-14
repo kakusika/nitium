@@ -76,6 +76,11 @@ fn from_scope(body: &Scope) -> Settings {
         lookup_nested(body, "bookmarks", "show_thumbnails"),
     );
 
+    assign_str(
+        &mut settings.download_dir,
+        lookup_nested(body, "downloads", "dir"),
+    );
+
     assign_bool(
         &mut settings.remote_debugging,
         lookup_nested(body, "developer", "remote_debugging"),
@@ -124,6 +129,10 @@ fn to_scope(settings: &Settings) -> Scope {
             Member::Value(bool_value(settings.bookmarks_show_thumbnails)),
         ),
     ]);
+    let downloads = Scope::from_entries([(
+        "dir".to_string(),
+        Member::Value(text_value(&settings.download_dir)),
+    )]);
     let developer = Scope::from_entries([(
         "remote_debugging".to_string(),
         Member::Value(bool_value(settings.remote_debugging)),
@@ -142,6 +151,7 @@ fn to_scope(settings: &Settings) -> Scope {
         ("theme".to_string(), Member::Scope(theme)),
         ("layout".to_string(), Member::Scope(layout)),
         ("bookmarks".to_string(), Member::Scope(bookmarks)),
+        ("downloads".to_string(), Member::Scope(downloads)),
         ("developer".to_string(), Member::Scope(developer)),
     ])
 }
@@ -225,6 +235,7 @@ mod tests {
             bookmarks_view_mode: "masonry".into(),
             bookmarks_card_size: "small".into(),
             bookmarks_show_thumbnails: false,
+            download_dir: "/tmp/nitium-downloads".into(),
             remote_debugging: true,
         };
         settings.save(&profile).expect("save");

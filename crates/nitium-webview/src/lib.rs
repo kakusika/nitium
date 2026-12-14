@@ -74,6 +74,31 @@ pub enum BrowserEvent {
         height: u32,
         rgba: Vec<u8>,
     },
+    /// A file download started inside `tab`.
+    DownloadStarted {
+        tab: TabId,
+        id: u32,
+        url: String,
+        filename: String,
+        path: std::path::PathBuf,
+        total_bytes: Option<u64>,
+    },
+    /// Throttled progress update for an in-flight download.
+    DownloadProgress {
+        tab: TabId,
+        id: u32,
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    /// A download finished (`error` is `None` on success).
+    DownloadFinished {
+        tab: TabId,
+        id: u32,
+        path: std::path::PathBuf,
+        error: Option<String>,
+    },
+    /// A download was cancelled.
+    DownloadCancelled { tab: TabId, id: u32 },
 }
 
 /// Who asked a [`BrowserEvent::Dialog`] question, which decides when it is on screen.
@@ -118,6 +143,25 @@ pub trait WebEngine {
     fn evaluate_script(&self, script: &str, on_result: Box<dyn FnOnce(Option<String>)>);
     /// Clears cookies, web storage, and network cache.
     fn clear_browsing_data(&self) {}
+    /// Requests cancelling an in-flight download initiated by `tab`.
+    fn cancel_download(&self, _tab: TabId, _id: u32) {}
+    /// Requests pausing an in-flight download initiated by `tab`.
+    fn pause_download(&self, _tab: TabId, _id: u32) {}
+    /// Requests resuming a paused download initiated by `tab`.
+    fn resume_download(&self, _tab: TabId, _id: u32) {}
+    /// Updates the default destination directory for future downloads (`None` = OS default).
+    fn set_download_dir(&self, _dir: Option<std::path::PathBuf>) {}
+    /// Attaches an additional browser window to the same underlying engine runtime (when supported).
+    fn attach_window(
+        &self,
+        _window_id: u32,
+        _config: EngineConfig,
+        _on_event: Box<dyn Fn(BrowserEvent)>,
+    ) -> Option<Box<dyn WebEngine>> {
+        None
+    }
+    /// Detaches this window handle from the shared engine without shutting down other windows.
+    fn close_window(&self) {}
 }
 
 /// What the web engine starts with.
@@ -134,6 +178,8 @@ pub struct EngineConfig {
     pub profile_dir: Option<std::path::PathBuf>,
     /// Persistent cache directory for adblock filter lists and compiled engine.
     pub adblock_dir: Option<std::path::PathBuf>,
+    /// Destination directory for downloads (`None` falls back to the OS Downloads folder).
+    pub download_dir: Option<std::path::PathBuf>,
     pub dark_mode: bool,
     /// Accept Firefox DevTools connections (each one is confirmed through a
     /// [`DialogOwner::Browser`] dialog).

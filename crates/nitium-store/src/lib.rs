@@ -2,6 +2,7 @@
 
 pub mod bookmarks;
 pub mod bookmarks_tree;
+pub mod downloads;
 pub mod favicons;
 pub mod history;
 pub mod notes;

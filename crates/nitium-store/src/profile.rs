@@ -77,6 +77,15 @@ impl Profile {
         self.dir.join("history.db")
     }
 
+    pub fn downloads_path(&self) -> PathBuf {
+        self.dir.join("downloads.db")
+    }
+
+    /// Unix socket path used for single-instance IPC (forwarding new window/URL requests).
+    pub fn ipc_socket_path(&self) -> PathBuf {
+        self.cache_dir.join("nitium-instance.sock")
+    }
+
     pub fn session_path(&self) -> PathBuf {
         self.dir.join("session.db")
     }

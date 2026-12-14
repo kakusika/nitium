@@ -1,12 +1,15 @@
 //! Desktop Slint UI shell for Nitium.
 
-use std::cell::RefCell;
+pub mod instance_ipc;
+
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use nitium_shell::BrowserApp;
+pub use instance_ipc::try_forward_to_running_instance;
+use nitium_shell::{BrowserApp, BrowserHost};
 use nitium_webview::EngineFactory;
 use nitium_webview::controls::FileRequest;
 use origiri_windows::backdrop::{self, Backdrop};
@@ -37,9 +40,138 @@ impl nitium_shell::ShellWindow for AppWindow {
 /// Set once a window was created transparent for the system backdrop ([`window_attributes`]).
 static TRANSPARENT_WINDOWS: AtomicBool = AtomicBool::new(false);
 
+struct LiveWindow {
+    id: u64,
+    #[allow(dead_code)]
+    app: AppWindow,
+    browser: Rc<BrowserApp>,
+}
+
 thread_local! {
-    /// Active browser controller while the desktop event loop runs, used by the OS theme watcher.
-    static ACTIVE_BROWSER: RefCell<Option<Weak<BrowserApp>>> = const { RefCell::new(None) };
+    /// All open browser windows while the desktop event loop runs.
+    static LIVE_WINDOWS: RefCell<Vec<LiveWindow>> = const { RefCell::new(Vec::new()) };
+    /// Weak reference to the primary window's controller (owns the shared CEF host process).
+    static PRIMARY_BROWSER: RefCell<Option<Weak<BrowserApp>>> = const { RefCell::new(None) };
+    static NEXT_WINDOW_ENTRY_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+fn next_window_entry_id() -> u64 {
+    NEXT_WINDOW_ENTRY_ID.with(|c| {
+        let id = c.get();
+        c.set(id + 1);
+        id
+    })
+}
+
+fn configure_desktop_host(host: BrowserHost, weak: slint::Weak<AppWindow>) -> BrowserHost {
+    host.with_refresh_rate({
+        let weak = weak.clone();
+        move || {
+            weak.upgrade()
+                .and_then(|a| {
+                    a.window()
+                        .with_winit_window(|native| {
+                            native
+                                .current_monitor()
+                                .or_else(|| native.primary_monitor())
+                                .and_then(|m| m.refresh_rate_millihertz())
+                        })
+                        .flatten()
+                })
+                .map(|mhz| ((mhz + 500) / 1000).clamp(30, 240))
+                .unwrap_or(60)
+        }
+    })
+    .with_backdrop(backdrop_active)
+    .on_theme_applied({
+        let weak = weak.clone();
+        move |_theme, is_dark| apply_backdrop(&weak, is_dark)
+    })
+    .on_pick_files({
+        let weak = weak.clone();
+        move |request, done| pick_files(weak.clone(), request, done)
+    })
+    .on_copy_text(|text| {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_text(text.to_string());
+        }
+    })
+    .on_copy_image(|width, height, rgba| {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: std::borrow::Cow::Borrowed(rgba),
+            });
+        }
+    })
+    .on_save_file({
+        let weak = weak.clone();
+        move |suggested, done| save_file(weak.clone(), suggested, done)
+    })
+    .on_open_new_window(|urls| spawn_additional_window(urls))
+}
+
+fn spawn_additional_window(urls: Vec<String>) {
+    let parent = LIVE_WINDOWS.with(|list| list.borrow().first().map(|w| w.browser.clone()));
+    let Some(parent) = parent else {
+        return;
+    };
+    let app = match AppWindow::new() {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("nitium: cannot create new window: {err}");
+            return;
+        }
+    };
+    let browser =
+        nitium_shell::attach_additional_window(&app, &parent, urls, configure_desktop_host);
+    register_secondary_window(app, browser, true);
+}
+
+fn spawn_restored_window(session: nitium_store::session::SavedWindowSession) {
+    let parent = LIVE_WINDOWS.with(|list| list.borrow().first().map(|w| w.browser.clone()));
+    let Some(parent) = parent else {
+        return;
+    };
+    let app = match AppWindow::new() {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("nitium: cannot restore window: {err}");
+            return;
+        }
+    };
+    let browser =
+        nitium_shell::attach_restored_window(&app, &parent, session, configure_desktop_host);
+    register_secondary_window(app, browser, false);
+}
+
+fn register_secondary_window(app: AppWindow, browser: Rc<BrowserApp>, persist_now: bool) {
+    let entry_id = next_window_entry_id();
+    {
+        let browser_for_close = browser.clone();
+        app.window().on_close_requested(move || {
+            browser_for_close.close_window_cleanup();
+            LIVE_WINDOWS.with(|list| {
+                list.borrow_mut().retain(|w| w.id != entry_id);
+            });
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    if let Err(err) = app.show() {
+        eprintln!("nitium: cannot show new window: {err}");
+        return;
+    }
+    LIVE_WINDOWS.with(|list| {
+        list.borrow_mut().push(LiveWindow {
+            id: entry_id,
+            app,
+            browser: browser.clone(),
+        });
+    });
+    if persist_now {
+        browser.save_secondary_windows();
+    }
 }
 
 /// Reports whether the main window shows a transparent system backdrop (Mica).
@@ -110,74 +242,51 @@ pub fn run_with_wgpu(
     }
     nitium_shell::browser::trace_startup("BackendSelector::select done");
 
+    let restore_windows_on_ready = cli_args.is_empty();
     let app = AppWindow::new()?;
     nitium_shell::browser::trace_startup("AppWindow::new done");
-    let browser = nitium_shell::attach_window(&app, cli_args, engine_factory, |host, weak| {
-        host.with_refresh_rate({
-            let weak = weak.clone();
-            move || {
-                weak.upgrade()
-                    .and_then(|a| {
-                        a.window()
-                            .with_winit_window(|native| {
-                                native
-                                    .current_monitor()
-                                    .or_else(|| native.primary_monitor())
-                                    .and_then(|m| m.refresh_rate_millihertz())
-                            })
-                            .flatten()
-                    })
-                    .map(|mhz| ((mhz + 500) / 1000).clamp(30, 240))
-                    .unwrap_or(60)
-            }
-        })
-        .with_backdrop(backdrop_active)
-        .on_theme_applied({
-            let weak = weak.clone();
-            move |_theme, is_dark| apply_backdrop(&weak, is_dark)
-        })
-        .on_pick_files({
-            let weak = weak.clone();
-            move |request, done| pick_files(weak.clone(), request, done)
-        })
-        .on_copy_text(|text| {
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                let _ = cb.set_text(text.to_string());
-            }
-        })
-        .on_copy_image(|width, height, rgba| {
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                let _ = cb.set_image(arboard::ImageData {
-                    width: width as usize,
-                    height: height as usize,
-                    bytes: std::borrow::Cow::Borrowed(rgba),
+    let browser = nitium_shell::attach_window(&app, cli_args, engine_factory, move |host, weak| {
+        let host = configure_desktop_host(host, weak);
+        if restore_windows_on_ready {
+            host.on_engine_ready(|| {
+                let should_restore = LIVE_WINDOWS.with(|list| {
+                    list.borrow()
+                        .first()
+                        .is_some_and(|w| w.browser.restore_session_enabled())
                 });
-            }
-        })
-        .on_save_file({
-            let weak = weak.clone();
-            move |suggested, done| save_file(weak.clone(), suggested, done)
-        })
+                if !should_restore {
+                    return;
+                }
+                if let Some(profile) = nitium_store::profile::Profile::default_location() {
+                    let saved = nitium_store::session::load_secondary_windows(&profile);
+                    for session in saved {
+                        spawn_restored_window(session);
+                    }
+                }
+            })
+        } else {
+            host
+        }
     });
     nitium_shell::browser::trace_startup("BrowserApp::install done");
 
-    ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&browser)));
+    let primary_entry_id = next_window_entry_id();
+    PRIMARY_BROWSER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&browser)));
     let theme_watch: Rc<RefCell<Option<origiri_theme::os::Watch>>> = Rc::new(RefCell::new(None));
     {
-        let weak = app.as_weak();
         let watch_slot = Rc::clone(&theme_watch);
         slint::Timer::single_shot(Duration::ZERO, move || {
-            if ACTIVE_BROWSER.with(|slot| slot.borrow().is_none()) {
+            if PRIMARY_BROWSER.with(|slot| slot.borrow().is_none()) {
                 return;
             }
             match origiri_theme::os::watch(move |os| {
-                let _ = weak.upgrade_in_event_loop(move |_app| {
+                let _ = slint::invoke_from_event_loop(move || {
                     nitium_shell::theme::update_os_theme(&os);
-                    let browser =
-                        ACTIVE_BROWSER.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade));
-                    if let Some(browser) = browser {
-                        browser.refresh_theme();
-                    }
+                    LIVE_WINDOWS.with(|list| {
+                        for entry in list.borrow().iter() {
+                            entry.browser.refresh_theme();
+                        }
+                    });
                 });
             }) {
                 Ok(watch) => {
@@ -191,15 +300,39 @@ pub fn run_with_wgpu(
     }
 
     {
-        let browser = browser.clone();
+        let browser_for_close = browser.clone();
         app.window().on_close_requested(move || {
-            browser.save_all();
+            browser_for_close.close_window_cleanup();
+            LIVE_WINDOWS.with(|list| {
+                list.borrow_mut().retain(|w| w.id != primary_entry_id);
+            });
             slint::CloseRequestResponse::HideWindow
         });
     }
 
-    let run_result = app.run();
-    ACTIVE_BROWSER.with(|slot| *slot.borrow_mut() = None);
+    let _instance_server = instance_ipc::InstanceServer::start(|urls| {
+        let _ = slint::invoke_from_event_loop(move || {
+            spawn_additional_window(urls);
+        });
+    });
+
+    app.show()?;
+    LIVE_WINDOWS.with(|list| {
+        list.borrow_mut().push(LiveWindow {
+            id: primary_entry_id,
+            app,
+            browser: browser.clone(),
+        });
+    });
+
+    let run_result = slint::run_event_loop();
+    LIVE_WINDOWS.with(|list| {
+        for entry in list.borrow().iter() {
+            entry.browser.save_all();
+        }
+        list.borrow_mut().clear();
+    });
+    PRIMARY_BROWSER.with(|slot| *slot.borrow_mut() = None);
     *theme_watch.borrow_mut() = None;
     browser.save_all();
     run_result?;

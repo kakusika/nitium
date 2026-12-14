@@ -183,6 +183,7 @@ pub(crate) enum IpcEditAction {
 pub(crate) enum IpcContextAction {
     OpenLinkInNewTab(String),
     CopyLink(String),
+    DownloadUrl(String),
     CopySelection,
     CutSelection,
     PasteClipboard,
@@ -206,8 +207,12 @@ pub(crate) enum HostCommand {
         profile_dir: Option<std::path::PathBuf>,
         #[serde(default)]
         adblock_dir: Option<std::path::PathBuf>,
+        #[serde(default)]
+        download_dir: Option<std::path::PathBuf>,
     },
     OpenTab {
+        #[serde(default)]
+        window: u32,
         tab: TabId,
         url: String,
         activate: bool,
@@ -216,35 +221,81 @@ pub(crate) enum HostCommand {
         tab: TabId,
     },
     ActivateTab {
+        #[serde(default)]
+        window: u32,
         tab: TabId,
     },
+    CloseWindow {
+        window: u32,
+    },
     LoadUrl {
+        #[serde(default)]
+        window: u32,
         url: String,
     },
-    GoBack,
-    GoForward,
-    Reload,
+    GoBack {
+        #[serde(default)]
+        window: u32,
+    },
+    GoForward {
+        #[serde(default)]
+        window: u32,
+    },
+    Reload {
+        #[serde(default)]
+        window: u32,
+    },
     SetTheme {
         dark_mode: bool,
     },
     Resize {
+        #[serde(default)]
+        window: u32,
         width: u32,
         height: u32,
         scale_factor: f32,
     },
-    Mouse(IpcMouseEvent),
-    Key(IpcKeyEvent),
-    Ime(IpcImeAction),
-    ClipboardCopy,
-    ClipboardCut,
+    Mouse {
+        #[serde(default)]
+        window: u32,
+        event: IpcMouseEvent,
+    },
+    Key {
+        #[serde(default)]
+        window: u32,
+        event: IpcKeyEvent,
+    },
+    Ime {
+        #[serde(default)]
+        window: u32,
+        action: IpcImeAction,
+    },
+    ClipboardCopy {
+        #[serde(default)]
+        window: u32,
+    },
+    ClipboardCut {
+        #[serde(default)]
+        window: u32,
+    },
     ClipboardPaste {
+        #[serde(default)]
+        window: u32,
         text: String,
     },
-    EditAction(IpcEditAction),
+    EditAction {
+        #[serde(default)]
+        window: u32,
+        action: IpcEditAction,
+    },
     SetZoom {
+        #[serde(default)]
+        window: u32,
         zoom: f32,
     },
     EvaluateScript {
+        #[serde(default)]
+        window: u32,
         id: u64,
         script: String,
     },
@@ -263,6 +314,21 @@ pub(crate) enum HostCommand {
         id: u32,
         credentials: Option<(String, String)>,
     },
+    CancelDownload {
+        tab: TabId,
+        id: u32,
+    },
+    PauseDownload {
+        tab: TabId,
+        id: u32,
+    },
+    ResumeDownload {
+        tab: TabId,
+        id: u32,
+    },
+    SetDownloadDir {
+        dir: Option<std::path::PathBuf>,
+    },
     Shutdown,
 }
 
@@ -276,12 +342,16 @@ pub(crate) enum HostEvent {
     },
     /// A new active-tab frame written into the attached `memfd` (BGRA8 sRGB).
     FrameShm {
+        #[serde(default)]
+        window: u32,
         width: u32,
         height: u32,
         byte_len: usize,
     },
     /// A zero-copy GPU DMA-BUF frame whose prime fd is attached via `SCM_RIGHTS`.
     FrameDmaBuf {
+        #[serde(default)]
+        window: u32,
         width: u32,
         height: u32,
         drm_format: u32,
@@ -292,6 +362,8 @@ pub(crate) enum HostEvent {
         is_rgba: bool,
     },
     TabOpened {
+        #[serde(default)]
+        window: u32,
         tab: TabId,
         url: String,
     },
@@ -324,6 +396,8 @@ pub(crate) enum HostEvent {
         tab: TabId,
         editable: bool,
         link_url: String,
+        #[serde(default)]
+        media_url: String,
         selection_text: String,
         can_go_back: bool,
         can_go_forward: bool,
@@ -354,7 +428,33 @@ pub(crate) enum HostEvent {
         rgba: Vec<u8>,
     },
     Zoom {
+        #[serde(default)]
+        window: u32,
         zoom: f32,
+    },
+    DownloadStarted {
+        tab: TabId,
+        id: u32,
+        url: String,
+        filename: String,
+        path: std::path::PathBuf,
+        total_bytes: Option<u64>,
+    },
+    DownloadProgress {
+        tab: TabId,
+        id: u32,
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    DownloadFinished {
+        tab: TabId,
+        id: u32,
+        path: std::path::PathBuf,
+        error: Option<String>,
+    },
+    DownloadCancelled {
+        tab: TabId,
+        id: u32,
     },
 }
 

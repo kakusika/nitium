@@ -26,6 +26,7 @@ pub enum InternalPage {
     Bookmarks,
     History,
     Notes,
+    Downloads,
 }
 
 impl InternalPage {
@@ -36,6 +37,7 @@ impl InternalPage {
             Self::Bookmarks => "nitium://bookmarks",
             Self::History => "nitium://history",
             Self::Notes => "nitium://notes",
+            Self::Downloads => "nitium://downloads",
         }
     }
 
@@ -46,23 +48,31 @@ impl InternalPage {
             Self::Bookmarks => "Bookmarks",
             Self::History => "History",
             Self::Notes => "Notes",
+            Self::Downloads => "Downloads",
         }
     }
 
-    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`).
+    /// Short page identifier (`"settings"`, `"bookmarks"`, `"history"`, `"notes"`, `"downloads"`).
     pub fn id(self) -> &'static str {
         match self {
             Self::Settings => "settings",
             Self::Bookmarks => "bookmarks",
             Self::History => "history",
             Self::Notes => "notes",
+            Self::Downloads => "downloads",
         }
     }
 
     /// Parses a `nitium://` URL (case-insensitive, ignoring trailing slashes).
     pub fn from_url(url: &str) -> Option<Self> {
         let normalized = url.trim().trim_end_matches('/');
-        [Self::Settings, Self::Bookmarks, Self::History, Self::Notes]
+        [
+            Self::Settings,
+            Self::Bookmarks,
+            Self::History,
+            Self::Notes,
+            Self::Downloads,
+        ]
             .into_iter()
             .find(|page| normalized.eq_ignore_ascii_case(page.url()))
     }

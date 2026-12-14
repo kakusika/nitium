@@ -30,6 +30,7 @@ impl BrowserApp {
         browser.set_settings_ui_scale(settings.ui_scale.as_str().into());
         browser.set_settings_animation_speed(settings.animation_speed.as_str().into());
         browser.set_settings_tab_bar_layout(settings.tab_bar_layout.as_str().into());
+        browser.set_settings_download_dir(settings.download_dir.as_str().into());
         browser.set_settings_remote_debugging(settings.remote_debugging);
         if let Some(library) = self.library() {
             library.set_bookmarks_view_mode(settings.bookmarks_view_mode.as_str().into());
@@ -53,6 +54,10 @@ impl BrowserApp {
         if let Some(browser) = self.settings_ui() {
             browser.set_settings_status(status.into());
         }
+        self.for_each_peer(|peer| {
+            peer.sync_settings_ui();
+            peer.apply_current_theme();
+        });
     }
 
     /// Re-resolves and applies the current theme (e.g. when an OS theme watcher fires).
