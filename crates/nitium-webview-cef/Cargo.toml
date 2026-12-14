@@ -10,6 +10,7 @@ nitium-core = { workspace = true }
 nitium-shell = { workspace = true }
 # --- Crates.io ---
 adblock = { workspace = true }
+arboard = { workspace = true }
 dirs = { workspace = true }
 dpi = { workspace = true }
 log = { workspace = true }

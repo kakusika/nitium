@@ -185,10 +185,20 @@ pub(crate) enum IpcImeAction {
     Insert(String),
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum IpcEditAction {
+    SelectAll,
+    Undo,
+    Redo,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum IpcContextAction {
     OpenLinkInNewTab(String),
+    CopyLink(String),
     CopySelection,
+    CutSelection,
+    PasteClipboard,
     SelectAll,
     Back,
     Forward,
@@ -236,6 +246,12 @@ pub(crate) enum HostCommand {
     Mouse(IpcMouseEvent),
     Key(IpcKeyEvent),
     Ime(IpcImeAction),
+    ClipboardCopy,
+    ClipboardCut,
+    ClipboardPaste {
+        text: String,
+    },
+    EditAction(IpcEditAction),
     SetZoom {
         zoom: f32,
     },
@@ -338,6 +354,9 @@ pub(crate) enum HostEvent {
     ScriptResult {
         id: u64,
         result: Option<String>,
+    },
+    ClipboardWrite {
+        text: String,
     },
     Zoom {
         zoom: f32,

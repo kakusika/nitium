@@ -12,7 +12,9 @@
 //! A CEF image belongs to Chromium's pool. The callback snapshots the pixels
 //! before returning. Holding a duplicate descriptor alone cannot prevent reuse.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 
@@ -30,6 +32,8 @@ use crate::{
 use cef::{
     ImplAuthCallback, ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue,
     ImplMediaAccessCallback, ImplPermissionPromptCallback, ImplProcessMessage,
+    ImplRequestContextHandler, RequestContextHandler, WrapRequestContextHandler,
+    rc::Rc as _,
 };
 
 // ── Public config ─────────────────────────────────────────────────────────────
@@ -59,6 +63,22 @@ struct LinuxFrameSlot {
 impl LinuxFrameSlot {
     fn take(&mut self) -> Result<Option<NativeFrame>, WeldError> {
         Ok(self.latest.take().transpose()?)
+    }
+}
+
+#[cfg(feature = "cef-runtime")]
+cef::wrap_request_context_handler! {
+    struct RequestContextReadyHandler {
+        ready: Arc<AtomicBool>,
+    }
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(
+            &self,
+            _request_context: Option<&mut cef::RequestContext>,
+        ) {
+            self.ready.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -239,10 +259,25 @@ impl LinuxCefProducer {
             // Passing no request context selects CEF's process-global profile.
             // Build one even for the in-memory case so every producer owns its
             // cookies, storage, and permission decisions.
-            let mut request_context = crate::profile::create(_runtime, &config.surface)?;
-            // A disk-backed child context completes its initialization through
-            // the host loop before it can create a browser.
-            _runtime.do_message_loop_work();
+            //
+            // Persistent disk-backed profiles initialize asynchronously on CEF's
+            // UI thread; pump the message loop until `on_request_context_initialized`
+            // fires so `browser_host_create_browser_sync` never races profile load.
+            let ready = Arc::new(AtomicBool::new(false));
+            let mut rc_handler = RequestContextReadyHandler::new(Arc::clone(&ready));
+            let mut request_context = crate::profile::create_with_handler(
+                _runtime,
+                &config.surface,
+                Some(&mut rc_handler),
+            )?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready.load(Ordering::Acquire) {
+                _runtime.do_message_loop_work();
+                if ready.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
 
             let browser = cef::browser_host_create_browser_sync(
                 Some(&window_info),
@@ -1151,6 +1186,45 @@ impl CefSurfaceProducer for LinuxCefProducer {
             return Ok(());
         }
         Err(pending("cef_frame_t::execute_java_script"))
+    }
+
+    fn select_all(&mut self) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        if let Some(frame) = self
+            .browser
+            .focused_frame()
+            .or_else(|| self.browser.main_frame())
+        {
+            frame.select_all();
+            return Ok(());
+        }
+        Err(pending("cef_frame_t::select_all"))
+    }
+
+    fn undo(&mut self) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        if let Some(frame) = self
+            .browser
+            .focused_frame()
+            .or_else(|| self.browser.main_frame())
+        {
+            frame.undo();
+            return Ok(());
+        }
+        Err(pending("cef_frame_t::undo"))
+    }
+
+    fn redo(&mut self) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        if let Some(frame) = self
+            .browser
+            .focused_frame()
+            .or_else(|| self.browser.main_frame())
+        {
+            frame.redo();
+            return Ok(());
+        }
+        Err(pending("cef_frame_t::redo"))
     }
 
     fn open_devtools(&self) -> Result<(), WeldError> {

@@ -19,6 +19,7 @@ use crate::{WeldError, runtime::CefRuntime, surface::CefSurfaceConfig};
 /// An empty CEF cache path is intentionally still passed through a fresh
 /// context. It produces an isolated in-memory profile, rather than selecting
 /// CEF's process-global context.
+#[allow(dead_code)]
 pub(crate) fn create(
     runtime: &CefRuntime,
     config: &CefSurfaceConfig,

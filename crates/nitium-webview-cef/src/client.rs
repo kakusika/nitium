@@ -29,8 +29,8 @@ use welding::wgpu;
 use crate::blit::RgbaBlitter;
 use crate::input::{MouseButtonState, key_to_cef, pointer_to_cef, scroll_to_cef};
 use crate::ipc::{
-    HostCommand, HostEvent, IpcContextAction, IpcImeAction, clear_cloexec, read_memfd_bytes,
-    recv_msg, send_msg,
+    HostCommand, HostEvent, IpcContextAction, IpcEditAction, IpcImeAction, clear_cloexec,
+    read_memfd_bytes, recv_msg, send_msg,
 };
 
 enum ReceivedFrame {
@@ -131,10 +131,52 @@ impl FpsMeter {
     }
 }
 
+type SharedClipboard = Rc<RefCell<Option<arboard::Clipboard>>>;
+
+fn read_clipboard(shared: &SharedClipboard) -> Option<String> {
+    let mut guard = shared.borrow_mut();
+    if guard.is_none() {
+        match arboard::Clipboard::new() {
+            Ok(cb) => *guard = Some(cb),
+            Err(err) => {
+                eprintln!("nitium-webview-cef: failed to open clipboard: {err}");
+                return None;
+            }
+        }
+    }
+    match guard.as_mut()?.get_text() {
+        Ok(text) => Some(text),
+        Err(arboard::Error::ContentNotAvailable) => None,
+        Err(err) => {
+            eprintln!("nitium-webview-cef: clipboard read failed: {err}");
+            None
+        }
+    }
+}
+
+fn write_clipboard(shared: &SharedClipboard, text: &str) {
+    let mut guard = shared.borrow_mut();
+    if guard.is_none() {
+        match arboard::Clipboard::new() {
+            Ok(cb) => *guard = Some(cb),
+            Err(err) => {
+                eprintln!("nitium-webview-cef: failed to open clipboard: {err}");
+                return;
+            }
+        }
+    }
+    if let Some(cb) = guard.as_mut() {
+        if let Err(err) = cb.set_text(text.to_owned()) {
+            eprintln!("nitium-webview-cef: clipboard write failed: {err}");
+        }
+    }
+}
+
 struct ClientUiState {
     host_ctx: HostWgpuContext,
     blitter: RgbaBlitter,
     cmd_tx: mpsc::Sender<HostCommand>,
+    clipboard: SharedClipboard,
     next_control_id: u64,
     next_dmabuf_gen: u64,
     logged_dmabuf_ok: bool,
@@ -221,6 +263,7 @@ impl ClientUiState {
                         can_go_back,
                         can_go_forward,
                         self.cmd_tx.clone(),
+                        Rc::clone(&self.clipboard),
                     );
                     (self.on_event)(BrowserEvent::ContextMenu { tab, menu });
                 }
@@ -276,6 +319,9 @@ impl ClientUiState {
                     if let Some(cb) = self.pending_scripts.remove(&id) {
                         cb(result);
                     }
+                }
+                HostEvent::ClipboardWrite { text } => {
+                    write_clipboard(&self.clipboard, &text);
                 }
                 HostEvent::Zoom { zoom } => {
                     self.current_zoom = zoom;
@@ -377,6 +423,7 @@ impl ClientUiState {
 pub struct CefBrowser {
     ui_state: Rc<RefCell<ClientUiState>>,
     cmd_tx: mpsc::Sender<HostCommand>,
+    clipboard: SharedClipboard,
     child: RefCell<Option<Child>>,
     next_tab_id: Cell<TabId>,
     next_script_id: Cell<u64>,
@@ -463,10 +510,12 @@ impl CefBrowser {
 
         let blitter = RgbaBlitter::new(&config.device);
         let host_ctx = HostWgpuContext::new(config.device, config.queue);
+        let clipboard: SharedClipboard = Rc::new(RefCell::new(None));
         let ui_state = Rc::new(RefCell::new(ClientUiState {
             host_ctx,
             blitter,
             cmd_tx: cmd_tx.clone(),
+            clipboard: Rc::clone(&clipboard),
             next_control_id: 1,
             next_dmabuf_gen: 0,
             logged_dmabuf_ok: false,
@@ -550,6 +599,7 @@ impl CefBrowser {
         Ok(Self {
             ui_state,
             cmd_tx,
+            clipboard,
             child: RefCell::new(Some(child)),
             next_tab_id: Cell::new(1),
             next_script_id: Cell::new(1),
@@ -648,6 +698,45 @@ impl WebEngine for CefBrowser {
     }
 
     fn handle_key_event(&self, event: &KeyEvent, is_pressed: bool) {
+        let primary = if cfg!(target_os = "macos") {
+            event.modifiers.meta && !event.modifiers.control
+        } else {
+            event.modifiers.control && !event.modifiers.meta
+        };
+        if is_pressed && primary && !event.modifiers.alt {
+            let mut chars = event.text.as_str().chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                match (ch.to_ascii_lowercase(), event.modifiers.shift) {
+                    ('c' | '\x03', false) => {
+                        self.send(HostCommand::ClipboardCopy);
+                        return;
+                    }
+                    ('x' | '\x18', false) => {
+                        self.send(HostCommand::ClipboardCut);
+                        return;
+                    }
+                    ('v' | '\x16', false) => {
+                        if let Some(text) = read_clipboard(&self.clipboard) {
+                            self.send(HostCommand::ClipboardPaste { text });
+                        }
+                        return;
+                    }
+                    ('a' | '\x01', false) => {
+                        self.send(HostCommand::EditAction(IpcEditAction::SelectAll));
+                        return;
+                    }
+                    ('z' | '\x1a', false) => {
+                        self.send(HostCommand::EditAction(IpcEditAction::Undo));
+                        return;
+                    }
+                    ('z' | '\x1a', true) | ('y' | '\x19', false) => {
+                        self.send(HostCommand::EditAction(IpcEditAction::Redo));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let buttons = self.buttons.get();
         for ev in key_to_cef(event, is_pressed, &buttons) {
             self.send(HostCommand::Key(ev.into()));
@@ -756,6 +845,7 @@ fn build_ipc_context_menu(
     can_go_back: bool,
     can_go_forward: bool,
     cmd_tx: mpsc::Sender<HostCommand>,
+    clipboard: SharedClipboard,
 ) -> PageMenu {
     let mut entries = Vec::new();
     let mut actions: Vec<Option<IpcContextAction>> = Vec::new();
@@ -766,7 +856,13 @@ fn build_ipc_context_menu(
             enabled: true,
             separator: false,
         });
-        actions.push(Some(IpcContextAction::OpenLinkInNewTab(link_url)));
+        actions.push(Some(IpcContextAction::OpenLinkInNewTab(link_url.clone())));
+        entries.push(MenuEntry {
+            label: "Copy link address".to_string(),
+            enabled: true,
+            separator: false,
+        });
+        actions.push(Some(IpcContextAction::CopyLink(link_url)));
         entries.push(MenuEntry {
             label: String::new(),
             enabled: false,
@@ -776,12 +872,28 @@ fn build_ipc_context_menu(
     }
 
     if !selection_text.is_empty() || editable {
+        if editable {
+            entries.push(MenuEntry {
+                label: "Cut".to_string(),
+                enabled: !selection_text.is_empty(),
+                separator: false,
+            });
+            actions.push(Some(IpcContextAction::CutSelection));
+        }
         entries.push(MenuEntry {
             label: "Copy".to_string(),
             enabled: !selection_text.is_empty(),
             separator: false,
         });
         actions.push(Some(IpcContextAction::CopySelection));
+        if editable {
+            entries.push(MenuEntry {
+                label: "Paste".to_string(),
+                enabled: true,
+                separator: false,
+            });
+            actions.push(Some(IpcContextAction::PasteClipboard));
+        }
         entries.push(MenuEntry {
             label: "Select All".to_string(),
             enabled: true,
@@ -824,6 +936,7 @@ fn build_ipc_context_menu(
             tab,
             actions,
             cmd_tx,
+            clipboard,
         }),
     )
 }
@@ -832,15 +945,28 @@ struct IpcMenuResponder {
     tab: TabId,
     actions: Vec<Option<IpcContextAction>>,
     cmd_tx: mpsc::Sender<HostCommand>,
+    clipboard: SharedClipboard,
 }
 
 impl MenuResponder for IpcMenuResponder {
     fn select(self: Box<Self>, index: usize) {
         if let Some(Some(action)) = self.actions.into_iter().nth(index) {
-            let _ = self.cmd_tx.send(HostCommand::MenuAction {
-                tab: self.tab,
-                action,
-            });
+            match action {
+                IpcContextAction::CopyLink(url) => {
+                    write_clipboard(&self.clipboard, &url);
+                }
+                IpcContextAction::PasteClipboard => {
+                    if let Some(text) = read_clipboard(&self.clipboard) {
+                        let _ = self.cmd_tx.send(HostCommand::ClipboardPaste { text });
+                    }
+                }
+                other => {
+                    let _ = self.cmd_tx.send(HostCommand::MenuAction {
+                        tab: self.tab,
+                        action: other,
+                    });
+                }
+            }
         }
     }
 

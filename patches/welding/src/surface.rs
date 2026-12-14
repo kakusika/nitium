@@ -866,6 +866,27 @@ pub trait CefSurfaceProducer {
         ))
     }
 
+    /// Select all content in the focused frame.
+    fn select_all(&mut self) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "edit commands are not wired for this producer",
+        ))
+    }
+
+    /// Undo the last editing action in the focused frame.
+    fn undo(&mut self) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "edit commands are not wired for this producer",
+        ))
+    }
+
+    /// Redo the last undone editing action in the focused frame.
+    fn redo(&mut self) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "edit commands are not wired for this producer",
+        ))
+    }
+
     fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), WeldError>;
 
     /// Follow the window's display scale, e.g. after it moves between a 1x and

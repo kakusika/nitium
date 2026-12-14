@@ -4,7 +4,7 @@
 //! CDP `Fetch` interception, and `OnPaint` pixel copies never block Slint's main thread.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -21,8 +21,8 @@ use welding::{
 use crate::adblock::AdBlocker;
 use crate::input::cursor_to_css;
 use crate::ipc::{
-    HostCommand, HostEvent, IpcContextAction, IpcImeAction, create_memfd_with_bytes, recv_msg,
-    send_msg,
+    HostCommand, HostEvent, IpcContextAction, IpcEditAction, IpcImeAction,
+    create_memfd_with_bytes, recv_msg, send_msg,
 };
 use crate::{resolve_cef_path, resolve_sandbox_mode};
 
@@ -45,6 +45,146 @@ const IME_FOCUS_PROBE_JS: &str = r#"(() => {
   const r = el.getBoundingClientRect();
   return [r.left, r.top, r.width, r.height];
 })()"#;
+
+/// Copies the current selection (supporting custom `copy` listeners, inputs, Shadow DOM, and
+/// same-origin iframes) and returns the text to write into the host OS clipboard.
+const CLIPBOARD_COPY_JS: &str = r#"(() => {
+  let doc = document;
+  let el = doc.activeElement;
+  while (el) {
+    if (el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+    } else if (el.tagName === 'IFRAME') {
+      try {
+        if (el.contentDocument && el.contentDocument.activeElement) {
+          doc = el.contentDocument;
+          el = doc.activeElement;
+          continue;
+        }
+      } catch (_) {}
+      break;
+    } else {
+      break;
+    }
+  }
+  try {
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: dt });
+    (el || doc).dispatchEvent(ev);
+    if (ev.defaultPrevented) {
+      const custom = dt.getData('text/plain');
+      if (custom) return custom;
+    }
+  } catch (_) {}
+  let text = '';
+  if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && typeof el.selectionStart === 'number'))) {
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (end > start) text = el.value.slice(start, end);
+  }
+  if (!text) {
+    const root = el && el.getRootNode ? el.getRootNode() : doc;
+    const sel = (root && typeof root.getSelection === 'function' ? root.getSelection() : null) || doc.getSelection();
+    if (sel) text = sel.toString();
+  }
+  return text || null;
+})()"#;
+
+/// Cuts the current selection from an editable element (supporting custom `cut` listeners,
+/// inputs, contentEditable, Shadow DOM, and same-origin iframes) and returns the cut text.
+const CLIPBOARD_CUT_JS: &str = r#"(() => {
+  let doc = document;
+  let el = doc.activeElement;
+  while (el) {
+    if (el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+    } else if (el.tagName === 'IFRAME') {
+      try {
+        if (el.contentDocument && el.contentDocument.activeElement) {
+          doc = el.contentDocument;
+          el = doc.activeElement;
+          continue;
+        }
+      } catch (_) {}
+      break;
+    } else {
+      break;
+    }
+  }
+  try {
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent('cut', { bubbles: true, cancelable: true, clipboardData: dt });
+    (el || doc).dispatchEvent(ev);
+    if (ev.defaultPrevented) {
+      const custom = dt.getData('text/plain');
+      if (custom) return custom;
+    }
+  } catch (_) {}
+  let text = '';
+  const isInput = el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && typeof el.selectionStart === 'number'));
+  if (isInput) {
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (end > start) text = el.value.slice(start, end);
+  } else {
+    const root = el && el.getRootNode ? el.getRootNode() : doc;
+    const sel = (root && typeof root.getSelection === 'function' ? root.getSelection() : null) || doc.getSelection();
+    if (sel) text = sel.toString();
+  }
+  if (text) {
+    const editable = (isInput && !el.readOnly && !el.disabled) || (el && el.isContentEditable);
+    if (editable) {
+      if (!doc.execCommand('delete') && isInput) {
+        const start = el.selectionStart ?? 0;
+        const end = el.selectionEnd ?? 0;
+        el.setRangeText('', start, end, 'start');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+  }
+  return text || null;
+})()"#;
+
+fn build_paste_js(text: &str) -> String {
+    let encoded = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(() => {{
+  const text = {encoded};
+  let doc = document;
+  let el = doc.activeElement;
+  while (el) {{
+    if (el.shadowRoot && el.shadowRoot.activeElement) {{
+      el = el.shadowRoot.activeElement;
+    }} else if (el.tagName === 'IFRAME') {{
+      try {{
+        if (el.contentDocument && el.contentDocument.activeElement) {{
+          doc = el.contentDocument;
+          el = doc.activeElement;
+          continue;
+        }}
+      }} catch (_) {{}}
+      break;
+    }} else {{
+      break;
+    }}
+  }}
+  try {{
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    const ev = new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: dt }});
+    (el || doc).dispatchEvent(ev);
+    if (ev.defaultPrevented) return;
+  }} catch (_) {{}}
+  if (doc.execCommand('insertText', false, text)) return;
+  if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && typeof el.selectionStart === 'number')) && !el.readOnly && !el.disabled) {{
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    el.setRangeText(text, start, end, 'end');
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+  }}
+}})()"#
+    )
+}
 
 struct HostTab {
     producer: PlatformCefProducer,
@@ -77,6 +217,7 @@ struct CefHost {
     user_data_dir: Option<PathBuf>,
     download_dir: Option<PathBuf>,
     script_req_map: HashMap<WebRequestId, u64>,
+    clipboard_req_ids: HashSet<WebRequestId>,
 }
 
 impl CefHost {
@@ -215,6 +356,23 @@ impl CefHost {
     fn active_tab_mut(&mut self) -> Option<&mut HostTab> {
         let id = self.active?;
         self.tabs.get_mut(&id)
+    }
+
+    fn request_clipboard_script(&mut self, tab_id: TabId, script: &str) {
+        let req_id = WebRequestId::new(self.next_internal_req_id);
+        self.next_internal_req_id += 1;
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            if tab.producer.request_script_result(req_id, script).is_ok() {
+                self.clipboard_req_ids.insert(req_id);
+            }
+        }
+    }
+
+    fn paste_into_tab(&mut self, tab_id: TabId, text: &str) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            let script = build_paste_js(text);
+            let _ = tab.producer.execute_script(&script, "nitium://clipboard");
+        }
     }
 
     fn sync_active_frame_rate(&mut self, target: u32) {
@@ -377,6 +535,36 @@ impl CefHost {
                     }
                 }
             }
+            HostCommand::ClipboardCopy => {
+                if let Some(tab_id) = self.active {
+                    self.request_clipboard_script(tab_id, CLIPBOARD_COPY_JS);
+                }
+            }
+            HostCommand::ClipboardCut => {
+                if let Some(tab_id) = self.active {
+                    self.request_clipboard_script(tab_id, CLIPBOARD_CUT_JS);
+                }
+            }
+            HostCommand::ClipboardPaste { text } => {
+                if let Some(tab_id) = self.active {
+                    self.paste_into_tab(tab_id, &text);
+                }
+            }
+            HostCommand::EditAction(action) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    match action {
+                        IpcEditAction::SelectAll => {
+                            let _ = tab.producer.select_all();
+                        }
+                        IpcEditAction::Undo => {
+                            let _ = tab.producer.undo();
+                        }
+                        IpcEditAction::Redo => {
+                            let _ = tab.producer.redo();
+                        }
+                    }
+                }
+            }
             HostCommand::SetZoom { zoom } => {
                 let level = f64::from(zoom.max(0.1)).ln() / 1.2_f64.ln();
                 if let Some(tab) = self.active_tab_mut() {
@@ -422,20 +610,22 @@ impl CefHost {
             }
             HostCommand::MenuAction { tab, action } => match action {
                 IpcContextAction::OpenLinkInNewTab(url) => self.open_page_tab(&url),
+                IpcContextAction::CopyLink(url) => {
+                    let _ = self.emit(&HostEvent::ClipboardWrite { text: url });
+                }
                 IpcContextAction::CopySelection => {
-                    if let Some(t) = self.tabs.get_mut(&tab) {
-                        let _ = t.producer.execute_script(
-                            "document.execCommand('copy')",
-                            "nitium://context-menu",
-                        );
-                    }
+                    self.request_clipboard_script(tab, CLIPBOARD_COPY_JS);
+                }
+                IpcContextAction::CutSelection => {
+                    self.request_clipboard_script(tab, CLIPBOARD_CUT_JS);
+                }
+                IpcContextAction::PasteClipboard => {
+                    // Handled on the parent side (which reads the OS clipboard and sends
+                    // `HostCommand::ClipboardPaste`).
                 }
                 IpcContextAction::SelectAll => {
                     if let Some(t) = self.tabs.get_mut(&tab) {
-                        let _ = t.producer.execute_script(
-                            "document.execCommand('selectAll')",
-                            "nitium://context-menu",
-                        );
+                        let _ = t.producer.select_all();
                     }
                 }
                 IpcContextAction::Back => {
@@ -625,6 +815,14 @@ impl CefHost {
                                 if tab.last_ime_rect != field {
                                     tab.last_ime_rect = field;
                                     tab_events.push(HostEvent::InputMethod { tab: tab_id, field });
+                                }
+                            }
+                        } else if self.clipboard_req_ids.remove(&id) {
+                            if let Ok(json) = result {
+                                if let Ok(text) = serde_json::from_str::<String>(&json) {
+                                    if !text.is_empty() {
+                                        tab_events.push(HostEvent::ClipboardWrite { text });
+                                    }
                                 }
                             }
                         } else if let Some(caller_id) = self.script_req_map.remove(&id) {
@@ -935,6 +1133,7 @@ pub(crate) fn run_cef_host(sock_fd: RawFd) -> i32 {
         user_data_dir,
         download_dir,
         script_req_map: HashMap::new(),
+        clipboard_req_ids: HashSet::new(),
     };
 
     let mut last_activity = Instant::now();

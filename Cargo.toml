@@ -85,6 +85,7 @@ i-slint-backend-android-activity = { version = "=1.19.1", default-features = fal
 # --- Crates.io ---
 anyhow = "1.0"
 adblock = "0.13.7"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 directories = "6.0"
 dirs = "5.0"
 dpi = "0.1"
