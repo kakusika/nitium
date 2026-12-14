@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use nitium_core::input::{self, is_web_url};
 use crate::profile::Profile;
-use crate::settings::Settings;
+use nitium_settings::Settings;
 use crate::storage;
 
 pub const DEFAULT_WORKSPACE_ID: &str = "default";

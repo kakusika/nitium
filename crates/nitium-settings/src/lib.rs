@@ -1,6 +1,5 @@
-//! User-configurable browser settings, search engine presets, validation, and Cotomet persistence.
+//! User-configurable browser settings, search engine presets, sanitization, and validation.
 
-mod codec;
 mod presets;
 mod validation;
 
@@ -68,8 +67,6 @@ impl Default for Settings {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     #[test]
@@ -122,126 +119,6 @@ mod tests {
 
         assert!(Settings::validate_home_url("https://servo.org").is_ok());
         assert_eq!(Settings::validate_home_url(""), Err(SettingsError::EmptyUrl));
-    }
-
-    #[test]
-    fn round_trip_persistence() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("nitium-test-settings-roundtrip-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&temp_dir);
-        let path = temp_dir.join("settings.ctmt");
-
-        let settings = Settings {
-            home_url: "https://example.com".into(),
-            search_url: "https://duckduckgo.com/?q=%s".into(),
-            restore_session: false,
-            theme_scheme: "catppuccin".into(),
-            theme_variant: "light".into(),
-            accent_color: "#d12a55".into(),
-            corner_radius: "large".into(),
-            border_width: "thin".into(),
-            ui_scale: "1.2".into(),
-            animation_speed: "fast".into(),
-            tab_bar_layout: "vertical".into(),
-            remote_debugging: true,
-        };
-
-        settings.save_to_path(&path).expect("save");
-        let loaded = Settings::load_from_path(&path);
-        assert_eq!(loaded, settings);
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn fresh_save_writes_header_and_scope_blocks() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("nitium-test-settings-format-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&temp_dir);
-        let path = temp_dir.join("settings.ctmt");
-
-        let settings = Settings::default();
-        settings.save_to_path(&path).expect("save");
-
-        let raw = fs::read_to_string(&path).expect("read");
-        assert!(raw.starts_with("::kind(nitium.settings, version: \"0.1.0\")\n\n"), "{raw}");
-        assert!(raw.contains("theme {\n"), "{raw}");
-        assert!(raw.contains("layout {\n"), "{raw}");
-        assert!(raw.contains("developer {\n"), "{raw}");
-        assert_eq!(Settings::load_from_path(&path), settings);
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn save_preserves_comments_and_header() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("nitium-test-settings-comments-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&temp_dir);
-        fs::create_dir_all(&temp_dir).expect("mkdir");
-        let path = temp_dir.join("settings.ctmt");
-
-        let hand_edited = r##"::kind(nitium.settings, version: "0.1.0")
-
-// General startup settings
-home_url: "https://example.org" // keep this comment
-search_url: "https://duckduckgo.com/?q=%s"
-restore_session: true
-
-// Appearance preferences
-theme {
-  scheme: origiri
-  variant: dark
-  accent_color: default
-  corner_radius: small
-  border_width: default
-  ui_scale: "1.0"
-  animation_speed: normal
-}
-
-developer {
-  remote_debugging: false
-}
-"##;
-        fs::write(&path, hand_edited).expect("write");
-
-        let mut settings = Settings::load_from_path(&path);
-        assert_eq!(settings.home_url, "https://example.org");
-        settings.theme_scheme = "catppuccin".into();
-        settings.save_to_path(&path).expect("save");
-
-        let updated = fs::read_to_string(&path).expect("read");
-        assert!(updated.contains("::kind(nitium.settings, version: \"0.1.0\")"), "{updated}");
-        assert!(updated.contains("// General startup settings"), "{updated}");
-        assert!(updated.contains("// keep this comment"), "{updated}");
-        assert!(updated.contains("// Appearance preferences"), "{updated}");
-        assert!(updated.contains("scheme: catppuccin"), "{updated}");
-        assert_eq!(Settings::load_from_path(&path), settings);
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn dotted_keys_and_partial_files_load_cleanly() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("nitium-test-settings-dotted-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&temp_dir);
-        fs::create_dir_all(&temp_dir).expect("mkdir");
-        let path = temp_dir.join("settings.ctmt");
-
-        fs::write(
-            &path,
-            "theme.scheme: tokyonight\nlayout.tab_bar: vertical\ndeveloper.remote_debugging: true\n",
-        )
-        .expect("write");
-
-        let loaded = Settings::load_from_path(&path);
-        assert_eq!(loaded.theme_scheme, "tokyonight");
-        assert_eq!(loaded.tab_bar_layout, "vertical");
-        assert!(loaded.remote_debugging);
-        assert_eq!(loaded.home_url, Settings::default().home_url);
-
-        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

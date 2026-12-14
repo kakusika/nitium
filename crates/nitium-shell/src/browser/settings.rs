@@ -1,7 +1,8 @@
 //! Live settings synchronization, persistence, appearance updates, and browsing data clearing.
 
 use nitium_core::input::InternalPage;
-use nitium_store::settings::{SEARCH_PRESETS, Settings, SettingsExt};
+use nitium_settings::{SEARCH_PRESETS, Settings};
+use nitium_store::settings::SettingsExt;
 
 use super::BrowserApp;
 
