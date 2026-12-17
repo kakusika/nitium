@@ -14,4 +14,5 @@ pub mod settings;
 pub mod storage;
 pub mod suggestions;
 pub mod thumbnails;
+mod tmt_layout;
 pub mod workspaces;

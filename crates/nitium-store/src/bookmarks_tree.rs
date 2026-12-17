@@ -364,7 +364,7 @@ impl BookmarkTree {
         };
         let body = build_blocks(&self.items, 1);
         let doc = Document::new(vec![kind_decl], body, Default::default());
-        tomet_printer::document_to_tmt(&doc)
+        tomet_printer::document_to_tmt_with_config(&doc, &crate::tmt_layout::printer_config(&[]))
     }
 
     pub fn decode(text: &str) -> tomet_ast_parser::Result<Self> {
@@ -380,25 +380,14 @@ fn text_val(s: &str) -> Value {
 }
 
 fn build_blocks(nodes: &[BookmarkTreeNode], level: usize) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    for node in nodes {
-        if let BookmarkTreeNode::Item { url } = node {
-            let args = Tuple::try_from_parts([text_val(url)], std::iter::empty())
-                .expect("single positional arg");
-            blocks.push(Block::Element(Element {
-                name: Name::bare("bookmark"),
-                placement: Placement::Block,
-                data: Data {
-                    args: Some(args),
-                    ..Default::default()
-                },
-                content: None,
-                id: None,
-                connects: Vec::new(),
-                span: Default::default(),
-            }));
-        }
-    }
+    // A level's bookmarks come before its collections, one `@bookmark` per line.
+    let bookmarks = nodes.iter().filter_map(|node| match node {
+        BookmarkTreeNode::Item { url } => Some(build_bookmark_element(url)),
+        BookmarkTreeNode::Collection { .. } => None,
+    });
+    let mut blocks: Vec<Block> = crate::tmt_layout::element_lines(bookmarks)
+        .into_iter()
+        .collect();
     for node in nodes {
         if let BookmarkTreeNode::Collection { name, children } = node {
             let mut sec = Section::new(
@@ -411,6 +400,23 @@ fn build_blocks(nodes: &[BookmarkTreeNode], level: usize) -> Vec<Block> {
         }
     }
     blocks
+}
+
+fn build_bookmark_element(url: &str) -> Element {
+    let args =
+        Tuple::try_from_parts([text_val(url)], std::iter::empty()).expect("single positional arg");
+    Element {
+        name: Name::bare("bookmark"),
+        placement: Placement::Inline,
+        data: Data {
+            args: Some(args),
+            ..Default::default()
+        },
+        content: None,
+        id: None,
+        connects: Vec::new(),
+        span: Default::default(),
+    }
 }
 
 fn parse_blocks(blocks: &[Block]) -> Vec<BookmarkTreeNode> {
@@ -766,12 +772,24 @@ mod tests {
         );
         assert!(tree.move_collection("Research", Some("Research/Papers")).is_none());
 
+        tree.add_url("https://example.com/second", None);
         let tmt = tree.encode();
-        assert!(tmt.contains("=[Research]"));
-        assert!(tmt.contains("==[Papers]"));
+        assert_eq!(
+            tmt,
+            "::kind(nitium.bookmarks, version: 0.1.0)\n\
+             \n\
+             @bookmark(\"https://example.com/unsorted\")\n\
+             @bookmark(\"https://example.com/second\")\n\
+             \n\
+             =[Research]\n\
+             \n\
+             ==[Papers]\n\
+             \n\
+             @bookmark(\"https://arxiv.org/abs/1\")\n"
+        );
 
         let decoded = BookmarkTree::decode(&tmt).unwrap();
-        assert_eq!(decoded.all_urls().len(), 2);
+        assert_eq!(decoded.all_urls().len(), 3);
         assert_eq!(
             decoded.collection_of("https://arxiv.org/abs/1").as_deref(),
             Some("Research/Papers")

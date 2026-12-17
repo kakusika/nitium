@@ -2,7 +2,7 @@
 
 use tomet_ast::{
     Attribute, Block, Data, Document, Element, EntryKey, Inline, Member, Name, Paragraph,
-    Placement, PlainValue, Section, SoftBreak, Text, Tuple, Value,
+    Placement, PlainValue, Section, Text, Tuple, Value,
 };
 
 use nitium_core::input::{is_pinnable_url, without_fragment};
@@ -52,62 +52,33 @@ pub fn encode_workspace_tmt(ws: &Workspace) -> String {
 
     let body = build_blocks(&ws.items, 1);
     let doc = Document::new(vec![kind_decl, meta_decl], body, Default::default());
-    tomet_printer::document_to_tmt_with_config(&doc, &workspace_style())
-}
-
-/// How workspace files are written: the header declarations on consecutive lines, a blank line
-/// before and after every folder heading and none between bookmarks, and each bookmark as
-/// `@bookmark[Title]("url", …)` (content first, like a link).
-fn workspace_style() -> tomet_config::PrinterConfig {
-    let mut config = tomet_config::PrinterConfig::default();
-    let format = &mut config.format;
-    format.attribute_blank_between = Some(false);
-    format.attribute_blank_after = Some(true);
-    format.section_blank_before = Some(true);
-    format.section_blank_after = Some(true);
-    format.elements.insert(
-        "bookmark".to_string(),
-        tomet_config::ElementConfig {
-            group_order: Some(tomet_style::GroupOrder::ContentFirst),
-            ..Default::default()
-        },
-    );
-    config
+    // Bookmarks are written `@bookmark[Title]("url", …)`: the title first, like a link.
+    let config = crate::tmt_layout::printer_config(&["bookmark"]);
+    tomet_printer::document_to_tmt_with_config(&doc, &config)
 }
 
 fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
     // Emit bookmarks before sections at every level so root/folder bookmarks are never
-    // accidentally absorbed into a preceding section when re-parsed. A level's bookmarks are
-    // one paragraph, one `@bookmark` per line with no blank lines between them; only the
-    // section headings are set off by blank lines.
-    let mut blocks = Vec::new();
-    let mut line_items = Vec::new();
-    for node in nodes {
-        if let WorkspaceNode::Bookmark {
+    // accidentally absorbed into a preceding section when re-parsed.
+    let bookmarks = nodes.iter().filter_map(|node| match node {
+        WorkspaceNode::Bookmark {
             url,
             title,
             note,
             icon,
             color,
-        } = node
-        {
-            if !line_items.is_empty() {
-                line_items.push(Inline::SoftBreak(SoftBreak {
-                    span: Default::default(),
-                }));
-            }
-            line_items.push(Inline::Element(build_bookmark_element(
-                url,
-                title.as_deref(),
-                note.as_deref(),
-                icon.as_deref(),
-                color.as_deref(),
-            )));
-        }
-    }
-    if !line_items.is_empty() {
-        blocks.push(Block::Paragraph(Paragraph::new(line_items, Default::default())));
-    }
+        } => Some(build_bookmark_element(
+            url,
+            title.as_deref(),
+            note.as_deref(),
+            icon.as_deref(),
+            color.as_deref(),
+        )),
+        WorkspaceNode::Folder { .. } => None,
+    });
+    let mut blocks: Vec<Block> = crate::tmt_layout::element_lines(bookmarks)
+        .into_iter()
+        .collect();
     for node in nodes {
         if let WorkspaceNode::Folder {
             name,
