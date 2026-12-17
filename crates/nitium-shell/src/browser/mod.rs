@@ -321,8 +321,6 @@ pub struct BrowserApp {
     pub(super) tabs: Rc<VecModel<TabInfo>>,
     /// Flattened pinned-tree view model (Tomet section folders + pinned tabs) for the sidebar.
     pub(super) sidebar_pinned_rows: Rc<VecModel<SidebarPinnedRow>>,
-    /// Collapsed folder keys (`"<workspace_id>:<folder_path>"`).
-    pub(super) collapsed_folders: RefCell<HashSet<String>>,
     /// Ordered in-memory workspaces shared across all windows.
     pub(super) workspaces: Rc<RefCell<Workspaces>>,
     /// This window's currently selected workspace ID (independent per window).
@@ -552,7 +550,6 @@ impl BrowserApp {
             active_internal_page: Cell::new(None),
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
-            collapsed_folders: RefCell::new(HashSet::new()),
             workspaces: Rc::new(RefCell::new(workspaces)),
             active_workspace_id: RefCell::new(active_workspace_id),
             workspaces_model: Rc::new(VecModel::default()),
@@ -811,7 +808,6 @@ impl BrowserApp {
             active_internal_page: Cell::new(None),
             tabs: Rc::new(VecModel::default()),
             sidebar_pinned_rows: Rc::new(VecModel::default()),
-            collapsed_folders: RefCell::new(HashSet::new()),
             workspaces: Rc::clone(&peer.workspaces),
             active_workspace_id: RefCell::new(active_ws_id),
             workspaces_model: Rc::new(VecModel::default()),

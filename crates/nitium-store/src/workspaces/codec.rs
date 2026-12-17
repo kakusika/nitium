@@ -82,6 +82,7 @@ fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
             name,
             icon,
             color,
+            open,
             children,
         } = node
         {
@@ -91,6 +92,9 @@ fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
             }
             if let Some(color) = normalized_optional(color.as_deref()) {
                 sec_pairs.push(("color".to_string(), text_val(color)));
+            }
+            if *open {
+                sec_pairs.push(("open".to_string(), Value::from(cotomet::Scalar::Bool(true))));
             }
             let mut sec = Section::new(
                 section_level,
@@ -213,11 +217,19 @@ fn parse_blocks(blocks: &[Block]) -> Vec<WorkspaceNode> {
                     raw_title
                 };
                 let (icon, color) = parse_icon_color(sec.data.args.as_ref());
+                let open = sec
+                    .data
+                    .args
+                    .as_ref()
+                    .and_then(|args| args.get("open"))
+                    .and_then(|val| val.to_plain().ok())
+                    .is_some_and(|val| matches!(val, PlainValue::Bool(true)));
                 let children = parse_blocks(&sec.blocks);
                 nodes.push(WorkspaceNode::Folder {
                     name,
                     icon,
                     color,
+                    open,
                     children,
                 });
             }

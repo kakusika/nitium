@@ -761,7 +761,10 @@ impl BrowserApp {
                 })
                 .collect();
             for entry in &entries {
-                let PinnedTreeEntry::Folder { path, name, depth } = entry else {
+                let PinnedTreeEntry::Folder {
+                    path, name, depth, ..
+                } = entry
+                else {
                     continue;
                 };
                 let mut hidden = false;

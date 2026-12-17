@@ -252,9 +252,18 @@ impl BrowserApp {
             .get(&ws_id)
             .map(nitium_store::workspaces::Workspace::pinned_tree_entries)
             .unwrap_or_default();
-        let collapsed = self.collapsed_folders.borrow();
         let entries: Vec<TabEntry> = self.with_active_list(|list| list.entries().to_vec());
+        let closed: HashSet<String> = tree
+            .iter()
+            .filter_map(|item| match item {
+                PinnedTreeEntry::Folder {
+                    path, open: false, ..
+                } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
 
+        // A row is hidden when the folder at `path` or any folder above it is closed.
         let is_ancestor_collapsed = |path: &str| -> bool {
             let mut acc = String::new();
             for seg in path.split('/') {
@@ -262,7 +271,7 @@ impl BrowserApp {
                     acc.push('/');
                 }
                 acc.push_str(seg);
-                if collapsed.contains(&format!("{ws_id}:{acc}")) {
+                if closed.contains(&acc) {
                     return true;
                 }
             }
@@ -274,20 +283,24 @@ impl BrowserApp {
 
         for item in tree {
             match item {
-                PinnedTreeEntry::Folder { path, name, depth } => {
+                PinnedTreeEntry::Folder {
+                    path,
+                    name,
+                    depth,
+                    open,
+                } => {
                     // Hide nested subfolders if any parent folder is collapsed.
                     if let Some((parent, _)) = path.rsplit_once('/')
                         && is_ancestor_collapsed(parent)
                     {
                         continue;
                     }
-                    let is_collapsed = collapsed.contains(&format!("{ws_id}:{path}"));
                     rows.push(SidebarPinnedRow {
                         is_folder: true,
                         depth: depth as i32,
                         folder_path: path.into(),
                         folder_name: name.into(),
-                        collapsed: is_collapsed,
+                        collapsed: !open,
                         tab: TabInfo::default(),
                     });
                 }
@@ -975,16 +988,21 @@ impl BrowserApp {
         }
     }
 
+    /// Expands or collapses a sidebar folder. The state is part of the workspace (saved in its
+    /// `.tmt`), so every window showing the workspace follows.
     pub(super) fn toggle_folder(&self, folder_path: &str) {
         let ws_id = self.active_workspace_id();
-        let key = format!("{ws_id}:{folder_path}");
-        {
-            let mut collapsed = self.collapsed_folders.borrow_mut();
-            if !collapsed.remove(&key) {
-                collapsed.insert(key);
-            }
+        let changed = {
+            let mut workspaces = self.workspaces.borrow_mut();
+            workspaces.get_mut(&ws_id).is_some_and(|ws| {
+                let open = ws.is_folder_open(folder_path).unwrap_or(false);
+                ws.set_folder_open(folder_path, !open)
+            })
+        };
+        if changed {
+            self.save_workspace_and_sync_peers(&ws_id);
+            self.rebuild_sidebar_pinned_rows();
         }
-        self.rebuild_sidebar_pinned_rows();
     }
 
     pub(super) fn create_folder(&self, name: &str) {
@@ -999,20 +1017,18 @@ impl BrowserApp {
         let active_id = {
             let active_id = self.active_workspace_id();
             let mut workspaces = self.workspaces.borrow_mut();
-            let created = workspaces
-                .get_mut(&active_id)
-                .and_then(|ws| ws.create_folder_in(parent, name));
-            if created.is_none() {
+            let Some(ws) = workspaces.get_mut(&active_id) else {
                 return;
+            };
+            if ws.create_folder_in(parent, name).is_none() {
+                return;
+            }
+            // Expand the parent folder so the new subfolder is immediately visible.
+            if let Some(p) = parent {
+                ws.set_folder_open(p, true);
             }
             active_id
         };
-        // Expand parent folder so the new subfolder is immediately visible.
-        if let Some(p) = parent {
-            self.collapsed_folders
-                .borrow_mut()
-                .remove(&format!("{active_id}:{p}"));
-        }
         self.save_workspace_and_sync_peers(&active_id);
         self.rebuild_sidebar_pinned_rows();
     }
@@ -1022,43 +1038,22 @@ impl BrowserApp {
             let t = dest_parent_path.trim();
             if t.is_empty() { None } else { Some(t) }
         };
-        let (active_id, new_path) = {
-            let active_id = self.active_workspace_id();
-            let mut workspaces = self.workspaces.borrow_mut();
-            let Some(new_path) = workspaces
-                .get_mut(&active_id)
-                .and_then(|ws| ws.move_folder(src_path, dest))
-            else {
-                return;
-            };
-            (active_id, new_path)
-        };
+        let active_id = self.active_workspace_id();
+        let moved = self
+            .workspaces
+            .borrow_mut()
+            .get_mut(&active_id)
+            .and_then(|ws| ws.move_folder(src_path, dest));
+        if moved.is_none() {
+            return;
+        }
 
-        // Expand destination parent and migrate any collapsed-state keys under `src_path`.
+        // Expand the destination parent so the moved folder is immediately visible. The
+        // folder's own open state moves with it.
+        if let Some(p) = dest
+            && let Some(ws) = self.workspaces.borrow_mut().get_mut(&active_id)
         {
-            let mut collapsed = self.collapsed_folders.borrow_mut();
-            if let Some(p) = dest {
-                collapsed.remove(&format!("{active_id}:{p}"));
-            }
-            let old_prefix = format!("{active_id}:{src_path}");
-            let old_child_prefix = format!("{old_prefix}/");
-            let new_prefix = format!("{active_id}:{new_path}");
-            let migrated: Vec<(String, String)> = collapsed
-                .iter()
-                .filter_map(|k| {
-                    if k == &old_prefix {
-                        Some((k.clone(), new_prefix.clone()))
-                    } else if let Some(rest) = k.strip_prefix(&old_child_prefix) {
-                        Some((k.clone(), format!("{new_prefix}/{rest}")))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (old_k, new_k) in migrated {
-                collapsed.remove(&old_k);
-                collapsed.insert(new_k);
-            }
+            ws.set_folder_open(p, true);
         }
 
         self.save_workspace_and_sync_peers(&active_id);
@@ -1122,11 +1117,11 @@ impl BrowserApp {
             }
             active_id
         };
-        // Expand destination folder so the moved tab is immediately visible.
-        if let Some(fp) = target {
-            self.collapsed_folders
-                .borrow_mut()
-                .remove(&format!("{active_id}:{fp}"));
+        // Expand the destination folder so the moved tab is immediately visible.
+        if let Some(fp) = target
+            && let Some(ws) = self.workspaces.borrow_mut().get_mut(&active_id)
+        {
+            ws.set_folder_open(fp, true);
         }
         self.save_workspace_and_sync_peers(&active_id);
         self.rebuild_tabs_model();

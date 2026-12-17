@@ -390,12 +390,14 @@ mod tests {
                     name: "Empty".to_string(),
                     icon: None,
                     color: None,
+                    open: false,
                     children: vec![],
                 },
                 WorkspaceNode::Folder {
                     name: "Projects".to_string(),
                     icon: Some("folder".to_string()),
                     color: Some("#22c55e".to_string()),
+                    open: true,
                     children: vec![
                         WorkspaceNode::Bookmark {
                             url: "https://github.com".to_string(),
@@ -408,6 +410,7 @@ mod tests {
                             name: "Deep".to_string(),
                             icon: Some("layers".to_string()),
                             color: None,
+                            open: false,
                             children: vec![WorkspaceNode::Bookmark {
                                 url: "https://servo.org".to_string(),
                                 title: None,
@@ -425,9 +428,33 @@ mod tests {
         assert!(!encoded.contains("@folder"), "unexpected `@folder` in:\n{encoded}");
         assert!(encoded.contains("=[Projects]"), "missing section in:\n{encoded}");
         assert!(encoded.contains("==[Deep]"), "missing subsection in:\n{encoded}");
+        assert!(encoded.contains("open: true"), "missing open flag in:\n{encoded}");
+        assert_eq!(encoded.matches("open:").count(), 1, "closed folders carry no flag:\n{encoded}");
 
         let decoded = parse_workspace_tmt("dev", &encoded).expect("parse round-trip");
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn folders_start_closed_and_open_state_toggles_by_path() {
+        let text = "::kind(nitium.workspace, version: 0.1.0)\n::meta(name: W)\n\n=[A]\n\n==[B](open: true)\n\n=[C](open: false)\n";
+        let mut ws = parse_workspace_tmt("w", text).expect("parse");
+        assert_eq!(ws.is_folder_open("A"), Some(false));
+        assert_eq!(ws.is_folder_open("A/B"), Some(true));
+        assert_eq!(ws.is_folder_open("C"), Some(false));
+        assert_eq!(ws.is_folder_open("missing"), None);
+
+        assert!(ws.set_folder_open("A", true));
+        assert!(!ws.set_folder_open("A", true), "unchanged state reports no change");
+        assert!(ws.set_folder_open("A/B", false));
+        assert!(!ws.set_folder_open("A/missing", true));
+        assert_eq!(ws.is_folder_open("A"), Some(true));
+        assert_eq!(ws.is_folder_open("A/B"), Some(false));
+
+        // Moving and renaming keep the folder's own state.
+        let new_path = ws.move_folder("A", None).unwrap_or_else(|| "A".to_string());
+        assert!(ws.rename_folder(&new_path, "Renamed"));
+        assert_eq!(ws.is_folder_open("Renamed"), Some(true));
     }
 
     #[test]
@@ -479,6 +506,7 @@ mod tests {
                     name: "Work".to_string(),
                     icon: Some("briefcase".to_string()),
                     color: None,
+                    open: false,
                     children: vec![WorkspaceNode::Bookmark {
                         url: "https://four.example/".to_string(),
                         title: None,
@@ -570,6 +598,7 @@ mod tests {
                 name: "Docs".to_string(),
                 icon: None,
                 color: None,
+                open: false,
                 children: vec![
                     WorkspaceNode::Bookmark {
                         url: "https://example.com/a#one".to_string(),

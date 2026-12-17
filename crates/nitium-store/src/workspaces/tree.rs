@@ -9,6 +9,8 @@ pub enum PinnedTreeEntry {
         path: String,
         name: String,
         depth: usize,
+        /// Whether the folder is expanded in the sidebar.
+        open: bool,
     },
     Bookmark {
         url: String,
@@ -31,6 +33,9 @@ pub enum WorkspaceNode {
         name: String,
         icon: Option<String>,
         color: Option<String>,
+        /// Whether the folder is expanded in the sidebar (persisted as `open: true`; folders
+        /// start closed).
+        open: bool,
         children: Vec<WorkspaceNode>,
     },
 }
@@ -154,6 +159,7 @@ impl Workspace {
             name: unique.clone(),
             icon: None,
             color: None,
+            open: false,
             children: Vec::new(),
         });
         Some(match parent_clean {
@@ -233,6 +239,42 @@ impl Workspace {
     }
 
     /// Renames the folder at `path` to `new_name`.
+    /// Expands or collapses the folder at `path`. Returns whether anything changed.
+    pub fn set_folder_open(&mut self, path: &str, open: bool) -> bool {
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let Some((last, parents)) = segments.split_last() else {
+            return false;
+        };
+        let siblings = if parents.is_empty() {
+            &mut self.items
+        } else {
+            let Some(children) = find_folder_children_mut(&mut self.items, parents) else {
+                return false;
+            };
+            children
+        };
+        for node in siblings.iter_mut() {
+            if let WorkspaceNode::Folder {
+                name, open: state, ..
+            } = node
+                && name == last
+            {
+                let changed = *state != open;
+                *state = open;
+                return changed;
+            }
+        }
+        false
+    }
+
+    /// Whether the folder at `path` is expanded (`None` when there is no such folder).
+    pub fn is_folder_open(&self, path: &str) -> Option<bool> {
+        self.pinned_tree_entries().into_iter().find_map(|entry| match entry {
+            PinnedTreeEntry::Folder { path: p, open, .. } if p == path => Some(open),
+            _ => None,
+        })
+    }
+
     pub fn rename_folder(&mut self, path: &str, new_name: &str) -> bool {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
@@ -431,7 +473,12 @@ fn collect_tree_entries(
                     });
                 }
             }
-            WorkspaceNode::Folder { name, children, .. } => {
+            WorkspaceNode::Folder {
+                name,
+                open,
+                children,
+                ..
+            } => {
                 let path = match parent_path {
                     Some(p) => format!("{p}/{name}"),
                     None => name.clone(),
@@ -440,6 +487,7 @@ fn collect_tree_entries(
                     path: path.clone(),
                     name: name.clone(),
                     depth,
+                    open: *open,
                 });
                 collect_tree_entries(children, Some(&path), depth + 1, out, seen);
             }
