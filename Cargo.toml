@@ -53,8 +53,10 @@ origiri-windows = { git = "https://github.com/kakusika/origiri-frameworks.git" }
 cotomet = { git = "https://github.com/tomet-lang/tomet.git", default-features = false, features = ["edit"] }
 tomet-ast = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-ast-parser = { git = "https://github.com/tomet-lang/tomet.git" }
+tomet-config = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-printer = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-spelling = { git = "https://github.com/tomet-lang/tomet.git" }
+tomet-style = { git = "https://github.com/tomet-lang/tomet.git" }
 
 # --- Servo & Webview ---
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,

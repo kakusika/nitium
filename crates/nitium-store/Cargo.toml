@@ -17,7 +17,9 @@ image = { workspace = true }
 rusqlite = { workspace = true }
 tomet-ast = { workspace = true }
 tomet-ast-parser = { workspace = true }
+tomet-config = { workspace = true }
 tomet-printer = { workspace = true }
 tomet-spelling = { workspace = true }
+tomet-style = { workspace = true }
 ureq = { workspace = true }
 url = { workspace = true }

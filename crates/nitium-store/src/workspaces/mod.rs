@@ -429,10 +429,66 @@ mod tests {
         assert!(encoded.contains("=[Projects]"), "missing section in:\n{encoded}");
         assert!(encoded.contains("==[Deep]"), "missing subsection in:\n{encoded}");
         assert!(encoded.contains("open: true"), "missing open flag in:\n{encoded}");
+        assert_eq!(
+            encoded,
+            concat!(
+                "::kind(nitium.workspace, version: 0.1.0)\n",
+                "::meta(name: \"Dev & Docs\", icon: code, color: #3b82f6)\n",
+                "\n",
+                "@bookmark[Rust Std](\"https://doc.rust-lang.org/std/\", note: \"Core docs\", icon: book, color: #dea584)\n",
+                "\n",
+                "=[Empty]\n",
+                "\n",
+                "=[Projects](icon: folder, color: #22c55e, open: true)\n",
+                "\n",
+                "@bookmark(\"https://github.com\")\n",
+                "\n",
+                "==[Deep](icon: layers)\n",
+                "\n",
+                "@bookmark(\"https://servo.org\", icon: globe, color: #ef4444)\n",
+            ),
+            "compact layout"
+        );
         assert_eq!(encoded.matches("open:").count(), 1, "closed folders carry no flag:\n{encoded}");
 
         let decoded = parse_workspace_tmt("dev", &encoded).expect("parse round-trip");
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn bookmarks_are_written_one_per_line_with_title_as_content() {
+        let bookmark = |url: &str, title: Option<&str>| WorkspaceNode::Bookmark {
+            url: url.to_string(),
+            title: title.map(str::to_string),
+            note: None,
+            icon: None,
+            color: None,
+        };
+        let ws = Workspace {
+            id: "w".to_string(),
+            name: "W".to_string(),
+            icon: None,
+            color: None,
+            items: vec![
+                bookmark("https://a.example/", Some("Rust [Std] @docs *x* \"q\"")),
+                bookmark("https://b.example/", None),
+                bookmark("https://c.example/", Some("C")),
+            ],
+        };
+        let encoded = encode_workspace_tmt(&ws);
+        let body: Vec<&str> = encoded.lines().skip(3).collect();
+        assert_eq!(body.len(), 3, "one line per bookmark, no blank lines:\n{encoded}");
+        assert!(body.iter().all(|line| line.starts_with("@bookmark")), "{encoded}");
+        assert!(body[2].starts_with("@bookmark[C](\"https://c.example/\")"), "{encoded}");
+        assert_eq!(parse_workspace_tmt("w", &encoded).expect("parse"), ws);
+
+        // Files written before the title moved into the content still read.
+        let old = "::kind(nitium.workspace, version: 0.1.0)\n::meta(name: W)\n\n@bookmark(\"https://a.example/\", title: Old)\n";
+        let parsed = parse_workspace_tmt("w", old).expect("parse old");
+        assert!(matches!(
+            &parsed.items[0],
+            WorkspaceNode::Bookmark { title: Some(t), .. } if t == "Old"
+        ));
     }
 
     #[test]

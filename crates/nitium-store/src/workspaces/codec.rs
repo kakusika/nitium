@@ -1,8 +1,8 @@
 //! Tomet (`.tmt`) AST encoder and parser for workspace files.
 
 use tomet_ast::{
-    Attribute, Block, Data, Document, Element, EntryKey, Inline, Member, Name, Placement,
-    PlainValue, Section, Text, Tuple, Value,
+    Attribute, Block, Data, Document, Element, EntryKey, Inline, Member, Name, Paragraph,
+    Placement, PlainValue, Section, SoftBreak, Text, Tuple, Value,
 };
 
 use nitium_core::input::{is_pinnable_url, without_fragment};
@@ -52,13 +52,36 @@ pub fn encode_workspace_tmt(ws: &Workspace) -> String {
 
     let body = build_blocks(&ws.items, 1);
     let doc = Document::new(vec![kind_decl, meta_decl], body, Default::default());
-    tomet_printer::document_to_tmt(&doc)
+    tomet_printer::document_to_tmt_with_config(&doc, &workspace_style())
+}
+
+/// How workspace files are written: the header declarations on consecutive lines, a blank line
+/// before and after every folder heading and none between bookmarks, and each bookmark as
+/// `@bookmark[Title]("url", …)` (content first, like a link).
+fn workspace_style() -> tomet_config::PrinterConfig {
+    let mut config = tomet_config::PrinterConfig::default();
+    let format = &mut config.format;
+    format.attribute_blank_between = Some(false);
+    format.attribute_blank_after = Some(true);
+    format.section_blank_before = Some(true);
+    format.section_blank_after = Some(true);
+    format.elements.insert(
+        "bookmark".to_string(),
+        tomet_config::ElementConfig {
+            group_order: Some(tomet_style::GroupOrder::ContentFirst),
+            ..Default::default()
+        },
+    );
+    config
 }
 
 fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
     // Emit bookmarks before sections at every level so root/folder bookmarks are never
-    // accidentally absorbed into a preceding section when re-parsed.
+    // accidentally absorbed into a preceding section when re-parsed. A level's bookmarks are
+    // one paragraph, one `@bookmark` per line with no blank lines between them; only the
+    // section headings are set off by blank lines.
     let mut blocks = Vec::new();
+    let mut line_items = Vec::new();
     for node in nodes {
         if let WorkspaceNode::Bookmark {
             url,
@@ -68,14 +91,22 @@ fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
             color,
         } = node
         {
-            blocks.push(build_bookmark_block(
+            if !line_items.is_empty() {
+                line_items.push(Inline::SoftBreak(SoftBreak {
+                    span: Default::default(),
+                }));
+            }
+            line_items.push(Inline::Element(build_bookmark_element(
                 url,
                 title.as_deref(),
                 note.as_deref(),
                 icon.as_deref(),
                 color.as_deref(),
-            ));
+            )));
         }
+    }
+    if !line_items.is_empty() {
+        blocks.push(Block::Paragraph(Paragraph::new(line_items, Default::default())));
     }
     for node in nodes {
         if let WorkspaceNode::Folder {
@@ -111,20 +142,16 @@ fn build_blocks(nodes: &[WorkspaceNode], section_level: usize) -> Vec<Block> {
     blocks
 }
 
-fn build_bookmark_block(
+/// `@bookmark[Title]("url", note: …, icon: …, color: …)`: the title is the element's content
+/// (its visible label, like a Markdown link's text), the URL its positional argument.
+fn build_bookmark_element(
     url: &str,
     title: Option<&str>,
     note: Option<&str>,
     icon: Option<&str>,
     color: Option<&str>,
-) -> Block {
+) -> Element {
     let mut bindings = Vec::new();
-    if let Some(title) = normalized_optional(title) {
-        bindings.push((
-            EntryKey::Name("title".to_string()),
-            Member::Value(text_val(title)),
-        ));
-    }
     if let Some(note) = normalized_optional(note) {
         bindings.push((
             EntryKey::Name("note".to_string()),
@@ -145,18 +172,24 @@ fn build_bookmark_block(
     }
     let args = Tuple::try_from_parts([text_val(url)], bindings)
         .expect("static bookmark keys are unique");
-    Block::Element(Element {
+    let content = normalized_optional(title).map(|title| {
+        vec![Block::Paragraph(Paragraph::new(
+            vec![Inline::Text(Text::new(title, Default::default()))],
+            Default::default(),
+        ))]
+    });
+    Element {
         name: Name::bare("bookmark"),
-        placement: Placement::Block,
+        placement: Placement::Inline,
         data: Data {
             args: Some(args),
             ..Default::default()
         },
-        content: None,
+        content,
         id: None,
         connects: Vec::new(),
         span: Default::default(),
-    })
+    }
 }
 
 fn normalized_optional(value: Option<&str>) -> Option<&str> {
@@ -248,6 +281,19 @@ fn parse_blocks(blocks: &[Block]) -> Vec<WorkspaceNode> {
     nodes
 }
 
+/// The plain text of an element's content (paragraphs joined by a space).
+fn blocks_plain_text(blocks: &[Block]) -> String {
+    let parts: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Paragraph(p) => Some(section_title_text(&p.content)),
+            _ => None,
+        })
+        .filter(|t| !t.is_empty())
+        .collect();
+    parts.join(" ")
+}
+
 fn section_title_text(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for inline in inlines {
@@ -268,9 +314,17 @@ fn parse_element(el: &Element) -> Option<WorkspaceNode> {
         if !is_pinnable_url(url) {
             return None;
         }
-        let title = args
-            .and_then(|t| t.get("title"))
-            .and_then(value_as_trimmed_string);
+        // The title is the element's content (`@bookmark[Title](…)`); older files kept it in
+        // a `title:` argument.
+        let title = el
+            .content
+            .as_deref()
+            .map(blocks_plain_text)
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                args.and_then(|t| t.get("title"))
+                    .and_then(value_as_trimmed_string)
+            });
         let note = args
             .and_then(|t| t.get("note"))
             .and_then(value_as_trimmed_string);

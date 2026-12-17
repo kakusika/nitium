@@ -6865,8 +6865,10 @@ dependencies = [
  "rusqlite",
  "tomet-ast",
  "tomet-ast-parser",
+ "tomet-config",
  "tomet-printer",
  "tomet-spelling",
+ "tomet-style",
  "ureq",
  "url",
 ]
