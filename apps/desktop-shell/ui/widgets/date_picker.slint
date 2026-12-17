@@ -1,0 +1,303 @@
+// DatePicker: a calendar date (year, month, day), the field the event editor uses.
+//
+// Written against Origiri only (tokens, paint, assembly, icons) so it can move into
+// `@origiri/widgets` once it has settled, next to TimePicker.
+
+import { Tokens, Ground } from "@origiri/tokens.slint";
+import { PressableFace } from "@origiri/assembly/pressable_face.slint";
+import { Raised } from "@origiri/paint/raised.slint";
+import { Wash } from "@origiri/paint/wash.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+
+// The calendar arithmetic the field and the popup share, on the proleptic Gregorian calendar.
+global CalendarMath {
+    public pure function is-leap(year: int) -> bool {
+        (Math.mod(year, 4) == 0 && Math.mod(year, 100) != 0) || Math.mod(year, 400) == 0
+    }
+
+    public pure function days-in-month(year: int, month: int) -> int {
+        month == 2
+            ? (CalendarMath.is-leap(year) ? 29 : 28)
+            : ((month == 4 || month == 6 || month == 9 || month == 11) ? 30 : 31)
+    }
+
+    // The weekday of a date, Monday = 0 (Sakamoto's method).
+    public pure function weekday(year: int, month: int, day: int) -> int {
+        let y = month < 3 ? year - 1 : year;
+        let offset = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month - 1];
+        let sunday-first = Math.mod(
+            y + floor(y / 4) - floor(y / 100) + floor(y / 400) + offset + day, 7);
+        Math.mod(sunday-first + 6, 7)
+    }
+
+    public pure function two-digits(value: int) -> string {
+        (value < 10 ? "0" : "") + value
+    }
+}
+
+// One day of the month grid: its number, selected when it is the chosen date.
+component DayCell inherits Wash {
+    in property <int> day;
+    in property <bool> chosen;
+    in property <bool> weekend;
+    callback picked();
+
+    ground: Ground.raised;
+    selected: root.chosen;
+    highlighted: touch.has-hover;
+    border-radius: Tokens.corner-radius;
+
+    Text {
+        text: root.day;
+        color: root.weekend && !root.chosen
+            ? Tokens.on(Ground.raised).text-secondary
+            : Tokens.text-primary;
+        font-size: Tokens.font-size-normal;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+// A step to the previous or next month in the popup's header.
+component MonthStep inherits Wash {
+    in property <image> icon;
+    in property <string> label;
+    callback stepped();
+
+    ground: Ground.raised;
+    highlighted: touch.has-hover;
+    border-radius: Tokens.corner-radius;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    Icon {
+        source: root.icon;
+        colorize: Tokens.on(Ground.raised).text-secondary;
+        width: Tokens.mark-size;
+        height: Tokens.mark-size;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.stepped(); }
+    }
+}
+
+// A calendar date: a field showing `YYYY-MM-DD` that opens a popup with a month grid. A click
+// (or Space, Return or Down) opens it; a picked day applies at once and closes it. In the popup
+// the arrow keys move the chosen day (Left / Right a day, Up / Down a week), Page Up / Page Down
+// show the previous / next month, Return / Escape close it. Weeks start on Monday.
+export component DatePicker inherits PressableFace {
+    in-out property <int> year: 2026;
+    in-out property <int> month: 1;
+    in-out property <int> day: 1;
+    in property <string> label: "Date";
+    // Every change the user makes, with the new date.
+    callback edited(int /* year */, int /* month */, int /* day */);
+
+    property <string> text: root.year + "-" + CalendarMath.two-digits(root.month) + "-"
+        + CalendarMath.two-digits(root.day);
+    // The month the popup shows, which the header steps through without changing the date.
+    property <int> view-year: root.year;
+    property <int> view-month: root.month;
+    property <int> first-weekday: CalendarMath.weekday(root.view-year, root.view-month, 1);
+    property <int> view-days: CalendarMath.days-in-month(root.view-year, root.view-month);
+    property <length> cell: 32px;
+    property <length> header-height: 32px;
+    property <length> weekday-height: 20px;
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.text;
+    accessible-expandable: true;
+
+    height: Tokens.control-height;
+    width: 132px;
+
+    clicked => { root.open(); }
+    key-pressed(event) => {
+        if (event.text == Key.DownArrow) {
+            root.open();
+            return accept;
+        }
+        reject
+    }
+
+    // Opens the popup on the chosen date's month.
+    public function open() {
+        root.view-year = root.year;
+        root.view-month = root.month;
+        popup.show();
+    }
+
+    function set-date(y: int, m: int, d: int) {
+        if (y != root.year || m != root.month || d != root.day) {
+            root.year = y;
+            root.month = m;
+            root.day = d;
+            root.edited(y, m, d);
+        }
+        root.view-year = y;
+        root.view-month = m;
+    }
+
+    // Shows the month `delta` months away (-1 or 1).
+    function step-month(delta: int) {
+        let index = root.view-year * 12 + root.view-month - 1 + delta;
+        root.view-year = floor(index / 12);
+        root.view-month = Math.mod(index, 12) + 1;
+    }
+
+    // Moves the chosen date by `delta` days, at most a month's length either way.
+    function shift(delta: int) {
+        let d = root.day + delta;
+        if (d < 1) {
+            let m = root.month == 1 ? 12 : root.month - 1;
+            let y = root.month == 1 ? root.year - 1 : root.year;
+            root.set-date(y, m, d + CalendarMath.days-in-month(y, m));
+        } else if (d > CalendarMath.days-in-month(root.year, root.month)) {
+            let m = root.month == 12 ? 1 : root.month + 1;
+            let y = root.month == 12 ? root.year + 1 : root.year;
+            root.set-date(y, m, d - CalendarMath.days-in-month(root.year, root.month));
+        } else {
+            root.set-date(root.year, root.month, d);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-medium;
+        spacing: Tokens.spacing-small;
+
+        Text {
+            text: root.text;
+            color: root.foreground();
+            font-size: Tokens.font-size-normal;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            width: Tokens.mark-size;
+
+            Icon {
+                source: TablerIcons.calendar;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+                width: Tokens.mark-size;
+                height: Tokens.mark-size;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        // Sized explicitly, as TimePicker's is, so Slint does not move it over the field.
+        width: root.cell * 7 + Tokens.spacing-small * 2;
+        height: root.header-height + root.weekday-height + root.cell * 6
+            + Tokens.spacing-small * 4;
+
+        Raised {
+            width: 100%;
+            height: 100%;
+
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                        root.shift(event.text == Key.LeftArrow ? -1 : 1);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                        root.shift(event.text == Key.UpArrow ? -7 : 7);
+                        return accept;
+                    }
+                    if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                        root.step-month(event.text == Key.PageUp ? -1 : 1);
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == Key.Escape) {
+                        popup.close();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+
+            VerticalLayout {
+                padding: Tokens.spacing-small;
+                spacing: Tokens.spacing-small;
+
+                HorizontalLayout {
+                    height: root.header-height;
+
+                    MonthStep {
+                        width: root.cell;
+                        icon: TablerIcons.chevron-left;
+                        label: "Previous month";
+                        stepped => { root.step-month(-1); }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: [
+                            "January", "February", "March", "April", "May", "June", "July",
+                            "August", "September", "October", "November", "December",
+                        ][root.view-month - 1] + " " + root.view-year;
+                        color: Tokens.text-primary;
+                        font-size: Tokens.font-size-normal;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    MonthStep {
+                        width: root.cell;
+                        icon: TablerIcons.chevron-right;
+                        label: "Next month";
+                        stepped => { root.step-month(1); }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: root.weekday-height;
+
+                    for name in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]: Text {
+                        width: root.cell;
+                        text: name;
+                        color: Tokens.on(Ground.raised).text-secondary;
+                        font-size: Tokens.font-size-small;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: root.cell * 6;
+
+                    for i in 42: DayCell {
+                        property <int> number: i - root.first-weekday + 1;
+                        visible: self.number >= 1 && self.number <= root.view-days;
+                        x: Math.mod(i, 7) * root.cell;
+                        y: floor(i / 7) * root.cell;
+                        width: root.cell;
+                        height: root.cell;
+                        day: self.number;
+                        weekend: Math.mod(i, 7) >= 5;
+                        chosen: root.view-year == root.year && root.view-month == root.month
+                            && self.number == root.day;
+                        picked => {
+                            root.set-date(root.view-year, root.view-month, self.number);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
