@@ -2,12 +2,25 @@
 //!
 //! Stores cross-app metadata (`title`, `note`, `tags`, `added`) per URL. Collection
 //! hierarchy and ordering live separately in `bookmarks.tmt` (`bookmarks_tree`).
+//!
+//! A note is Tomet prose, held as content and written as a `|` run, one line of the note per
+//! line of the file:
+//!
+//! ```text
+//! "https://example.com/": (
+//!   title: Example
+//!   note: | First line.
+//!         | Second line.
+//!   added: 2026-12-18T06:00:00Z
+//! )
+//! ```
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 
 use cotomet::{Member, Scalar, Scope, Tuple, Value};
+use tomet_ast::{Block, Inline, Paragraph, Text};
 
 use nitium_core::input::{is_web_url, without_fragment};
 use crate::profile::Profile;
@@ -237,7 +250,7 @@ fn bookmark_to_tuple(bookmark: &Bookmark) -> Tuple {
         Value::Scalar(Scalar::Text(bookmark.title.clone())),
     ));
     if let Some(note) = bookmark.note.as_deref().and_then(normalize_note) {
-        pairs.push(("note".to_string(), Value::Scalar(Scalar::Text(note))));
+        pairs.push(("note".to_string(), Value::Blocks(note_content(&note))));
     }
     if !bookmark.tags.is_empty() {
         let tag_values = bookmark
@@ -263,7 +276,9 @@ fn bookmark_from_tuple(url: &str, tuple: &Tuple) -> Bookmark {
         .map_or_else(|| url.to_string(), |t| normalize_title(t, url));
     let note = tuple
         .get("note")
-        .and_then(Value::as_str)
+        .and_then(Value::as_blocks)
+        .map(note_text)
+        .as_deref()
         .and_then(normalize_note);
     let tags = tuple
         .get("tags")
@@ -298,6 +313,23 @@ fn normalize_title(title: &str, fallback_url: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// A note as content: its text read as Tomet prose. Text that is not Tomet (an unclosed `[`) is
+/// kept as one paragraph of plain text, which the printer escapes.
+fn note_content(note: &str) -> Vec<Block> {
+    match tomet_ast_parser::parse_document(note) {
+        Ok(doc) if doc.header.is_empty() && !doc.body.is_empty() => doc.body,
+        _ => vec![Block::Paragraph(Paragraph::new(
+            vec![Inline::Text(Text::new(note, Default::default()))],
+            Default::default(),
+        ))],
+    }
+}
+
+/// A note's content as the text a person edits: the Tomet prose it holds.
+fn note_text(content: &[Block]) -> String {
+    tomet_printer::content_to_tmt(content, &tomet_config::PrinterConfig::default())
 }
 
 fn normalize_note(note: &str) -> Option<String> {
@@ -489,10 +521,33 @@ mod tests {
         let pos_z = text.find("\"https://z.example/\"").expect("z entry");
         assert!(pos_a < pos_z, "entries should be sorted by URL:\n{text}");
         assert!(!text.contains('{'));
-        assert!(text.contains("note:"));
+        assert!(text.contains("note: | First note"));
         assert!(text.contains("tags:"));
 
         assert_eq!(Bookmarks::load(&profile), bookmarks);
+    }
+
+    #[test]
+    fn a_note_is_written_as_a_pipe_run_one_line_per_line() {
+        let profile = Profile::from_dir(scratch_dir("bookmarks-note-run"));
+        let mut bookmarks = Bookmarks::default();
+        bookmarks.add("https://a.example/", "Alpha", 0);
+        let note = "AI動画生成やばい。\nSecond line, with a ) and a `[x]`.\n\nA new paragraph.";
+        bookmarks.set_note("https://a.example/", Some(note));
+
+        bookmarks.save(&profile).expect("save");
+        let text = fs::read_to_string(profile.pages_path()).expect("read");
+        assert!(
+            text.contains(
+                "  note: | AI動画生成やばい。\n        | Second line, with a ) and a `[x]`.\n        |\n        | A new paragraph.\n"
+            ),
+            "{text}"
+        );
+        let loaded = Bookmarks::load(&profile);
+        assert_eq!(
+            loaded.get("https://a.example/").unwrap().note.as_deref(),
+            Some(note)
+        );
     }
 
     #[test]
