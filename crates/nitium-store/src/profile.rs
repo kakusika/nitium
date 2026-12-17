@@ -68,8 +68,18 @@ impl Profile {
         self.dir.join("menus.ctmt")
     }
 
-    /// The user's alarms (`alarms.ctmt`, Cotomet format).
-    pub fn alarms_path(&self) -> PathBuf {
+    /// The user's alarms, one Tomet file per alarm (`alarms/<id>.tmt`).
+    pub fn alarms_dir(&self) -> PathBuf {
+        self.dir.join("alarms")
+    }
+
+    pub fn alarm_path(&self, id: &str) -> PathBuf {
+        self.alarms_dir().join(format!("{id}.tmt"))
+    }
+
+    /// Where alarms were kept before they became one file each (`alarms.ctmt`, read once to
+    /// migrate).
+    pub fn legacy_alarms_path(&self) -> PathBuf {
         self.dir.join("alarms.ctmt")
     }
 
@@ -131,7 +141,10 @@ mod tests {
         let profile = Profile::from_dir("/data/nitium");
         assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.ctmt"));
         assert_eq!(profile.pages_path(), Path::new("/data/nitium/pages.ctmt"));
-        assert_eq!(profile.alarms_path(), Path::new("/data/nitium/alarms.ctmt"));
+        assert_eq!(
+            profile.alarm_path("a1"),
+            Path::new("/data/nitium/alarms/a1.tmt")
+        );
         assert_eq!(
             profile.bookmarks_tree_path(),
             Path::new("/data/nitium/bookmarks.tmt")

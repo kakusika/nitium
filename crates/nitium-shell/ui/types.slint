@@ -208,6 +208,8 @@ export struct AlarmItem {
     time: string,
     /// `"Once"`, `"Weekdays"`, `"Mon, Wed, Fri"`, ...
     repeat-summary: string,
+    /// First line of the alarm's note (empty when it has none).
+    note-preview: string,
     enabled: bool,
     snoozed: bool,
     /// When it rings next (`"Tomorrow 07:00 · in 9h 2m"`), empty when switched off.
@@ -219,4 +221,6 @@ export struct RingingAlarmItem {
     id: string,
     label: string,
     time: string,
+    /// The alarm's note, in full.
+    note: string,
 }

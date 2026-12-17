@@ -51,6 +51,15 @@ component RingingAlarmCard inherits Raised {
             }
         }
 
+        if root.item.note != "": Text {
+            text: root.item.note;
+            color: Tokens.text-primary;
+            font-size: Tokens.font-size-normal;
+            wrap: word-wrap;
+            max-height: 120px;
+            overflow: elide;
+        }
+
         HorizontalLayout {
             spacing: Tokens.spacing-small;
             alignment: end;

@@ -126,7 +126,11 @@ fn append_chime(player: &Player) {
 fn show_notification(alarm: &RingingAlarm) -> mpsc::Sender<()> {
     let (withdraw, withdrawn) = mpsc::channel::<()>();
     let summary = format!("Alarm · {}", alarm.time);
-    let body = alarm.label.clone();
+    let body = if alarm.note.trim().is_empty() {
+        alarm.label.clone()
+    } else {
+        format!("{}\n{}", alarm.label, alarm.note.trim())
+    };
     let spawned = thread::Builder::new()
         .name("nitium-alarm-notification".into())
         .spawn(move || {

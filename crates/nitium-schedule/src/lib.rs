@@ -166,6 +166,8 @@ impl Weekdays {
 pub struct Alarm {
     pub id: String,
     pub label: String,
+    /// Free text kept with the alarm (shown when it rings).
+    pub note: String,
     pub time: TimeOfDay,
     pub repeat: Weekdays,
     pub enabled: bool,
@@ -182,6 +184,7 @@ impl Alarm {
         Self {
             id: id.into(),
             label: String::new(),
+            note: String::new(),
             time,
             repeat: Weekdays::NONE,
             enabled: true,
@@ -198,6 +201,16 @@ impl Alarm {
     pub fn display_label(&self) -> &str {
         let trimmed = self.label.trim();
         if trimmed.is_empty() { "Alarm" } else { trimmed }
+    }
+
+    /// The first non-empty line of the note, shortened for one-line previews.
+    pub fn note_preview(&self) -> String {
+        let line = self.note.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        if line.chars().count() > 80 {
+            format!("{}…", line.chars().take(80).collect::<String>())
+        } else {
+            line.to_string()
+        }
     }
 
     /// The instant (Unix seconds) this alarm rings next, if any.

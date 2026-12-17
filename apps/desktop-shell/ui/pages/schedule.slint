@@ -5,6 +5,7 @@ import {
     IconButton,
     NumberInput,
     Section,
+    TextArea,
     TextField,
     ToggleSwitch,
     Wash,
@@ -18,7 +19,7 @@ component AlarmRow inherits Wash {
     in property <AlarmItem> item;
 
     ground: Ground.surface;
-    height: 64px;
+    height: root.item.note-preview != "" ? 80px : 64px;
     border-radius: Tokens.corner-radius;
     highlighted: touch.has-hover;
 
@@ -60,6 +61,14 @@ component AlarmRow inherits Wash {
                     : (root.item.next-ring != "" ? root.item.next-ring : "Off");
                 color: root.item.snoozed ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
                 font-size: Tokens.font-size-small;
+                overflow: elide;
+            }
+
+            if root.item.note-preview != "": Text {
+                text: root.item.note-preview;
+                color: Tokens.on(Ground.surface).text-secondary;
+                font-size: Tokens.font-size-small;
+                font-italic: true;
                 overflow: elide;
             }
         }
@@ -127,6 +136,12 @@ component AlarmEditor inherits Section {
             text <=> ScheduleLogic.editor-label;
             placeholder-text: "Label (optional)";
             accepted => { ScheduleLogic.save-alarm(); }
+        }
+
+        TextArea {
+            height: 96px;
+            text <=> ScheduleLogic.editor-note;
+            placeholder-text: "Note (optional): shown when the alarm rings";
         }
 
         HorizontalLayout {

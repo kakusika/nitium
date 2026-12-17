@@ -34,6 +34,8 @@ pub struct RingingAlarm {
     pub label: String,
     /// The alarm's time of day (`"07:00"`).
     pub time: String,
+    /// The alarm's note (empty when it has none).
+    pub note: String,
 }
 
 /// Receives every alarm ringing now whenever that set changes (empty: all stopped).
@@ -110,6 +112,7 @@ impl AlarmCenter {
                         id: alarm.id.clone(),
                         label: alarm.display_label().to_string(),
                         time: alarm.time.to_string(),
+                        note: alarm.note.clone(),
                     },
                     now,
                 ));
@@ -175,17 +178,27 @@ impl AlarmCenter {
     }
 
     /// Creates an alarm (`id == None`) or edits an existing one. Either way it is switched on.
-    pub(crate) fn upsert(&self, id: Option<&str>, label: &str, time: TimeOfDay, repeat: Weekdays) {
+    pub(crate) fn upsert(
+        &self,
+        id: Option<&str>,
+        label: &str,
+        note: &str,
+        time: TimeOfDay,
+        repeat: Weekdays,
+    ) {
         let label = label.trim().to_string();
+        let note = note.trim_end().to_string();
         self.mutate(|alarms, now| match id.and_then(|id| alarms.get_mut(id)) {
             Some(alarm) => {
                 alarm.label = label;
+                alarm.note = note;
                 alarm.reschedule(time, repeat, now);
             }
             None => {
                 let id = generate_id(now, |candidate| alarms.contains(candidate));
                 let mut alarm = Alarm::new(id, time, now);
                 alarm.label = label;
+                alarm.note = note;
                 alarm.repeat = repeat;
                 alarms.insert(alarm);
             }
@@ -253,6 +266,7 @@ impl BrowserApp {
                 label: alarm.display_label().into(),
                 time: alarm.time.to_string().into(),
                 repeat_summary: alarm.repeat.summary().into(),
+                note_preview: alarm.note_preview().into(),
                 enabled: alarm.enabled,
                 snoozed: alarm.snoozed_until.is_some(),
                 next_ring: alarm
@@ -275,6 +289,7 @@ impl BrowserApp {
                 id: alarm.id.into(),
                 label: alarm.label.into(),
                 time: alarm.time.into(),
+                note: alarm.note.into(),
             })
             .collect();
         ui.set_alarms(ModelRc::new(VecModel::from(items)));
@@ -290,22 +305,36 @@ impl BrowserApp {
     }
 
     pub(super) fn new_alarm(&self) {
-        self.open_alarm_editor("", "", TimeOfDay::new(7, 0).expect("valid time"), Weekdays::NONE);
+        self.open_alarm_editor(
+            "",
+            "",
+            "",
+            TimeOfDay::new(7, 0).expect("valid time"),
+            Weekdays::NONE,
+        );
     }
 
     pub(super) fn edit_alarm(&self, id: &str) {
         let alarm = self.schedule.alarms().get(id).cloned();
         if let Some(alarm) = alarm {
-            self.open_alarm_editor(&alarm.id, &alarm.label, alarm.time, alarm.repeat);
+            self.open_alarm_editor(&alarm.id, &alarm.label, &alarm.note, alarm.time, alarm.repeat);
         }
     }
 
-    fn open_alarm_editor(&self, id: &str, label: &str, time: TimeOfDay, repeat: Weekdays) {
+    fn open_alarm_editor(
+        &self,
+        id: &str,
+        label: &str,
+        note: &str,
+        time: TimeOfDay,
+        repeat: Weekdays,
+    ) {
         let Some(ui) = self.schedule_ui() else {
             return;
         };
         ui.set_editor_id(id.into());
         ui.set_editor_label(label.into());
+        ui.set_editor_note(note.into());
         ui.set_editor_hour(f32::from(time.hour()));
         ui.set_editor_minute(f32::from(time.minute()));
         set_editor_days(&ui, repeat);
@@ -348,8 +377,13 @@ impl BrowserApp {
         let id = ui.get_editor_id();
         let id = (!id.is_empty()).then_some(id.as_str());
         ui.set_editor_open(false);
-        self.schedule
-            .upsert(id, ui.get_editor_label().as_str(), time, editor_days(&ui));
+        self.schedule.upsert(
+            id,
+            ui.get_editor_label().as_str(),
+            ui.get_editor_note().as_str(),
+            time,
+            editor_days(&ui),
+        );
     }
 
     pub(super) fn cancel_alarm_edit(&self) {
