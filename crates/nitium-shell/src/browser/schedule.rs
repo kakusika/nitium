@@ -38,8 +38,33 @@ pub struct RingingAlarm {
     pub note: String,
 }
 
-/// Receives every alarm ringing now whenever that set changes (empty: all stopped).
-pub type AlarmsRingingFn = dyn Fn(&[RingingAlarm]);
+/// Receives every alarm ringing now whenever that set changes (empty: all stopped), with a
+/// handle that stops or snoozes them from outside a window (an OS notification's buttons).
+pub type AlarmsRingingFn = dyn Fn(&[RingingAlarm], &AlarmControl);
+
+/// Stops or snoozes ringing alarms on behalf of the host, exactly like the in-app buttons.
+/// Use it on the UI thread; it does nothing once the browser has shut down.
+#[derive(Clone)]
+pub struct AlarmControl {
+    center: Weak<AlarmCenter>,
+}
+
+impl AlarmControl {
+    /// Stops the ringing alarm `id`.
+    pub fn stop(&self, id: &str) {
+        if let Some(center) = self.center.upgrade() {
+            center.stop(id);
+        }
+    }
+
+    /// Stops the ringing alarm `id` and rings it again after
+    /// [`SNOOZE_SECS`](nitium_schedule::SNOOZE_SECS).
+    pub fn snooze(&self, id: &str) {
+        if let Some(center) = self.center.upgrade() {
+            center.snooze(id);
+        }
+    }
+}
 
 /// The process-wide alarm state shared by every window.
 pub(crate) struct AlarmCenter {
@@ -155,7 +180,10 @@ impl AlarmCenter {
     }
 
     fn announce_ringing(&self) {
-        (self.announce)(&self.ringing_alarms());
+        let control = AlarmControl {
+            center: self.weak_self.clone(),
+        };
+        (self.announce)(&self.ringing_alarms(), &control);
     }
 
     fn refresh_windows(&self) {

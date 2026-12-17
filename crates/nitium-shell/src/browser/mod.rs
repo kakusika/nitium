@@ -59,7 +59,7 @@ use self::controls::Popup;
 use self::downloads::DownloadManager;
 use self::image_viewer::ImageViewerState;
 use self::schedule::AlarmCenter;
-pub use self::schedule::{AlarmsRingingFn, RingingAlarm};
+pub use self::schedule::{AlarmControl, AlarmsRingingFn, RingingAlarm};
 use self::shared::SharedWorkspaceTabs;
 
 pub(super) const MAX_SUGGESTIONS: usize = 8;
@@ -153,7 +153,7 @@ impl BrowserHost {
             open_new_window: Rc::new(|_| {}),
             open_new_window_with_tab: Rc::new(|_, _| {}),
             on_engine_ready: Rc::new(|| {}),
-            alarms_ringing: Rc::new(|_| {}),
+            alarms_ringing: Rc::new(|_, _| {}),
         }
     }
 
@@ -250,7 +250,10 @@ impl BrowserHost {
     }
 
     /// Sounds and notifies ringing alarms with `ringing` (see [`Self::alarms_ringing`]).
-    pub fn on_alarms_ringing(mut self, ringing: impl Fn(&[RingingAlarm]) + 'static) -> Self {
+    pub fn on_alarms_ringing(
+        mut self,
+        ringing: impl Fn(&[RingingAlarm], &AlarmControl) + 'static,
+    ) -> Self {
         self.alarms_ringing = Rc::new(ringing);
         self
     }

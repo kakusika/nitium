@@ -101,12 +101,15 @@ anyhow = "1.0"
 adblock = "0.13.7"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 argon2 = "0.5"
+# Alarm notifications: wait for a button or a withdrawal, whichever comes first.
+async-channel = "2"
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 directories = "6.0"
 dirs = "5.0"
 dpi = "0.1"
 euclid = "0.22"
+futures-lite = "2"
 hkdf = "0.12"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = [
@@ -149,6 +152,8 @@ uuid = { version = "1", features = ["v4"] }
 windows = "0.62"
 winit = "0.30"
 wio = "0.2"
+# Alarm notification buttons on Linux (the same zbus and runtime notify-rust uses).
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [profile.dev.package."*"]

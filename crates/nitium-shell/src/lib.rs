@@ -11,7 +11,8 @@ use nitium_webview::EngineFactory;
 
 slint::include_modules!();
 
-pub use browser::{BrowserApp, BrowserHost, RingingAlarm};
+pub use browser::{AlarmControl, BrowserApp, BrowserHost, RingingAlarm};
+pub use nitium_schedule::SNOOZE_SECS;
 
 /// Window-level focus and dialog hooks implemented by every Slint shell (`AppWindow`).
 pub trait ShellWindow: slint::ComponentHandle + 'static {

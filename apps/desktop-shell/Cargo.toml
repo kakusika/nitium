@@ -17,11 +17,16 @@ origiri-windows = { workspace = true, features = ["backdrop"] }
 
 #= Crates.io
 arboard = { workspace = true }
+async-channel = { workspace = true }
+futures-lite = { workspace = true }
 log = { workspace = true }
 notify-rust = { workspace = true }
 rfd = { workspace = true }
 rodio = { workspace = true }
 slint = { workspace = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = { workspace = true }
 
 [build-dependencies]
 origiri-build = { workspace = true }
