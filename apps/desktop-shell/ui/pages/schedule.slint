@@ -3,7 +3,6 @@ import {
     ButtonEmphasis,
     Chip,
     IconButton,
-    NumberInput,
     Section,
     TextArea,
     TextField,
@@ -12,6 +11,7 @@ import {
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
 import { Tokens, Ground, ScheduleLogic, AlarmItem } from "@nitium_shell";
+import { TimePicker } from "../widgets/time_picker.slint";
 
 /// One alarm: its time, label, repeat days and next ring, with an on/off switch.
 /// A click opens it in the editor.
@@ -105,30 +105,13 @@ component AlarmEditor inherits Section {
         spacing: Tokens.spacing-medium;
 
         HorizontalLayout {
-            spacing: Tokens.spacing-small;
             alignment: start;
 
-            NumberInput {
-                width: 96px;
-                label: "Hour";
-                minimum: 0;
-                maximum: 23;
-                value <=> ScheduleLogic.editor-hour;
-            }
-
-            Text {
-                text: ":";
-                color: Tokens.text-primary;
-                font-size: Tokens.font-size-large;
-                vertical-alignment: center;
-            }
-
-            NumberInput {
-                width: 96px;
-                label: "Minute";
-                minimum: 0;
-                maximum: 59;
-                value <=> ScheduleLogic.editor-minute;
+            TimePicker {
+                label: "Alarm time";
+                hour <=> ScheduleLogic.editor-hour;
+                minute <=> ScheduleLogic.editor-minute;
+                minute-step: 5;
             }
         }
 

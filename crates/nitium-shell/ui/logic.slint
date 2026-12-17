@@ -349,8 +349,8 @@ export global ScheduleLogic {
     in-out property <string> editor-label: "";
     /// Free text kept with the alarm and shown when it rings.
     in-out property <string> editor-note: "";
-    in-out property <float> editor-hour: 7;
-    in-out property <float> editor-minute: 0;
+    in-out property <int> editor-hour: 7;
+    in-out property <int> editor-minute: 0;
     /// Repeat days, Monday first; all false rings once.
     in property <[bool]> editor-days: [false, false, false, false, false, false, false];
     callback new-alarm();

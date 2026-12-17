@@ -363,8 +363,8 @@ impl BrowserApp {
         ui.set_editor_id(id.into());
         ui.set_editor_label(label.into());
         ui.set_editor_note(note.into());
-        ui.set_editor_hour(f32::from(time.hour()));
-        ui.set_editor_minute(f32::from(time.minute()));
+        ui.set_editor_hour(i32::from(time.hour()));
+        ui.set_editor_minute(i32::from(time.minute()));
         set_editor_days(&ui, repeat);
         ui.set_editor_open(true);
     }
@@ -397,8 +397,8 @@ impl BrowserApp {
         let Some(ui) = self.schedule_ui() else {
             return;
         };
-        let hour = ui.get_editor_hour().round().clamp(0.0, 23.0) as u8;
-        let minute = ui.get_editor_minute().round().clamp(0.0, 59.0) as u8;
+        let hour = ui.get_editor_hour().clamp(0, 23) as u8;
+        let minute = ui.get_editor_minute().clamp(0, 59) as u8;
         let Some(time) = TimeOfDay::new(hour, minute) else {
             return;
         };

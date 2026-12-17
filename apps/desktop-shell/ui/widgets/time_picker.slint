@@ -1,0 +1,224 @@
+// TimePicker: a 24-hour time of day (hour and minute), the field the alarm editor uses.
+//
+// Written against Origiri only (tokens, paint, assembly, icons) so it can move into
+// `@origiri/widgets` once it has settled.
+
+import { Tokens, Ground } from "@origiri/tokens.slint";
+import { PressableFace } from "@origiri/assembly/pressable_face.slint";
+import { Raised } from "@origiri/paint/raised.slint";
+import { Wash } from "@origiri/paint/wash.slint";
+import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
+
+// One scrolling column of the popup: `count` values, `0, step, 2 × step, …`, the chosen one
+// selected. `active` marks the column the arrow keys change.
+component TimeColumn inherits Flickable {
+    in property <int> count;
+    in property <int> step: 1;
+    in property <int> value;
+    in property <bool> active;
+    in property <length> row-height: 28px;
+    callback picked(int);
+
+    content-height: root.count * root.row-height;
+
+    // Scrolls the chosen value to the middle of the column (or as near as the ends allow).
+    public function reveal() {
+        let index = floor(root.value / max(1, root.step));
+        root.content-y = -max(0px, min(
+            index * root.row-height - (root.height - root.row-height) / 2,
+            root.content-height - root.height));
+    }
+
+    init => { root.reveal(); }
+
+    Rectangle {
+        width: root.width;
+        height: root.content-height;
+        border-radius: Tokens.corner-radius;
+        background: root.active ? Tokens.on(Ground.raised).hover : transparent;
+    }
+
+    for i in root.count: Wash {
+        y: i * root.row-height;
+        width: root.width;
+        height: root.row-height;
+        ground: Ground.raised;
+        selected: i * root.step == root.value;
+        highlighted: touch.has-hover;
+
+        Text {
+            text: (i * root.step < 10 ? "0" : "") + (i * root.step);
+            color: Tokens.text-primary;
+            font-size: Tokens.font-size-normal;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(i * root.step); }
+        }
+    }
+}
+
+// A 24-hour time of day: a field showing `HH:MM` that opens a popup with an hour column and
+// a minute column. A click (or Space, Return or Down) opens it; a picked value applies at
+// once; picking a minute closes it. In the popup Up / Down change the active column, Left /
+// Right switch columns, Return / Escape close it. `minute-step` sets which minutes the
+// column offers (5: 00, 05, …, 55).
+export component TimePicker inherits PressableFace {
+    in-out property <int> hour: 0;
+    in-out property <int> minute: 0;
+    in property <int> minute-step: 1;
+    in property <string> label: "Time";
+    // Every change the user makes, with the new time.
+    callback edited(int /* hour */, int /* minute */);
+
+    property <string> text: (root.hour < 10 ? "0" : "") + root.hour + ":"
+        + (root.minute < 10 ? "0" : "") + root.minute;
+    property <int> step: max(1, root.minute-step);
+    // The column the arrow keys change in the popup: 0 hours, 1 minutes.
+    property <int> active-column: 0;
+    property <length> row-height: 28px;
+    property <int> visible-rows: 7;
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.text;
+    accessible-expandable: true;
+
+    height: Tokens.control-height;
+    width: 96px;
+
+    clicked => { root.open(); }
+    key-pressed(event) => {
+        if (event.text == Key.DownArrow) {
+            root.open();
+            return accept;
+        }
+        reject
+    }
+
+    // Opens the popup.
+    public function open() {
+        root.active-column = 0;
+        popup.show();
+    }
+
+    function set-hour(h: int) {
+        if (h != root.hour) {
+            root.hour = h;
+            root.edited(root.hour, root.minute);
+        }
+    }
+
+    function set-minute(m: int) {
+        if (m != root.minute) {
+            root.minute = m;
+            root.edited(root.hour, root.minute);
+        }
+    }
+
+    // Moves the active column up (-1) or down (1) one row, wrapping.
+    function move(direction: int) {
+        if (root.active-column == 0) {
+            root.set-hour(Math.mod(root.hour + direction, 24));
+        } else {
+            let index = direction > 0
+                ? floor(root.minute / root.step) + 1
+                : ceil(root.minute / root.step) - 1;
+            root.set-minute(Math.mod(index * root.step, 60));
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-medium;
+        spacing: Tokens.spacing-small;
+
+        Text {
+            text: root.text;
+            color: root.foreground();
+            font-size: Tokens.font-size-normal;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            width: Tokens.mark-size;
+
+            Icon {
+                source: TablerIcons.clock;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+                width: Tokens.mark-size;
+                height: Tokens.mark-size;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        // Sized explicitly: left to itself the popup takes the preferred height of its
+        // content, which includes the columns' full scroll height, and Slint then pushes the
+        // oversized popup up over the field to keep it inside the window.
+        width: 52px * 2 + Tokens.spacing-small * 3;
+        height: root.row-height * root.visible-rows + Tokens.spacing-small * 2;
+
+        Raised {
+            width: 100%;
+            height: 100%;
+
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                        root.move(event.text == Key.UpArrow ? -1 : 1);
+                        hours.reveal();
+                        minutes.reveal();
+                        return accept;
+                    }
+                    if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                        root.active-column = event.text == Key.LeftArrow ? 0 : 1;
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == Key.Escape) {
+                        popup.close();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+
+            HorizontalLayout {
+                padding: Tokens.spacing-small;
+                spacing: Tokens.spacing-small;
+
+                hours := TimeColumn {
+                    width: 52px;
+                    count: 24;
+                    value: root.hour;
+                    active: root.active-column == 0;
+                    row-height: root.row-height;
+                    picked(h) => {
+                        root.active-column = 0;
+                        root.set-hour(h);
+                    }
+                }
+
+                minutes := TimeColumn {
+                    width: 52px;
+                    count: ceil(60 / root.step);
+                    step: root.step;
+                    value: root.minute;
+                    active: root.active-column == 1;
+                    row-height: root.row-height;
+                    picked(m) => {
+                        root.set-minute(m);
+                        popup.close();
+                    }
+                }
+            }
+        }
+    }
+}
