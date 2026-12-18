@@ -57,6 +57,7 @@ tomet-config = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-printer = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-spelling = { git = "https://github.com/tomet-lang/tomet.git" }
 tomet-style = { git = "https://github.com/tomet-lang/tomet.git" }
+tomet-type = { git = "https://github.com/tomet-lang/tomet.git" }
 
 # --- Servo & Webview ---
 # `aws-lc-rs` (a `default` feature) is left out: TLS runs on rustls' `ring` provider,

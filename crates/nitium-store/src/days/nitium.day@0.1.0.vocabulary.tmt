@@ -1,0 +1,46 @@
+::kind(vocabulary)
+::vocabulary(nitium.day, version: "0.1.0")
+
+::element(
+  event: (
+    placement: block
+    about: | 予定一つ。鳴らすアラームも、ここに書く。内容は予定のメモ。
+    args: (
+      at: (
+        type: time
+        positional: true
+        required: true
+        about: | 始まる時刻。
+      )
+      until: (
+        type: time
+        about: | 終わる時刻。
+      )
+      title: (
+        type: string
+        about: | 予定の名前。
+      )
+      alarm: (
+        type: duration
+        about: | 始まる時刻のどれだけ前に鳴らすか。`0m` で始まる時刻ちょうど。書かなければ鳴らない。
+      )
+      repeat: (
+        type: list(string)
+        about: | 繰り返す曜日（`mon` `tue` `wed` `thu` `fri` `sat` `sun`）。`recurring.tmt` にだけ書く。
+      )
+    )
+    content: (allow: any)
+  )
+  skip: (
+    placement: block
+    about: | 繰り返す予定を、この日だけ休む。
+    args: (
+      id: (
+        type: string
+        positional: true
+        required: true
+        about: | 休む予定の id。
+      )
+    )
+  )
+)

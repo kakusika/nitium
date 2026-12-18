@@ -20,7 +20,6 @@ use std::fs;
 use std::io;
 
 use cotomet::{Member, Scalar, Scope, Tuple, Value};
-use tomet_ast::{Block, Inline, Paragraph, Text};
 
 use nitium_core::input::{is_web_url, without_fragment};
 use crate::profile::Profile;
@@ -250,7 +249,10 @@ fn bookmark_to_tuple(bookmark: &Bookmark) -> Tuple {
         Value::Scalar(Scalar::Text(bookmark.title.clone())),
     ));
     if let Some(note) = bookmark.note.as_deref().and_then(normalize_note) {
-        pairs.push(("note".to_string(), Value::Blocks(note_content(&note))));
+        pairs.push((
+            "note".to_string(),
+            Value::Blocks(crate::prose::content_of(&note)),
+        ));
     }
     if !bookmark.tags.is_empty() {
         let tag_values = bookmark
@@ -277,7 +279,7 @@ fn bookmark_from_tuple(url: &str, tuple: &Tuple) -> Bookmark {
     let note = tuple
         .get("note")
         .and_then(Value::as_blocks)
-        .map(note_text)
+        .map(crate::prose::text_of)
         .as_deref()
         .and_then(normalize_note);
     let tags = tuple
@@ -313,23 +315,6 @@ fn normalize_title(title: &str, fallback_url: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-/// A note as content: its text read as Tomet prose. Text that is not Tomet (an unclosed `[`) is
-/// kept as one paragraph of plain text, which the printer escapes.
-fn note_content(note: &str) -> Vec<Block> {
-    match tomet_ast_parser::parse_document(note) {
-        Ok(doc) if doc.header.is_empty() && !doc.body.is_empty() => doc.body,
-        _ => vec![Block::Paragraph(Paragraph::new(
-            vec![Inline::Text(Text::new(note, Default::default()))],
-            Default::default(),
-        ))],
-    }
-}
-
-/// A note's content as the text a person edits: the Tomet prose it holds.
-fn note_text(content: &[Block]) -> String {
-    tomet_printer::content_to_tmt(content, &tomet_config::PrinterConfig::default())
 }
 
 fn normalize_note(note: &str) -> Option<String> {

@@ -68,19 +68,26 @@ impl Profile {
         self.dir.join("menus.ctmt")
     }
 
-    /// The user's alarms, one Tomet file per alarm (`alarms/<id>.tmt`).
-    pub fn alarms_dir(&self) -> PathBuf {
-        self.dir.join("alarms")
+    /// The schedule: one Tomet file per day (`days/YYYY-MM-DD.tmt`), the recurring events, and
+    /// what ringing has handled. The folder is a Tomet vault of its own, so `tomet check` and
+    /// `tomet format` work on it.
+    pub fn days_dir(&self) -> PathBuf {
+        self.dir.join("days")
     }
 
-    pub fn alarm_path(&self, id: &str) -> PathBuf {
-        self.alarms_dir().join(format!("{id}.tmt"))
+    /// One day's events and notes (`days/2026-12-18.tmt`).
+    pub fn day_path(&self, date: nitium_schedule::Date) -> PathBuf {
+        self.days_dir().join(format!("{date}.tmt"))
     }
 
-    /// Where alarms were kept before they became one file each (`alarms.ctmt`, read once to
-    /// migrate).
-    pub fn legacy_alarms_path(&self) -> PathBuf {
-        self.dir.join("alarms.ctmt")
+    /// The events that repeat on weekdays (`days/recurring.tmt`).
+    pub fn recurring_path(&self) -> PathBuf {
+        self.days_dir().join("recurring.tmt")
+    }
+
+    /// What ringing has handled: when it last checked, and the snoozes (`days/state.ctmt`).
+    pub fn ring_state_path(&self) -> PathBuf {
+        self.days_dir().join("state.ctmt")
     }
 
     /// URL-keyed cross-app metadata dictionary (`title`, `note`, `tags`, `added`).
@@ -142,8 +149,12 @@ mod tests {
         assert_eq!(profile.settings_path(), Path::new("/data/nitium/settings.ctmt"));
         assert_eq!(profile.pages_path(), Path::new("/data/nitium/pages.ctmt"));
         assert_eq!(
-            profile.alarm_path("a1"),
-            Path::new("/data/nitium/alarms/a1.tmt")
+            profile.day_path(nitium_schedule::Date::constant(2026, 12, 18)),
+            Path::new("/data/nitium/days/2026-12-18.tmt")
+        );
+        assert_eq!(
+            profile.recurring_path(),
+            Path::new("/data/nitium/days/recurring.tmt")
         );
         assert_eq!(
             profile.bookmarks_tree_path(),

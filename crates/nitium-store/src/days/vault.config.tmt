@@ -1,0 +1,7 @@
+::kind(config)
+::vocabulary(
+  @file(nitium.day@0.1.0.vocabulary.tmt)
+)
+::format(
+  element: (event: (style: (content: pipe)))
+)

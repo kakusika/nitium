@@ -1,6 +1,6 @@
-import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption, AlarmItem, RingingAlarmItem } from "types.slint";
+import { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption, EventItem, ScheduleDay, RecurringItem, LeadOption, RingingAlarmItem } from "types.slint";
 
-export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption, AlarmItem, RingingAlarmItem }
+export { TabInfo, WorkspaceInfo, SidebarPinnedRow, SuggestionInfo, BookmarkItem, BookmarkCollectionRow, BookmarkWorkspaceRow, BookmarkTagRow, HistoryItem, DownloadItem, NoteItem, MenuRow, MenuEditorItem, MenuCommandOption, PasswordItem, ExifEntry, StartSiteItem, LivePageItem, BookmarkBarItem, BookmarkBarSourceOption, EventItem, ScheduleDay, RecurringItem, LeadOption, RingingAlarmItem }
 
 /// Core browser chrome state (tabs, workspaces, address bar, navigation, find, zoom)
 /// and user intents raised by the UI.
@@ -337,34 +337,53 @@ export global LibraryLogic {
 
 /// Schedule page (`nitium://schedule`) alarms, the alarm editor, and ringing alarms.
 export global ScheduleLogic {
-    in property <[AlarmItem]> alarms;
-    /// Next alarm across all alarms (`"Tomorrow 07:00 · in 9h 2m"`), empty when none is set.
+    /// The coming week, today first.
+    in property <[ScheduleDay]> days;
+    in property <[RecurringItem]> recurring;
+    /// The next alarm (`"Tomorrow 07:00 · in 9h 2m · Wake up"`), empty when none is set.
     in property <string> next-alarm;
-    callback toggle-alarm(string, bool);
-    callback delete-alarm(string);
+    /// Opens the editor for a new event on `date` (`""`: today).
+    callback new-event(string /* date */);
+    callback edit-event(string /* key */);
+    callback toggle-alarm(string /* key */, bool);
+    /// Deletes an event, or skips a recurring event on that day.
+    callback delete-event(string /* key */);
+    callback edit-recurring(string /* id */);
+    callback toggle-recurring-alarm(string /* id */, bool);
+    callback delete-recurring(string /* id */);
 
-    // Alarm editor (one per window). `editor-id == ""` creates a new alarm.
+    // Event editor (one per window). `editor-key == ""` creates a new event.
     in-out property <bool> editor-open: false;
-    in-out property <string> editor-id: "";
-    in-out property <string> editor-label: "";
-    /// Free text kept with the alarm and shown when it rings.
-    in-out property <string> editor-note: "";
-    in-out property <int> editor-hour: 7;
+    in-out property <string> editor-key: "";
+    in-out property <int> editor-year: 2026;
+    in-out property <int> editor-month: 1;
+    in-out property <int> editor-day: 1;
+    in-out property <int> editor-hour: 9;
     in-out property <int> editor-minute: 0;
-    /// Repeat days, Monday first; all false rings once.
+    in-out property <bool> editor-has-until: false;
+    in-out property <int> editor-until-hour: 10;
+    in-out property <int> editor-until-minute: 0;
+    in-out property <string> editor-title: "";
+    /// Free text kept with the event and shown when its alarm rings.
+    in-out property <string> editor-note: "";
+    in-out property <bool> editor-alarm: false;
+    /// How long before the start the alarm rings, in seconds.
+    in-out property <int> editor-lead: 0;
+    in property <[LeadOption]> lead-options;
+    /// Repeat days, Monday first; all false is one day (`editor-year/month/day`).
     in property <[bool]> editor-days: [false, false, false, false, false, false, false];
-    callback new-alarm();
-    callback edit-alarm(string);
+    /// Why the last save failed (a day file that cannot be read), empty otherwise.
+    in property <string> editor-error: "";
     callback toggle-editor-day(int);
-    /// Sets the repeat days to a preset: `"once"`, `"weekdays"`, `"weekends"`, `"every-day"`.
+    /// Sets the repeat days to a preset: `"none"`, `"weekdays"`, `"weekends"`, `"every-day"`.
     callback set-editor-days(string);
-    callback save-alarm();
-    callback cancel-alarm-edit();
+    callback save-event();
+    callback cancel-event-edit();
 
     // Alarms ringing now, shown over every window.
     in property <[RingingAlarmItem]> ringing;
-    callback stop-alarm(string);
-    callback snooze-alarm(string);
+    callback stop-alarm(string /* key */);
+    callback snooze-alarm(string /* key */);
 }
 
 /// Built-in Bitwarden / Vaultwarden password manager state and callbacks.

@@ -9,3 +9,4 @@ publish.workspace = true
 
 [dependencies]
 jiff = { workspace = true }
+tomet-type = { workspace = true }

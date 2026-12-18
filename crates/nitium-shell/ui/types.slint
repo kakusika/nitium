@@ -201,26 +201,61 @@ export struct BookmarkBarSourceOption {
     label: string,
 }
 
-/// One alarm on the schedule page (`nitium://schedule`).
-export struct AlarmItem {
-    id: string,
-    label: string,
+/// One event on one day of the schedule page (`nitium://schedule`).
+export struct EventItem {
+    /// The occurrence: `"2026-12-18/<id>"`.
+    key: string,
+    /// `"07:00"` or `"13:00–14:30"`.
     time: string,
-    /// `"Once"`, `"Weekdays"`, `"Mon, Wed, Fri"`, ...
-    repeat-summary: string,
-    /// First line of the alarm's note (empty when it has none).
+    title: string,
+    /// First line of the event's note (empty when it has none).
     note-preview: string,
-    enabled: bool,
+    alarm: bool,
+    /// `"At start"`, `"10m before"`; empty without an alarm.
+    alarm-label: string,
+    /// Whether it comes from a recurring event (deleting it skips this day).
+    recurring: bool,
+    /// Whether it has started already.
+    past: bool,
     snoozed: bool,
-    /// When it rings next (`"Tomorrow 07:00 · in 9h 2m"`), empty when switched off.
-    next-ring: string,
+}
+
+/// One day of the schedule page: its label and events.
+export struct ScheduleDay {
+    /// `"2026-12-18"`.
+    date: string,
+    /// `"Today · Fri 12/18"`, `"Mon 12/21"`.
+    label: string,
+    events: [EventItem],
+}
+
+/// One recurring event on the schedule page.
+export struct RecurringItem {
+    id: string,
+    time: string,
+    title: string,
+    /// `"Weekdays"`, `"Mon, Wed, Fri"`, ...
+    repeat-summary: string,
+    note-preview: string,
+    alarm: bool,
+    alarm-label: string,
+}
+
+/// One choice of how long before an event its alarm rings.
+export struct LeadOption {
+    secs: int,
+    /// `"At start"`, `"10m"`.
+    label: string,
 }
 
 /// An alarm that is ringing right now.
 export struct RingingAlarmItem {
+    /// The occurrence it rings for: `"2026-12-18/<id>"`.
     id: string,
+    /// The event's title.
     label: string,
+    /// When the event starts (`"07:00"`).
     time: string,
-    /// The alarm's note, in full.
+    /// The event's note, in full.
     note: string,
 }

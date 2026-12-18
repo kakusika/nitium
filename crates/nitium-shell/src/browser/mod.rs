@@ -58,7 +58,7 @@ use crate::{
 use self::controls::Popup;
 use self::downloads::DownloadManager;
 use self::image_viewer::ImageViewerState;
-use self::schedule::AlarmCenter;
+use self::schedule::ScheduleCenter;
 pub use self::schedule::{AlarmControl, AlarmsRingingFn, RingingAlarm};
 use self::shared::SharedWorkspaceTabs;
 
@@ -361,7 +361,7 @@ pub struct BrowserApp {
     pub(super) favicon_images: RefCell<HashMap<String, Option<Image>>>,
     pub(super) notes: Rc<RefCell<NotesStore>>,
     /// Alarms shared by every window (rings them and keeps each window's schedule UI in sync).
-    pub(super) schedule: Rc<AlarmCenter>,
+    pub(super) schedule: Rc<ScheduleCenter>,
     pub(super) dirty_notes: RefCell<HashSet<String>>,
     pub(super) note_autosave: slint::Timer,
     autosave: slint::Timer,
@@ -523,7 +523,7 @@ impl BrowserApp {
 
         let peers: Rc<RefCell<Vec<Weak<BrowserApp>>>> = Rc::new(RefCell::new(Vec::new()));
         let next_window_id = Rc::new(Cell::new(1));
-        let schedule = AlarmCenter::new(
+        let schedule = ScheduleCenter::new(
             profile.clone(),
             Rc::clone(&peers),
             Rc::clone(&host.alarms_ringing),
@@ -1268,16 +1268,19 @@ impl BrowserApp {
 
     fn wire_schedule_callbacks(this: &Rc<Self>, schedule_ui: &ScheduleLogic<'_>) {
         wire_callbacks!(schedule_ui, this, {
-            on_toggle_alarm(|id, enabled| this.schedule.set_enabled(id.as_str(), enabled)),
-            on_delete_alarm(|id| this.schedule.delete(id.as_str())),
-            on_new_alarm(|| this.new_alarm()),
-            on_edit_alarm(|id| this.edit_alarm(id.as_str())),
+            on_new_event(|date| this.new_event(date.as_str())),
+            on_edit_event(|key| this.edit_event(key.as_str())),
+            on_toggle_alarm(|key, on| this.schedule.set_alarm(key.as_str(), on)),
+            on_delete_event(|key| this.schedule.delete_occurrence(key.as_str())),
+            on_edit_recurring(|id| this.edit_recurring(id.as_str())),
+            on_toggle_recurring_alarm(|id, on| this.schedule.set_recurring_alarm(id.as_str(), on)),
+            on_delete_recurring(|id| this.schedule.delete_recurring(id.as_str())),
             on_toggle_editor_day(|index| this.toggle_editor_day(index)),
             on_set_editor_days(|preset| this.set_editor_days_preset(preset.as_str())),
-            on_save_alarm(|| this.save_alarm()),
-            on_cancel_alarm_edit(|| this.cancel_alarm_edit()),
-            on_stop_alarm(|id| this.schedule.stop(id.as_str())),
-            on_snooze_alarm(|id| this.schedule.snooze(id.as_str())),
+            on_save_event(|| this.save_event()),
+            on_cancel_event_edit(|| this.cancel_event_edit()),
+            on_stop_alarm(|key| this.schedule.stop(key.as_str())),
+            on_snooze_alarm(|key| this.schedule.snooze(key.as_str())),
         });
     }
 

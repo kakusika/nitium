@@ -1,6 +1,7 @@
 import {
     ActionButton,
     ButtonEmphasis,
+    CheckBox,
     Chip,
     IconButton,
     Section,
@@ -10,78 +11,166 @@ import {
     Wash,
 } from "@origiri/widgets.slint";
 import { Icon, TablerIcons } from "@origiri-icons/icons.slint";
-import { Tokens, Ground, ScheduleLogic, AlarmItem } from "@nitium_shell";
+import { Tokens, Ground, ScheduleLogic, EventItem, RecurringItem } from "@nitium_shell";
+import { DatePicker } from "../widgets/date_picker.slint";
 import { TimePicker } from "../widgets/time_picker.slint";
 
-/// One alarm: its time, label, repeat days and next ring, with an on/off switch.
-/// A click opens it in the editor.
-component AlarmRow inherits Wash {
-    in property <AlarmItem> item;
+/// The time, title, note and alarm of an event, shared by the day rows and the recurring rows.
+component EventSummary inherits HorizontalLayout {
+    in property <string> time;
+    in property <string> title;
+    in property <string> note-preview;
+    in property <string> detail;
+    in property <bool> dimmed;
+    in property <bool> recurring;
+
+    spacing: Tokens.spacing-large;
+
+    Text {
+        min-width: 64px;
+        text: root.time;
+        color: root.dimmed ? Tokens.on(Ground.surface).text-disabled : Tokens.text-primary;
+        font-size: Tokens.font-size-large;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        alignment: center;
+        spacing: 2px;
+
+        HorizontalLayout {
+            spacing: Tokens.spacing-small;
+
+            if root.recurring: Icon {
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: TablerIcons.repeat;
+                colorize: Tokens.on(Ground.surface).text-secondary;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                color: root.dimmed ? Tokens.on(Ground.surface).text-secondary : Tokens.text-primary;
+                font-size: Tokens.font-size-normal;
+                overflow: elide;
+            }
+        }
+
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small;
+            overflow: elide;
+        }
+
+        if root.note-preview != "": Text {
+            text: root.note-preview;
+            color: Tokens.on(Ground.surface).text-secondary;
+            font-size: Tokens.font-size-small;
+            font-italic: true;
+            overflow: elide;
+        }
+    }
+}
+
+/// The alarm switch at the end of a row.
+component AlarmSwitch inherits VerticalLayout {
+    in property <bool> on;
+    callback toggled(bool);
+
+    alignment: center;
+
+    ToggleSwitch {
+        ground: Ground.surface;
+        text: "";
+        accessible-label: root.on ? "Turn the alarm off" : "Turn the alarm on";
+        checked: root.on;
+        toggled(on) => { root.toggled(on); }
+    }
+}
+
+/// One event on a day. A click opens it in the editor (a recurring one: the recurring event).
+component EventRow inherits Wash {
+    in property <EventItem> item;
 
     ground: Ground.surface;
-    height: root.item.note-preview != "" ? 80px : 64px;
+    height: 56px + (root.item.note-preview != "" ? 16px : 0px);
     border-radius: Tokens.corner-radius;
     highlighted: touch.has-hover;
 
     touch := TouchArea {
-        clicked => { ScheduleLogic.edit-alarm(root.item.id); }
+        clicked => { ScheduleLogic.edit-event(root.item.key); }
     }
 
     HorizontalLayout {
         padding-left: Tokens.spacing-medium;
         padding-right: Tokens.spacing-small;
-        spacing: Tokens.spacing-large;
+        spacing: Tokens.spacing-medium;
 
-        Text {
-            text: root.item.time;
-            color: root.item.enabled || root.item.snoozed
-                ? Tokens.text-primary
-                : Tokens.on(Ground.surface).text-disabled;
-            font-size: Tokens.font-size-large * 1.5;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-
-        VerticalLayout {
+        EventSummary {
             horizontal-stretch: 1;
-            min-width: 0px;
-            alignment: center;
-            spacing: 2px;
+            time: root.item.time;
+            title: root.item.title;
+            note-preview: root.item.note-preview;
+            recurring: root.item.recurring;
+            dimmed: root.item.past;
+            detail: root.item.snoozed
+                ? "Snoozed"
+                : (root.item.alarm ? "Alarm · \{root.item.alarm-label}" : "");
+        }
 
-            Text {
-                text: "\{root.item.label} · \{root.item.repeat-summary}";
-                color: Tokens.text-primary;
-                font-size: Tokens.font-size-normal;
-                overflow: elide;
-            }
-
-            Text {
-                text: root.item.snoozed
-                    ? "Snoozed · \{root.item.next-ring}"
-                    : (root.item.next-ring != "" ? root.item.next-ring : "Off");
-                color: root.item.snoozed ? Tokens.accent : Tokens.on(Ground.surface).text-secondary;
-                font-size: Tokens.font-size-small;
-                overflow: elide;
-            }
-
-            if root.item.note-preview != "": Text {
-                text: root.item.note-preview;
-                color: Tokens.on(Ground.surface).text-secondary;
-                font-size: Tokens.font-size-small;
-                font-italic: true;
-                overflow: elide;
-            }
+        AlarmSwitch {
+            on: root.item.alarm;
+            toggled(on) => { ScheduleLogic.toggle-alarm(root.item.key, on); }
         }
 
         VerticalLayout {
             alignment: center;
-            ToggleSwitch {
+            IconButton {
                 ground: Ground.surface;
-                text: "";
-                accessible-label: root.item.enabled ? "Turn alarm off" : "Turn alarm on";
-                checked: root.item.enabled;
-                toggled(on) => { ScheduleLogic.toggle-alarm(root.item.id, on); }
+                icon: root.item.recurring ? TablerIcons.calendar-off : TablerIcons.trash;
+                accessible-label: root.item.recurring ? "Skip on this day" : "Delete event";
+                clicked => { ScheduleLogic.delete-event(root.item.key); }
             }
+        }
+    }
+}
+
+/// One recurring event. A click opens it in the editor.
+component RecurringRow inherits Wash {
+    in property <RecurringItem> item;
+
+    ground: Ground.surface;
+    height: 56px + (root.item.note-preview != "" ? 16px : 0px);
+    border-radius: Tokens.corner-radius;
+    highlighted: touch.has-hover;
+
+    touch := TouchArea {
+        clicked => { ScheduleLogic.edit-recurring(root.item.id); }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.spacing-medium;
+        padding-right: Tokens.spacing-small;
+        spacing: Tokens.spacing-medium;
+
+        EventSummary {
+            horizontal-stretch: 1;
+            time: root.item.time;
+            title: root.item.title;
+            note-preview: root.item.note-preview;
+            detail: root.item.repeat-summary
+                + (root.item.alarm ? " · Alarm · \{root.item.alarm-label}" : "");
+        }
+
+        AlarmSwitch {
+            on: root.item.alarm;
+            toggled(on) => { ScheduleLogic.toggle-recurring-alarm(root.item.id, on); }
         }
 
         VerticalLayout {
@@ -89,36 +178,77 @@ component AlarmRow inherits Wash {
             IconButton {
                 ground: Ground.surface;
                 icon: TablerIcons.trash;
-                accessible-label: "Delete alarm";
-                clicked => { ScheduleLogic.delete-alarm(root.item.id); }
+                accessible-label: "Delete recurring event";
+                clicked => { ScheduleLogic.delete-recurring(root.item.id); }
             }
         }
     }
 }
 
-/// Creates or edits an alarm: time, label and repeat days.
-component AlarmEditor inherits Section {
-    title: ScheduleLogic.editor-id == "" ? "New alarm" : "Edit alarm";
+/// A line of quiet text, for an empty list.
+component EmptyNote inherits Text {
+    color: Tokens.on(Ground.surface).text-secondary;
+    font-size: Tokens.font-size-small;
+}
+
+/// A label in front of a row of the editor.
+component FieldLabel inherits Text {
+    min-width: 64px;
+    color: Tokens.on(Ground.surface).text-secondary;
+    font-size: Tokens.font-size-small;
+    vertical-alignment: center;
+}
+
+/// Creates or edits an event: when, what, its alarm and the days it repeats on.
+component EventEditor inherits Section {
+    property <bool> repeats: ScheduleLogic.editor-days[0] || ScheduleLogic.editor-days[1]
+        || ScheduleLogic.editor-days[2] || ScheduleLogic.editor-days[3]
+        || ScheduleLogic.editor-days[4] || ScheduleLogic.editor-days[5]
+        || ScheduleLogic.editor-days[6];
+
+    title: ScheduleLogic.editor-key == "" ? "New event" : "Edit event";
     collapsible: false;
 
     VerticalLayout {
         spacing: Tokens.spacing-medium;
 
         HorizontalLayout {
+            spacing: Tokens.spacing-medium;
             alignment: start;
 
+            FieldLabel { text: "When"; }
+
+            if !root.repeats: DatePicker {
+                label: "Date";
+                year <=> ScheduleLogic.editor-year;
+                month <=> ScheduleLogic.editor-month;
+                day <=> ScheduleLogic.editor-day;
+            }
+
             TimePicker {
-                label: "Alarm time";
+                label: "Start time";
                 hour <=> ScheduleLogic.editor-hour;
                 minute <=> ScheduleLogic.editor-minute;
+                minute-step: 5;
+            }
+
+            CheckBox {
+                text: "Until";
+                checked <=> ScheduleLogic.editor-has-until;
+            }
+
+            if ScheduleLogic.editor-has-until: TimePicker {
+                label: "End time";
+                hour <=> ScheduleLogic.editor-until-hour;
+                minute <=> ScheduleLogic.editor-until-minute;
                 minute-step: 5;
             }
         }
 
         TextField {
-            text <=> ScheduleLogic.editor-label;
-            placeholder-text: "Label (optional)";
-            accepted => { ScheduleLogic.save-alarm(); }
+            text <=> ScheduleLogic.editor-title;
+            placeholder-text: "Title";
+            accepted => { ScheduleLogic.save-event(); }
         }
 
         TextArea {
@@ -131,6 +261,28 @@ component AlarmEditor inherits Section {
             spacing: Tokens.spacing-small;
             alignment: start;
 
+            FieldLabel { text: "Alarm"; }
+
+            CheckBox {
+                text: "";
+                accessible-label: "Alarm";
+                checked <=> ScheduleLogic.editor-alarm;
+            }
+
+            for option in ScheduleLogic.lead-options: Chip {
+                text: option.label;
+                enabled: ScheduleLogic.editor-alarm;
+                active: ScheduleLogic.editor-alarm && ScheduleLogic.editor-lead == option.secs;
+                clicked => { ScheduleLogic.editor-lead = option.secs; }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Tokens.spacing-small;
+            alignment: start;
+
+            FieldLabel { text: "Repeat"; }
+
             for name[index] in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]: Chip {
                 text: name;
                 active: ScheduleLogic.editor-days[index];
@@ -142,8 +294,10 @@ component AlarmEditor inherits Section {
             spacing: Tokens.spacing-small;
             alignment: start;
 
+            FieldLabel { text: ""; }
+
             for preset in [
-                { id: "once", label: "Once" },
+                { id: "none", label: "One day" },
                 { id: "weekdays", label: "Weekdays" },
                 { id: "weekends", label: "Weekends" },
                 { id: "every-day", label: "Every day" },
@@ -153,25 +307,33 @@ component AlarmEditor inherits Section {
             }
         }
 
+        if ScheduleLogic.editor-error != "": Text {
+            text: ScheduleLogic.editor-error;
+            color: Tokens.destructive;
+            font-size: Tokens.font-size-small;
+            wrap: word-wrap;
+        }
+
         HorizontalLayout {
             spacing: Tokens.spacing-small;
             alignment: end;
 
             ActionButton {
                 text: "Cancel";
-                clicked => { ScheduleLogic.cancel-alarm-edit(); }
+                clicked => { ScheduleLogic.cancel-event-edit(); }
             }
 
             ActionButton {
                 text: "Save";
                 emphasis: ButtonEmphasis.primary;
-                clicked => { ScheduleLogic.save-alarm(); }
+                clicked => { ScheduleLogic.save-event(); }
             }
         }
     }
 }
 
-/// Built-in `nitium://schedule` page: the user's alarms.
+/// Built-in `nitium://schedule` page: the coming week's events and the recurring events. They
+/// live in the profile's `days/` folder, one Tomet file per day.
 export component SchedulePage inherits Rectangle {
     background: Tokens.background;
 
@@ -214,39 +376,59 @@ export component SchedulePage inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     ActionButton {
-                        text: "New alarm";
+                        text: "New event";
                         emphasis: ButtonEmphasis.primary;
-                        clicked => { ScheduleLogic.new-alarm(); }
+                        clicked => { ScheduleLogic.new-event(""); }
                     }
                 }
             }
 
-            if ScheduleLogic.editor-open: AlarmEditor {}
+            if ScheduleLogic.editor-open: EventEditor {}
 
-            Section {
-                title: "Alarms";
+            for day in ScheduleLogic.days: Section {
+                title: day.label;
                 collapsible: false;
 
-                if ScheduleLogic.alarms.length == 0: HorizontalLayout {
+                VerticalLayout {
                     spacing: Tokens.spacing-small;
 
-                    Icon {
-                        width: 16px;
-                        height: 16px;
-                        source: TablerIcons.alarm;
-                        colorize: Tokens.on(Ground.surface).text-secondary;
+                    for item in day.events: EventRow {
+                        item: item;
                     }
 
-                    Text {
-                        text: "No alarms yet.";
-                        color: Tokens.on(Ground.surface).text-secondary;
-                        font-size: Tokens.font-size-small;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Tokens.spacing-small;
+
+                        if day.events.length == 0: EmptyNote {
+                            text: "Nothing planned.";
+                            vertical-alignment: center;
+                        }
+
+                        IconButton {
+                            ground: Ground.surface;
+                            icon: TablerIcons.plus;
+                            accessible-label: "New event on \{day.label}";
+                            clicked => { ScheduleLogic.new-event(day.date); }
+                        }
                     }
                 }
+            }
 
-                for item in ScheduleLogic.alarms: AlarmRow {
-                    item: item;
+            Section {
+                title: "Recurring";
+                collapsible: false;
+
+                VerticalLayout {
+                    spacing: Tokens.spacing-small;
+
+                    if ScheduleLogic.recurring.length == 0: EmptyNote {
+                        text: "No recurring events. Pick repeat days in the editor to make one.";
+                    }
+
+                    for item in ScheduleLogic.recurring: RecurringRow {
+                        item: item;
+                    }
                 }
             }
         }
